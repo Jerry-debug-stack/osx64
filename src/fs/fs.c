@@ -247,9 +247,9 @@ super_block_t *super_block_create(partition_t *device,int fstype){
     super_block_t *sb = (super_block_t *)kmalloc(sizeof(super_block_t));
     if (!sb)
         return NULL;
+    memset(sb, 0, sizeof(*sb));
     if (device){
         sb->fs_type = (int32_t)(uint32_t)device->part_type;
-        device->mounted_sb = sb;
         sb->part = device;
     }else{
         sb->fs_type = fstype;
@@ -587,6 +587,9 @@ int sys_umount(const char *target_path)
         // 仍有活跃引用，返回 EBUSY
         goto out_put_mountpoint;
     }
+    if (sb->super_ops && sb->super_ops->sync_fs &&
+        sb->super_ops->sync_fs(sb) < 0)
+        goto out_put_mountpoint;
     // 父超级块
     if (sb->mountpoint) {
         parent_sb = sb->mountpoint->inode->sb;
@@ -1547,6 +1550,8 @@ int sys_chdir(const char *path)
 
 int sys_ftruncate(int fd, off_t length)
 {
+    if (length < 0)
+        return -1;
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
     if (!file)
@@ -1582,6 +1587,8 @@ int sys_ftruncate(int fd, off_t length)
 
 int sys_truncate(const char *path, off_t length)
 {
+    if (length < 0)
+        return -1;
     dentry_t *start = NULL;
     dentry_t *dentry = NULL;
     inode_t *inode;
@@ -1973,16 +1980,18 @@ int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count)
 int sys_sync(void){
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
+    int ret = 0;
     list_head_t *pos;
     list_for_each(pos,&vfs_mgr.mount_list.list){
         super_block_t *sb = container_of(pos,super_block_t,mount_list);
         if (sb->super_ops && sb->super_ops->sync_fs){
-            sb->super_ops->sync_fs(sb);
+            if (sb->super_ops->sync_fs(sb) < 0)
+                ret = -1;
         }
     }
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
-    return 0;
+    return ret;
 }
 
 int kernel_fstat(int fd, stat_t *stat){

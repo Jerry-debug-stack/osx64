@@ -11,6 +11,7 @@
 #define EXT2_SUPER_MAGIC    0xEF53
 #define EXT2_MAGIC_OFFSET   0x38
 #define EXT2_UUID_OFFSET    0x68
+
 /*
  * 扩展2文件系统版本
  */
@@ -250,6 +251,9 @@ typedef struct ext2_dir_entry_2 {
     char      name[];                         // 文件名（变长）
 } __attribute__((packed)) ext2_dir_entry_2_t;
 
+bool ext2_dir_entry_valid(const uint8_t *block, uint32_t block_size,
+                          uint32_t offset);
+
 /*
  * 旧版目录项（无file_type）
  */
@@ -307,5 +311,7 @@ typedef struct ext2_dir_entry {
 #define EXT2_S_IXOTH  0x0001  // 其他人执行
 
 extern super_operations_t ext2_super_ops;
+void ext2_read_uuid(partition_t *part);
+int ext2_write_uuid(partition_t *part, const char *uuid_str);
 
 #endif

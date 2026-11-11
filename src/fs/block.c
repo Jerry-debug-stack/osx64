@@ -3,15 +3,13 @@
 #include "fs/devfs.h"
 #include "fs/fcntl.h"
 #include "fs/fs.h"
+#include "fs/ext2.h"
 #include "lib/string.h"
 #include "view/view.h"
 #include "lib/io.h"
 #include "const.h"
 
 static block_manager_t block_mgr;
-
-extern void ext2_read_uuid(partition_t *part);
-extern int ext2_write_uuid(partition_t *part, const char *uuid_str);
 
 static int block_file_open(UNUSED struct inode *inode,UNUSED struct file *file);
 static int block_file_release(UNUSED struct inode *inode,UNUSED struct file *file);

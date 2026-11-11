@@ -34,11 +34,13 @@ _Noreturn void system_reboot()
 int sys_reboot(int cmd)
 {
     if (cmd == REBOOT_CMD_POWER_OFF){
-        sys_sync();
+        if (sys_sync() < 0)
+            return -1;
         acpi_shutdown();
     }
     else if (cmd == REBOOT_CMD_RESTART){
-        sys_sync();
+        if (sys_sync() < 0)
+            return -1;
         system_reboot();
     }
     return -1;

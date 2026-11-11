@@ -526,8 +526,10 @@ static int bash_whoami(UNUSED char* argv[], int length)
 
 static int bash_sync(UNUSED char* argv[], int length){
     if (length == 0){
-        sync();
-        return 0;
+        int ret = sync();
+        if (ret < 0)
+            printf("sync: writeback failed\n");
+        return ret;
     }else{
         printf("sync\nwrite back all superblocks and group descriptors\n");
         return -1;
@@ -565,7 +567,7 @@ static int bash_uuid_write(char* argv[], int length){
         printf("uuid_config [path] [new_uuid]\nto set the uuid\n");
         return -1;
     } else {
-        int ret = uuid_config(argv[0],argv[1],true);
+        int ret = uuid_config(argv[0],argv[1],false);
         if (!ret){
             printf("successfully set %s,UUID:%s\n",argv[0],argv[1]);
         }else{

@@ -31,10 +31,11 @@ static int ext2_sync_fs(UNUSED struct super_block *sb);
 static void ext2_put_super(struct super_block *sb);
 
 /* tool functions */
-static inline void ext2_set_block_all_zero(super_block_t *sb,uint32_t new_block,uint32_t block_size);
+static int ext2_set_block_all_zero(super_block_t *sb,uint32_t new_block,uint32_t block_size);
 static void ext2_free_ind_blocks(struct super_block *sb, uint32_t block, int level, ext2_inode_t *ei);
 static int ext2_truncate_blocks(struct inode *inode, loff_t new_size);
-static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,bool *dirty);
+static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,
+                           bool *dirty, bool *new_data);
 static int ext2_write_inode(struct super_block *sb, uint32_t ino, struct ext2_inode *ei);
 static inline uint16_t EXT2_DIR_REC_LEN(uint16_t name_len);
 static int ext2_dir_add_entry(struct inode *dir, const char *name, uint32_t ino, uint8_t file_type);
@@ -78,128 +79,25 @@ super_operations_t ext2_super_ops = {
     .put_super = ext2_put_super,
 };
 
-static void uuid_to_string(uint8_t *uuid, char *out) {
-    // 十六进制字符表
-    const char hex[] = "0123456789abcdef";
-    int pos = 0;
-
-    for (int i = 0; i < 16; i++) {
-        // 取当前字节的高 4 位和低 4 位
-        uint8_t high = uuid[i] >> 4;   // 高半字节
-        uint8_t low  = uuid[i] & 0x0F; // 低半字节
-
-        // 转换为字符并存入缓冲区
-        out[pos++] = hex[high];
-        out[pos++] = hex[low];
-
-        // 在特定位置插入连字符（标准 UUID 格式：8-4-4-4-12）
-        if (i == 3 || i == 5 || i == 7 || i == 9) {
-            out[pos++] = '-';
-        }
-    }
-
-    out[36] = '\0';  // 字符串结束符
-}
-
-void ext2_read_uuid(partition_t *part){
-    uint8_t *buf = kmalloc(1024);
-    if (!buf)
-        return;
-    if (partition_read(&part->device,2,2,buf))
-        goto end;
-    uint16_t magic = *(uint16_t *)(buf + EXT2_MAGIC_OFFSET);
-    if (magic != EXT2_SUPER_MAGIC)
-        goto end;
-    uint8_t *uuid = buf + EXT2_UUID_OFFSET;
-    part->uuid = kmalloc(40);
-    if (!part->uuid)
-        goto end;
-    uuid_to_string(uuid,part->uuid);
-end:
-    kfree(buf);
-    return;
-}
-
-static int uuid_from_string(const char *str, uint8_t *uuid) {
-    int i = 0, j = 0;
-    while (i < 36) {  // 36 个有效字符
-        if (str[i] == '-') {  // 跳过连字符
-            i++;
-            continue;
-        }
-        if (i + 1 >= 36) return -1;  // 不足两个十六进制字符
-
-        // 转换两个十六进制字符为一个字节
-        uint8_t high, low;
-        char c = str[i];
-        if (c >= '0' && c <= '9') high = c - '0';
-        else if (c >= 'a' && c <= 'f') high = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'F') high = c - 'A' + 10;
-        else return -1;
-
-        c = str[i+1];
-        if (c >= '0' && c <= '9') low = c - '0';
-        else if (c >= 'a' && c <= 'f') low = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'F') low = c - 'A' + 10;
-        else return -1;
-
-        uuid[j++] = (high << 4) | low;
-        i += 2;
-    }
-    return (j == 16) ? 0 : -1;  // 必须正好生成 16 字节
-}
-
-int ext2_write_uuid(partition_t *part, const char *uuid_str) {
-    uint8_t *buf = kmalloc(1024);
-    if (!buf) return -1;
-
-    // 读取超级块（块大小为512字节，超级块位于块2，占用2块）
-    if (!partition_read(&part->device, 2, 2, buf)) {
-        kfree(buf);
-        return -1;
-    }
-
-    // 验证是否为 ext2 超级块
-    uint16_t magic = *(uint16_t *)(buf + EXT2_MAGIC_OFFSET);
-    if (magic != EXT2_SUPER_MAGIC) {
-        kfree(buf);
-        return -1;
-    }
-
-    // 将字符串转换为二进制 UUID
-    uint8_t new_uuid[16];
-    if (uuid_from_string(uuid_str, new_uuid) != 0) {
-        kfree(buf);  // 格式错误，不写入
-        return -1;
-    }
-
-    // 更新缓冲区中的 UUID 字段
-    memcpy(buf + EXT2_UUID_OFFSET, new_uuid, 16);
-
-    // 将修改后的超级块写回磁盘
-    partition_write(&part->device, 2, 2, buf);
-
-    kfree(buf);
-    return 0;
-}
-
-
 static inode_t *ext2_read_root_inode(struct super_block *sb){
     if (!sb || !sb->part)
         return NULL;
     struct ext2_inode ei;
     inode_t *inode;
     ext2_fs_info_t *info = kmalloc(sizeof(ext2_fs_info_t));
-    ext2_super_block_t *ext2sb = &info->es;
-    if (!ext2sb)
+    if (!info)
         return NULL;
+    memset(info, 0, sizeof(*info));
+    ext2_super_block_t *ext2sb = &info->es;
+    bool loaded_groups = false;
     if (ext2_read_super(sb,ext2sb))
         goto out_super_block;
-    sb->private_data = ext2sb;
+    sb->private_data = info;
     info->block_size = 1024 << ext2sb->s_log_block_size;
-    info->inode_size = ext2sb->s_inode_size;
+    info->inode_size = EXT2_INODE_SIZE(ext2sb);
     if (ext2_load_group_descs(sb))
         goto out_super_block;
+    loaded_groups = true;
     if (ext2_read_inode(sb,EXT2_ROOT_INO,&ei) < 0)
         goto out_super_block;
     inode = ext2_create_VFS_inode(sb,&ei,EXT2_ROOT_INO);
@@ -208,74 +106,71 @@ static inode_t *ext2_read_root_inode(struct super_block *sb){
     return inode;
 
 out_super_block:
+    if (loaded_groups) {
+        for (uint32_t g = 0; g < info->group_count; g++) {
+            kfree(info->group_descs[g].block_bitmap);
+            kfree(info->group_descs[g].inode_bitmap);
+        }
+        kfree(info->group_descs);
+    }
+    sb->private_data = NULL;
     kfree(info);
     return NULL;
 }
 
 static int ext2_write_super(struct super_block *sb) {
+    if (!sb || !sb->part || !sb->private_data)
+        return -1;
     partition_t *part = sb->part;
-    if (!part) return -1;
     block_device_t *dev = &part->device;
-    uint32_t ext2_block_size = 1024;  // 默认，读取超级块前使用
+    if (!dev->write || !dev->block_size || 1024 % dev->block_size)
+        return -1;
     uint32_t dev_block_size = dev->block_size;
-    uint32_t sectors_per_block = ext2_block_size / dev_block_size;
-    part->device.write(&part->device,sectors_per_block,sectors_per_block,sb->private_data);
-    return 0;
+    uint32_t sectors_per_block = 1024 / dev_block_size;
+    return dev->write(dev, sectors_per_block, sectors_per_block,
+                      sb->private_data);
 }
 
-static int ext2_sync_fs(UNUSED struct super_block *sb) {
+static int ext2_sync_fs(struct super_block *sb) {
+    if (!sb || !sb->private_data)
+        return -1;
     ext2_fs_info_t *fsi = sb->private_data;
     uint32_t block_size = fsi->block_size;
     uint32_t descs_per_block = block_size / sizeof(struct ext2_group_desc);
     uint32_t first_desc_block = (block_size == 1024) ? 2 : 1;
     uint8_t *desc_block_buf = kmalloc(block_size);
-    if (desc_block_buf) {
-        for (uint32_t g = 0; g < fsi->group_count; g++) {
-            ext2_group_desc_cache_t *gd = &fsi->group_descs[g];
-                uint32_t block_idx = first_desc_block + g / descs_per_block;
-                uint32_t offset = (g % descs_per_block) * sizeof(struct ext2_group_desc);
-                if (ext2_rw_block(sb, block_idx, desc_block_buf,true) == 0) {
-                    struct ext2_group_desc *desc = (struct ext2_group_desc *)(desc_block_buf + offset);
-                    // 更新字段
-                    desc->bg_free_blocks_count = gd->bg_free_blocks_count;
-                    desc->bg_free_inodes_count = gd->bg_free_inodes_count;
-                    desc->bg_used_dirs_count = gd->bg_used_dirs_count;
-                    // 写回
-                    ext2_rw_block(sb, block_idx, desc_block_buf,false);
-                }
+    if (!desc_block_buf)
+        return -1;
+    for (uint32_t first = 0; first < fsi->group_count; first += descs_per_block) {
+        uint32_t block_idx = first_desc_block + first / descs_per_block;
+        if (ext2_rw_block(sb, block_idx, desc_block_buf, true) < 0) {
+            kfree(desc_block_buf);
+            return -1;
         }
-        kfree(desc_block_buf);
+        uint32_t count = fsi->group_count - first;
+        if (count > descs_per_block)
+            count = descs_per_block;
+        for (uint32_t i = 0; i < count; i++) {
+            ext2_group_desc_cache_t *gd = &fsi->group_descs[first + i];
+            struct ext2_group_desc *desc =
+                (void *)(desc_block_buf + i * sizeof(*desc));
+            desc->bg_free_blocks_count = gd->bg_free_blocks_count;
+            desc->bg_free_inodes_count = gd->bg_free_inodes_count;
+            desc->bg_used_dirs_count = gd->bg_used_dirs_count;
+        }
+        if (ext2_rw_block(sb, block_idx, desc_block_buf, false) < 0) {
+            kfree(desc_block_buf);
+            return -1;
+        }
     }
-    ext2_write_super(sb);
-    return 0;
+    kfree(desc_block_buf);
+    return ext2_write_super(sb);
 }
 
 static void ext2_put_super(struct super_block *sb) {
+    if (!sb || !sb->private_data)
+        return;
     ext2_fs_info_t *fsi = sb->private_data;
-    uint32_t block_size = fsi->block_size;
-
-    uint32_t descs_per_block = block_size / sizeof(struct ext2_group_desc);
-    uint32_t first_desc_block = (block_size == 1024) ? 2 : 1;
-    uint8_t *desc_block_buf = kmalloc(block_size);
-    if (desc_block_buf) {
-        for (uint32_t g = 0; g < fsi->group_count; g++) {
-            ext2_group_desc_cache_t *gd = &fsi->group_descs[g];
-                uint32_t block_idx = first_desc_block + g / descs_per_block;
-                uint32_t offset = (g % descs_per_block) * sizeof(struct ext2_group_desc);
-                if (ext2_rw_block(sb, block_idx, desc_block_buf,true) == 0) {
-                    struct ext2_group_desc *desc = (struct ext2_group_desc *)(desc_block_buf + offset);
-                    // 更新字段
-                    desc->bg_free_blocks_count = gd->bg_free_blocks_count;
-                    desc->bg_free_inodes_count = gd->bg_free_inodes_count;
-                    desc->bg_used_dirs_count = gd->bg_used_dirs_count;
-                    // 写回
-                    ext2_rw_block(sb, block_idx, desc_block_buf,false);
-                }
-        }
-        kfree(desc_block_buf);
-    }
-
-    ext2_write_super(sb);
 
     // 释放所有资源
     for (uint32_t g = 0; g < fsi->group_count; g++) {
@@ -419,6 +314,7 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
     ext2_fs_info_t *fsi = dir->sb->private_data;
     uint32_t block_size = fsi->block_size;
     uint32_t blocks = (dir->size + block_size - 1) / block_size; // 目录占用的总块数
+    size_t search_name_len = strlen(dentry->name);
     uint32_t block;
     uint8_t *buf = kmalloc(block_size);
     if (!buf) return -1;
@@ -440,19 +336,22 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
             return -1;
         }
 
-        struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)buf;
         uint32_t pos = 0;
         while (pos < block_size) {
+            if (!ext2_dir_entry_valid(buf, block_size, pos)) {
+                kfree(buf);
+                return -1;
+            }
+            struct ext2_dir_entry_2 *de = (void *)(buf + pos);
             if (de->inode == 0) {
                 // 已删除项，跳过
                 pos += de->rec_len;
-                de = (struct ext2_dir_entry_2 *)((char *)de + de->rec_len);
                 continue;
             }
 
             int name_len = de->name_len;
             // 检查是否匹配（注意：ext2文件名不以'\0'结尾，需比较长度和内容）
-            if (name_len == (int)strlen(dentry->name) && !strncmp(de->name, dentry->name, name_len)) {
+            if (name_len == (int)search_name_len && !strncmp(de->name, dentry->name, name_len)) {
                 // 找到
                 inode_t *child_inode = ext2_iget(dir->sb, de->inode);
                 if (!child_inode) {
@@ -465,7 +364,6 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
                 return 0;
             }
             pos += de->rec_len;
-            de = (struct ext2_dir_entry_2 *)((char *)de + de->rec_len);
         }
     }
     kfree(buf);
@@ -506,7 +404,7 @@ static int ext2_mkdir(struct inode *dir, struct dentry *dentry, int mode)
         goto out_inode;
 
     // 4. 分配第一个数据块（逻辑块 0）
-    uint32_t phys_block = ext2_bmap_alloc(new_inode, 0, NULL);
+    uint32_t phys_block = ext2_bmap_alloc(new_inode, 0, NULL, NULL);
     if (phys_block == (uint32_t)-1)
         goto out_vfs_inode;
 
@@ -607,21 +505,59 @@ static int ext2_unlink(struct inode *dir, struct dentry *dentry)
     return 0;
 }
 
+/* The bytes beyond EOF in a retained block must be zero before size changes. */
+static int ext2_zero_eof_tail(struct inode *inode, uint64_t size)
+{
+    ext2_fs_info_t *fsi = inode->sb->private_data;
+    uint32_t block_size = fsi->block_size;
+    uint32_t offset = size % block_size;
+    if (offset == 0)
+        return 0;
+    uint32_t phys_block = ext2_bmap(inode, size / block_size);
+    if (phys_block == (uint32_t)-1)
+        return -1;
+    if (phys_block == 0)
+        return 0;
+
+    uint8_t *buf = kmalloc(block_size);
+    if (!buf)
+        return -1;
+    if (ext2_rw_block(inode->sb, phys_block, buf, true) < 0) {
+        kfree(buf);
+        return -1;
+    }
+    memset(buf + offset, 0, block_size - offset);
+    int ret = ext2_rw_block(inode->sb, phys_block, buf, false);
+    kfree(buf);
+    return ret < 0 ? -1 : 0;
+}
+
 static int ext2_setattr(struct inode *inode, struct iattr *attr)
 {
     if (!(attr->ia_valid & ATTR_SIZE))
         return 0;
 
     loff_t new_size = attr->ia_size;
-    loff_t old_size = inode->size;
+    if (new_size < 0 || (uint64_t)new_size > UINT32_MAX)
+        return -1;
+    ext2_fs_info_t *fsi = inode->sb->private_data;
+    uint64_t pointers_per_block = fsi->block_size / sizeof(uint32_t);
+    uint64_t max_size = (EXT2_NDIR_BLOCKS + pointers_per_block +
+                         pointers_per_block * pointers_per_block) * fsi->block_size;
+    if ((uint64_t)new_size > max_size)
+        return -1;
+    uint64_t old_size = inode->size;
 
-    if (new_size == old_size)
+    if ((uint64_t)new_size == old_size)
         return 0;
 
-    if (new_size < old_size) {
-        if (ext2_truncate_blocks(inode, new_size) < 0) {
+    if ((uint64_t)new_size < old_size) {
+        if (ext2_zero_eof_tail(inode, new_size) < 0 ||
+            ext2_truncate_blocks(inode, new_size) < 0) {
             return -1;
         }
+    } else if (ext2_zero_eof_tail(inode, old_size) < 0) {
+        return -1;
     }
 
     inode->size = new_size;
@@ -630,9 +566,7 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
     struct ext2_inode *ei = (struct ext2_inode *)inode->private_data;
     ei->i_size = new_size;
     ei->i_mtime = ei->i_ctime = get_time();
-    ext2_write_inode(inode->sb, inode->ino, ei);
-
-    return 0;
+    return ext2_write_inode(inode->sb, inode->ino, ei);
 }
 
 static int ext2_rmdir(struct inode *dir, struct dentry *dentry)
@@ -662,6 +596,10 @@ static int ext2_rmdir(struct inode *dir, struct dentry *dentry)
         }
         uint32_t offset = 0;
         while (offset < block_size) {
+            if (!ext2_dir_entry_valid(block_buf, block_size, offset)) {
+                kfree(block_buf);
+                return -1;
+            }
             struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)(block_buf + offset);
             if (de->inode != 0) {
                 // 检查是否不是 . 或 ..
@@ -750,13 +688,17 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
             uint8_t *block_buf = kmalloc(block_size);
             if (block_buf) {
                 if (ext2_rw_block(sb, phys_block, block_buf,true) == 0) {
-                    struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)block_buf;
-                    // 跳过 "."
-                    de = (struct ext2_dir_entry_2 *)((char *)de + de->rec_len);
-                    // 下一个应该是 ".."
-                    if (de->name_len == 2 && de->name[0] == '.' && de->name[1] == '.') {
-                        de->inode = new_dir->ino;  // 更新 ".." 的 inode 号
-                        ext2_rw_block(sb, phys_block, block_buf,false);
+                    if (ext2_dir_entry_valid(block_buf, block_size, 0)) {
+                        struct ext2_dir_entry_2 *first = (void *)block_buf;
+                        uint32_t next_off = first->rec_len;
+                        if (next_off < block_size &&
+                            ext2_dir_entry_valid(block_buf, block_size, next_off)) {
+                            struct ext2_dir_entry_2 *de = (void *)(block_buf + next_off);
+                            if (de->name_len == 2 && de->name[0] == '.' && de->name[1] == '.') {
+                                de->inode = new_dir->ino;
+                                ext2_rw_block(sb, phys_block, block_buf,false);
+                            }
+                        }
                     }
                 }
                 kfree(block_buf);
@@ -798,13 +740,15 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t
 
         uint32_t phys_block = ext2_bmap(inode, logical_block);
         if (phys_block == (uint32_t)-1) {
-            ret = -1;
+            if (ret == 0)
+                ret = -1;
             break;
         }
 
         block_buf = kmalloc(block_size);
         if (!block_buf) {
-            ret = -1;
+            if (ret == 0)
+                ret = -1;
             break;
         }
 
@@ -814,7 +758,8 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t
         } else {
             if (ext2_rw_block(inode->sb, phys_block, block_buf,true) < 0) {
                 kfree(block_buf);
-                ret = -1;
+                if (ret == 0)
+                    ret = -1;
                 break;
             }
         }
@@ -832,6 +777,56 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t
 
     *ppos = pos;
     return ret;
+}
+
+/* A failed data write must not leave a newly allocated block reachable. */
+static int ext2_rollback_new_data(inode_t *inode, uint32_t logical_block,
+                                  uint32_t phys_block, uint8_t *scratch)
+{
+    ext2_fs_info_t *fsi = inode->sb->private_data;
+    ext2_inode_t *ei = inode->private_data;
+    uint32_t per_block = fsi->block_size / sizeof(uint32_t);
+    uint32_t delta = 2 << fsi->es.s_log_block_size;
+    uint32_t *entries = (uint32_t *)scratch;
+    uint32_t parent_block;
+    uint32_t index;
+
+    if (ei->i_blocks < delta)
+        return -1;
+
+    if (logical_block < EXT2_NDIR_BLOCKS) {
+        if (ei->i_block[logical_block] != phys_block)
+            return -1;
+        ei->i_block[logical_block] = 0;
+    } else if (logical_block < EXT2_NDIR_BLOCKS + per_block) {
+        parent_block = ei->i_block[EXT2_IND_BLOCK];
+        index = logical_block - EXT2_NDIR_BLOCKS;
+        if (!parent_block || ext2_rw_block(inode->sb, parent_block, scratch, true) < 0)
+            return -1;
+        if (entries[index] != phys_block)
+            return -1;
+        entries[index] = 0;
+        if (ext2_rw_block(inode->sb, parent_block, scratch, false) < 0)
+            return -1;
+    } else {
+        uint32_t offset = logical_block - EXT2_NDIR_BLOCKS - per_block;
+        if (offset >= per_block * per_block || !ei->i_block[EXT2_DIND_BLOCK] ||
+            ext2_rw_block(inode->sb, ei->i_block[EXT2_DIND_BLOCK], scratch, true) < 0)
+            return -1;
+        parent_block = entries[offset / per_block];
+        index = offset % per_block;
+        if (!parent_block || ext2_rw_block(inode->sb, parent_block, scratch, true) < 0)
+            return -1;
+        if (entries[index] != phys_block)
+            return -1;
+        entries[index] = 0;
+        if (ext2_rw_block(inode->sb, parent_block, scratch, false) < 0)
+            return -1;
+    }
+
+    ei->i_blocks -= delta;
+    ext2_free_block(inode->sb, phys_block);
+    return 0;
 }
 
 static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len, loff_t *ppos)
@@ -852,26 +847,34 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
         if (to_write > count)
             to_write = count;
 
-        /* 获取或分配物理块 */
-        uint32_t phys_block = ext2_bmap_alloc(inode, logical_block, &dirty);
-        if (phys_block == (uint32_t)-1) {
-            ret = -1;
+        block_buf = kmalloc(block_size);
+        if (!block_buf) {
+            if (ret == 0)
+                ret = -1;
             break;
         }
 
-        block_buf = kmalloc(block_size);
-        if (!block_buf) {
-            ret = -1;
+        /* 获取或分配物理块 */
+        bool new_data = false;
+        uint32_t phys_block = ext2_bmap_alloc(inode, logical_block,
+                                             &dirty, &new_data);
+        if (phys_block == (uint32_t)-1) {
+            kfree(block_buf);
+            if (ret == 0)
+                ret = -1;
             break;
         }
 
         /* 如果写入不覆盖整个块，需要先读取原块 */
-        if (to_write != block_size) {
+        if (to_write != block_size && !new_data) {
             if (ext2_rw_block(inode->sb, phys_block, block_buf,true) < 0) {
                 kfree(block_buf);
-                ret = -1;
+                if (ret == 0)
+                    ret = -1;
                 break;
             }
+        } else if (new_data && to_write != block_size) {
+            memset(block_buf, 0, block_size);
         }
 
         /* 复制用户数据到缓冲区（此处假设 buf 在内核空间，实际需用 copy_from_user） */
@@ -879,8 +882,11 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
 
         /* 写回磁盘 */
         if (ext2_rw_block(inode->sb, phys_block, block_buf, false) < 0) {
+            if (new_data)
+                ext2_rollback_new_data(inode, logical_block, phys_block, block_buf);
             kfree(block_buf);
-            ret = -1;
+            if (ret == 0)
+                ret = -1;
             break;
         }
 
@@ -892,6 +898,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
         ret += to_write;
     }
 
+    bool metadata_failed = false;
     if (ret > 0 || dirty) {
         /* 更新文件大小 */
         if (pos > (loff_t)inode->size) {
@@ -901,14 +908,12 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
         struct ext2_inode *ei = (struct ext2_inode *)inode->private_data;
         ei->i_size = inode->size;
         ei->i_ctime = ei->i_mtime = get_time();
-        if (ext2_write_inode(inode->sb, inode->ino, ei) < 0) {
-            ret = -1;
-        }
+        metadata_failed = ext2_write_inode(inode->sb, inode->ino, ei) < 0;
     }
 
     if (ret > 0)
         *ppos = pos;
-    return ret;
+    return metadata_failed ? -1 : ret;
 }
 
 static int ext2_open(UNUSED struct inode *inode,UNUSED struct file *file){
@@ -945,6 +950,10 @@ static int ext2_readdir(struct file *file, struct dirent __user *dirp, unsigned 
         }
         uint32_t offset = 0;
         while (offset < block_size) {
+            if (!ext2_dir_entry_valid(buf, block_size, offset)) {
+                kfree(buf);
+                return -1;
+            }
             struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)(buf + offset);
             if (de->inode != 0) {
                 if (cur == target) {
@@ -1005,11 +1014,14 @@ static int ext2_fsync(UNUSED struct file *file){
 }
 
 
-static inline void ext2_set_block_all_zero(super_block_t *sb,uint32_t new_block,uint32_t block_size){
+static int ext2_set_block_all_zero(super_block_t *sb,uint32_t new_block,uint32_t block_size){
     char *temp = kmalloc(block_size);
+    if (!temp)
+        return -1;
     memset(temp,0,block_size);
-    ext2_rw_block(sb,new_block,temp,false);
+    int result = ext2_rw_block(sb,new_block,temp,false);
     kfree(temp);
+    return result;
 }
 
 static void ext2_free_ind_blocks(struct super_block *sb, uint32_t block, int level, ext2_inode_t *ei)
@@ -1147,7 +1159,8 @@ static int ext2_truncate_blocks(struct inode *inode, loff_t new_size)
     return 0;
 }
 
-static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,bool *dirty)
+static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,
+                           bool *dirty, bool *new_data)
 {
     ext2_fs_info_t *fsi = inode->sb->private_data;
     struct ext2_inode *ei = (struct ext2_inode *)inode->private_data;
@@ -1160,16 +1173,21 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,bool *dir
     uint32_t new_block;
     uint32_t delta = 2 << fsi->es.s_log_block_size;
     int ret;
+    if (new_data)
+        *new_data = false;
 
     /* 直接块 */
     if (logical_block < EXT2_NDIR_BLOCKS) {
         if (ei->i_block[logical_block] == 0) {
             new_block = ext2_alloc_block(inode->sb);
+            if (new_block == (uint32_t)-1)
+                return -1;
+            ei->i_block[logical_block] = new_block;
             ei->i_blocks += delta;
             if (dirty)
                 *dirty = true;
-            if (new_block == (uint32_t)-1) return -1;
-            ei->i_block[logical_block] = new_block;
+            if (new_data)
+                *new_data = true;
         }
         return ei->i_block[logical_block];
     }
@@ -1179,12 +1197,16 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,bool *dir
         uint32_t index = logical_block - EXT2_NDIR_BLOCKS;
         if (ei->i_block[EXT2_IND_BLOCK] == 0) {
             new_block = ext2_alloc_block(inode->sb);
+            if (new_block == (uint32_t)-1)
+                return -1;
+            if (ext2_set_block_all_zero(inode->sb, new_block, block_size) < 0) {
+                ext2_free_block(inode->sb, new_block);
+                return -1;
+            }
+            ei->i_block[EXT2_IND_BLOCK] = new_block;
             ei->i_blocks += delta;
             if (dirty)
                 *dirty = true;
-            if (new_block == (uint32_t)-1) return -1;
-            ei->i_block[EXT2_IND_BLOCK] = new_block;
-            ext2_set_block_all_zero(inode->sb,new_block,block_size);
         }
         ind_buf = kmalloc(block_size);
         if (!ind_buf) return -1;
@@ -1195,15 +1217,22 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,bool *dir
         }
         if (ind_buf[index] == 0) {
             new_block = ext2_alloc_block(inode->sb);
-            ei->i_blocks += delta;
-            if (dirty)
-                *dirty = true;
             if (new_block == (uint32_t)-1) {
                 kfree(ind_buf);
                 return -1;
             }
             ind_buf[index] = new_block;
-            ext2_rw_block(inode->sb, ei->i_block[EXT2_IND_BLOCK], ind_buf,false);
+            if (ext2_rw_block(inode->sb, ei->i_block[EXT2_IND_BLOCK],
+                              ind_buf, false) < 0) {
+                ext2_free_block(inode->sb, new_block);
+                kfree(ind_buf);
+                return -1;
+            }
+            ei->i_blocks += delta;
+            if (dirty)
+                *dirty = true;
+            if (new_data)
+                *new_data = true;
         }
         ret = ind_buf[index];
         kfree(ind_buf);
@@ -1217,12 +1246,16 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,bool *dir
         uint32_t ind_idx = offset % per_block;
         if (ei->i_block[EXT2_DIND_BLOCK] == 0) {
             new_block = ext2_alloc_block(inode->sb);
+            if (new_block == (uint32_t)-1)
+                return -1;
+            if (ext2_set_block_all_zero(inode->sb, new_block, block_size) < 0) {
+                ext2_free_block(inode->sb, new_block);
+                return -1;
+            }
+            ei->i_block[EXT2_DIND_BLOCK] = new_block;
             ei->i_blocks += delta;
             if (dirty)
                 *dirty = true;
-            if (new_block == (uint32_t)-1) return -1;
-            ei->i_block[EXT2_DIND_BLOCK] = new_block;
-            ext2_set_block_all_zero(inode->sb,new_block,block_size);
         }
         /* 读二级间接块 */
         dind_buf = kmalloc(block_size);
@@ -1233,16 +1266,25 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,bool *dir
         }
         if (dind_buf[dind_idx] == 0) {
             new_block = ext2_alloc_block(inode->sb);
-            ei->i_blocks += delta;
-            if (dirty)
-                *dirty = true;
             if (new_block == (uint32_t)-1) {
                 kfree(dind_buf);
                 return -1;
             }
-            ext2_set_block_all_zero(inode->sb,new_block,block_size);
+            if (ext2_set_block_all_zero(inode->sb, new_block, block_size) < 0) {
+                ext2_free_block(inode->sb, new_block);
+                kfree(dind_buf);
+                return -1;
+            }
             dind_buf[dind_idx] = new_block;
-            ext2_rw_block(inode->sb, ei->i_block[EXT2_DIND_BLOCK], dind_buf,false);
+            if (ext2_rw_block(inode->sb, ei->i_block[EXT2_DIND_BLOCK],
+                              dind_buf, false) < 0) {
+                ext2_free_block(inode->sb, new_block);
+                kfree(dind_buf);
+                return -1;
+            }
+            ei->i_blocks += delta;
+            if (dirty)
+                *dirty = true;
         }
         uint32_t ind_block = dind_buf[dind_idx];
         kfree(dind_buf);
@@ -1255,15 +1297,21 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,bool *dir
         }
         if (ind_buf[ind_idx] == 0) {
             new_block = ext2_alloc_block(inode->sb);
-            ei->i_blocks += delta;
-            if (dirty)
-                *dirty = true;
             if (new_block == (uint32_t)-1) {
                 kfree(ind_buf);
                 return -1;
             }
             ind_buf[ind_idx] = new_block;
-            ext2_rw_block(inode->sb, ind_block, ind_buf,false);
+            if (ext2_rw_block(inode->sb, ind_block, ind_buf, false) < 0) {
+                ext2_free_block(inode->sb, new_block);
+                kfree(ind_buf);
+                return -1;
+            }
+            ei->i_blocks += delta;
+            if (dirty)
+                *dirty = true;
+            if (new_data)
+                *new_data = true;
         }
         ret = ind_buf[ind_idx];
         kfree(ind_buf);
@@ -1336,10 +1384,13 @@ static int ext2_dir_add_entry(struct inode *dir, const char *name, uint32_t ino,
 
         uint32_t offset = 0;
         while (offset < block_size) {
+            if (!ext2_dir_entry_valid(block_buf, block_size, offset)) {
+                kfree(block_buf);
+                return -1;
+            }
             struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)(block_buf + offset);
-            int16_t min_len = (int16_t)EXT2_DIR_REC_LEN(de->name_len); // 该目录项实际需要的最小长度
-            int16_t free_space = (int16_t)de->rec_len - min_len;       // 内部空闲空间
-            // 虽然正常情况下并不会出现min_len比rec_len大的情况,但是防御性地,还是用int,防止溢出
+            uint32_t min_len = EXT2_DIR_REC_LEN(de->name_len);
+            uint32_t free_space = de->rec_len - min_len;
 
             // 如果该目录项已被删除 (inode == 0)，整个项都是空闲的
             if (de->inode == 0) {
@@ -1357,7 +1408,7 @@ static int ext2_dir_add_entry(struct inode *dir, const char *name, uint32_t ino,
                     return 0;
                 }
             } else {
-                if (free_space >= (int16_t)rec_len) {
+                if (free_space >= rec_len) {
                     // 在当前目录项内部插入新项
                     // 分裂：将当前项的 rec_len 减少，在尾部创建新项
                     uint16_t new_rec_len = min_len; // 当前项缩小到实际大小
@@ -1388,7 +1439,7 @@ static int ext2_dir_add_entry(struct inode *dir, const char *name, uint32_t ino,
         return -1;
     }
     uint32_t new_block_idx = blocks;  // 新的逻辑块号
-    uint32_t phys_new_block = ext2_bmap_alloc(dir, new_block_idx, NULL);
+    uint32_t phys_new_block = ext2_bmap_alloc(dir, new_block_idx, NULL, NULL);
     if (phys_new_block == (uint32_t)-1){
         kfree(block_buf);
         return -1;
@@ -1434,6 +1485,10 @@ static int ext2_dir_remove_entry(struct inode *dir, uint32_t ino)
         uint32_t offset = 0;
         struct ext2_dir_entry_2 *prev = NULL;
         while (offset < block_size) {
+            if (!ext2_dir_entry_valid(block_buf, block_size, offset)) {
+                kfree(block_buf);
+                return -1;
+            }
             struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)(block_buf + offset);
             if (de->inode == ino) {
                 // 标记删除
@@ -1445,6 +1500,10 @@ static int ext2_dir_remove_entry(struct inode *dir, uint32_t ino)
                     // 再尝试与后一项合并
                     uint32_t next_off = offset + de->rec_len;
                     if (next_off < block_size) {
+                        if (!ext2_dir_entry_valid(block_buf, block_size, next_off)) {
+                            kfree(block_buf);
+                            return -1;
+                        }
                         struct ext2_dir_entry_2 *next = (struct ext2_dir_entry_2 *)(block_buf + next_off);
                         if (next->inode == 0) {
                             prev->rec_len += next->rec_len;
@@ -1454,6 +1513,10 @@ static int ext2_dir_remove_entry(struct inode *dir, uint32_t ino)
                     // 尝试与后一项合并
                     uint32_t next_off = offset + de->rec_len;
                     if (next_off < block_size) {
+                        if (!ext2_dir_entry_valid(block_buf, block_size, next_off)) {
+                            kfree(block_buf);
+                            return -1;
+                        }
                         struct ext2_dir_entry_2 *next = (struct ext2_dir_entry_2 *)(block_buf + next_off);
                         if (next->inode == 0) {
                             de->rec_len += next->rec_len;
@@ -1666,14 +1729,33 @@ static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
     _Alignas(2) uint8_t buffer[1024];
     int ret;
 
+    if (!sb || !sb->part || !sb->part->device.read ||
+        !sb->part->device.block_size ||
+        1024 % sb->part->device.block_size)
+        return -1;
+
     // 尝试从块1读取（偏移1024字节）
     ret = ext2_rw_block(sb, 1, buffer,true);
     if (ret < 0) return -1;
     memcpy(es, buffer, sizeof(struct ext2_super_block));
-    if (es->s_magic == EXT2_SUPER_MAGIC)
-        return 0;
+    if (es->s_magic != EXT2_SUPER_MAGIC || es->s_log_block_size > 2)
+        return -1;
+    uint32_t block_size = 1024U << es->s_log_block_size;
+    uint32_t inode_size = EXT2_INODE_SIZE(es);
+    if (es->s_first_data_block != (block_size == 1024 ? 1U : 0U) ||
+        es->s_blocks_count <= es->s_first_data_block ||
+        es->s_inodes_count < EXT2_ROOT_INO ||
+        !es->s_blocks_per_group || es->s_blocks_per_group > block_size * 8 ||
+        !es->s_inodes_per_group || es->s_inodes_per_group > block_size * 8 ||
+        inode_size < 128 || inode_size > block_size || block_size % inode_size)
+        return -1;
 
-    return -1;
+    uint64_t data_blocks = (uint64_t)es->s_blocks_count - es->s_first_data_block;
+    uint64_t groups = (data_blocks + es->s_blocks_per_group - 1) /
+                      es->s_blocks_per_group;
+    if (groups > UINT32_MAX / sizeof(ext2_group_desc_cache_t))
+        return -1;
+    return 0;
 }
 
 static int ext2_load_group_descs(struct super_block *sb)
@@ -1681,31 +1763,27 @@ static int ext2_load_group_descs(struct super_block *sb)
     ext2_fs_info_t *fsi = sb->private_data;
     struct ext2_super_block *es = &fsi->es;
     uint32_t block_size = fsi->block_size;
-    //uint32_t desc_count = EXT2_DESC_PER_BLOCK((ext2_super_block_t*)sb->private_data);  // 每块能放多少个描述符
-    uint32_t total_groups = (es->s_blocks_count + es->s_blocks_per_group - 1) / es->s_blocks_per_group;
+    uint32_t total_groups = ((uint64_t)es->s_blocks_count - es->s_first_data_block +
+                             es->s_blocks_per_group - 1) / es->s_blocks_per_group;
     fsi->group_count = total_groups;
     fsi->group_descs = kmalloc(total_groups * sizeof(ext2_group_desc_cache_t));
     if (!fsi->group_descs) return -1;
+    memset(fsi->group_descs, 0, total_groups * sizeof(ext2_group_desc_cache_t));
 
     // 块组描述符起始块号（块大小为1024时从块2开始，否则从块1开始）
     uint32_t first_desc_block = (block_size == 1024) ? 2 : 1;
     uint32_t descs_per_block = block_size / sizeof(struct ext2_group_desc);
     uint8_t *block_buf = kmalloc(block_size);
-    if (!block_buf) {
-        kfree(fsi->group_descs);
-        return -1;
-    }
+    if (!block_buf)
+        goto fail;
 
     for (uint32_t i = 0; i < total_groups; i++) {
         uint32_t block_idx = first_desc_block + i / descs_per_block;
         uint32_t offset = (i % descs_per_block) * sizeof(struct ext2_group_desc);
         if (i % descs_per_block == 0) {
             // 读取包含描述符的块
-            if (ext2_rw_block(sb, block_idx, block_buf,true) < 0) {
-                kfree(block_buf);
-                kfree(fsi->group_descs);
-                return -1;
-            }
+            if (ext2_rw_block(sb, block_idx, block_buf,true) < 0)
+                goto fail;
         }
         struct ext2_group_desc *desc = (struct ext2_group_desc *)(block_buf + offset);
         fsi->group_descs[i].bg_block_bitmap = desc->bg_block_bitmap;
@@ -1717,65 +1795,49 @@ static int ext2_load_group_descs(struct super_block *sb)
         mutex_init(&fsi->group_descs[i].block_lock);
         mutex_init(&fsi->group_descs[i].inode_lock);
         // 加载块位图
-        uint8_t *block_bitmap = kmalloc(fsi->block_size);
-        if (!block_bitmap) {
-            // 清理已加载的位图
-            for (uint32_t j = 0; j < i; j++) {
-                if (fsi->group_descs[j].block_bitmap)
-                    kfree(fsi->group_descs[j].block_bitmap);
-            }
-            kfree(block_buf);
-            kfree(fsi->group_descs);
-            return -1;
-        }
-        if (ext2_rw_block(sb, desc->bg_block_bitmap, block_bitmap,true) < 0) {
-            kfree(block_bitmap);
-            for (uint32_t j = 0; j < i; j++) {
-                if (fsi->group_descs[j].block_bitmap)
-                    kfree(fsi->group_descs[j].block_bitmap);
-            }
-            kfree(block_buf);
-            kfree(fsi->group_descs);
-            return -1;
-        }
-        fsi->group_descs[i].block_bitmap = block_bitmap;
+        fsi->group_descs[i].block_bitmap = kmalloc(fsi->block_size);
+        if (!fsi->group_descs[i].block_bitmap ||
+            ext2_rw_block(sb, desc->bg_block_bitmap,
+                          fsi->group_descs[i].block_bitmap, true) < 0)
+            goto fail;
         // 加载inode位图
-        uint8_t *inode_bitmap = kmalloc(fsi->block_size);
-        if (!inode_bitmap) {
-            kfree(block_bitmap); // 释放刚分配的块位图
-            for (uint32_t j = 0; j < i; j++) {
-                if (fsi->group_descs[j].block_bitmap)
-                    kfree(fsi->group_descs[j].block_bitmap);
-                if (fsi->group_descs[j].inode_bitmap)
-                    kfree(fsi->group_descs[j].inode_bitmap);
-            }
-            kfree(block_buf);
-            kfree(fsi->group_descs);
-            return -1;
-        }
-        if (ext2_rw_block(sb, desc->bg_inode_bitmap, inode_bitmap,true) < 0) {
-            kfree(inode_bitmap);
-            kfree(block_bitmap);
-            for (uint32_t j = 0; j < i; j++) {
-                if (fsi->group_descs[j].block_bitmap)
-                    kfree(fsi->group_descs[j].block_bitmap);
-                if (fsi->group_descs[j].inode_bitmap)
-                    kfree(fsi->group_descs[j].inode_bitmap);
-            }
-            kfree(block_buf);
-            kfree(fsi->group_descs);
-            return -1;
-        }
-        fsi->group_descs[i].inode_bitmap = inode_bitmap;
+        fsi->group_descs[i].inode_bitmap = kmalloc(fsi->block_size);
+        if (!fsi->group_descs[i].inode_bitmap ||
+            ext2_rw_block(sb, desc->bg_inode_bitmap,
+                          fsi->group_descs[i].inode_bitmap, true) < 0)
+            goto fail;
     }
     kfree(block_buf);
     return 0;
+
+fail:
+    if (block_buf)
+        kfree(block_buf);
+    for (uint32_t g = 0; g < total_groups; g++) {
+        if (fsi->group_descs[g].block_bitmap)
+            kfree(fsi->group_descs[g].block_bitmap);
+        if (fsi->group_descs[g].inode_bitmap)
+            kfree(fsi->group_descs[g].inode_bitmap);
+    }
+    kfree(fsi->group_descs);
+    fsi->group_descs = NULL;
+    fsi->group_count = 0;
+    return -1;
 }
 
 static int ext2_alloc_block(struct super_block *sb)
 {
     ext2_fs_info_t *fsi = sb->private_data;
     for (uint32_t g = 0; g < fsi->group_count; g++) {
+        uint64_t group_start = (uint64_t)fsi->es.s_first_data_block +
+                               (uint64_t)g * fsi->es.s_blocks_per_group;
+        if (group_start >= fsi->es.s_blocks_count)
+            break;
+        uint32_t limit = fsi->es.s_blocks_count - group_start;
+        if (limit > fsi->es.s_blocks_per_group)
+            limit = fsi->es.s_blocks_per_group;
+        if (limit > fsi->block_size * 8)
+            limit = fsi->block_size * 8;
         ext2_group_desc_cache_t *gd = &fsi->group_descs[g];
         if (gd->bg_free_blocks_count == 0)
             continue;
@@ -1790,14 +1852,20 @@ static int ext2_alloc_block(struct super_block *sb)
             mutex_unlock(&gd->block_lock);
             continue;
         }
-        for (uint32_t i = 0; i < fsi->block_size * 8; i++) {
+        for (uint32_t i = 0; i < limit; i++) {
             if (!(bitmap[i/8] & (1 << (i%8)))) {
                 bitmap[i/8] |= (1 << (i%8));
                 gd->bg_free_blocks_count--;
                 fsi->es.s_free_blocks_count--;   // 更新超级块
                 uint32_t bitmap_block = gd->bg_block_bitmap;
-                ext2_rw_block(sb, bitmap_block, bitmap,false);
-                uint32_t block = g * fsi->es.s_blocks_per_group + i + fsi->es.s_first_data_block;
+                if (ext2_rw_block(sb, bitmap_block, bitmap, false) < 0) {
+                    bitmap[i/8] &= ~(1 << (i%8));
+                    gd->bg_free_blocks_count++;
+                    fsi->es.s_free_blocks_count++;
+                    mutex_unlock(&gd->block_lock);
+                    return -1;
+                }
+                uint32_t block = group_start + i;
                 mutex_unlock(&gd->block_lock);
                 return block;
             }
@@ -1810,6 +1878,8 @@ static int ext2_alloc_block(struct super_block *sb)
 static void ext2_free_block(struct super_block *sb, uint32_t block)
 {
     ext2_fs_info_t *fsi = sb->private_data;
+    if (block < fsi->es.s_first_data_block || block >= fsi->es.s_blocks_count)
+        return;
     uint32_t group = (block - fsi->es.s_first_data_block) / fsi->es.s_blocks_per_group;
     uint32_t group_start = group * fsi->es.s_blocks_per_group + fsi->es.s_first_data_block;
     uint32_t index = block - group_start;
@@ -1823,7 +1893,11 @@ static void ext2_free_block(struct super_block *sb, uint32_t block)
         gd->bg_free_blocks_count++;
         fsi->es.s_free_blocks_count++; 
         uint32_t bitmap_block = gd->bg_block_bitmap;
-        ext2_rw_block(sb, bitmap_block, bitmap,false);
+        if (ext2_rw_block(sb, bitmap_block, bitmap,false) < 0) {
+            bitmap[index/8] |= 1 << (index%8);
+            gd->bg_free_blocks_count--;
+            fsi->es.s_free_blocks_count--;
+        }
     }
     mutex_unlock(&gd->block_lock);
 }
@@ -1831,9 +1905,16 @@ static void ext2_free_block(struct super_block *sb, uint32_t block)
 static int ext2_alloc_inode(struct super_block *sb)
 {
     ext2_fs_info_t *fsi = sb->private_data;
-    int ret = -1;
 
     for (uint32_t g = 0; g < fsi->group_count; g++) {
+        uint64_t group_start = (uint64_t)g * fsi->es.s_inodes_per_group;
+        if (group_start >= fsi->es.s_inodes_count)
+            break;
+        uint32_t limit = fsi->es.s_inodes_count - group_start;
+        if (limit > fsi->es.s_inodes_per_group)
+            limit = fsi->es.s_inodes_per_group;
+        if (limit > fsi->block_size * 8)
+            limit = fsi->block_size * 8;
         ext2_group_desc_cache_t *gd = &fsi->group_descs[g];
         if (gd->bg_free_inodes_count == 0)
             continue;
@@ -1849,20 +1930,25 @@ static int ext2_alloc_inode(struct super_block *sb)
             mutex_unlock(&gd->inode_lock);
             continue;
         }
-        for (uint32_t i = 0; i < fsi->block_size * 8; i++) {
+        for (uint32_t i = 0; i < limit; i++) {
             if (!(bitmap[i/8] & (1 << (i%8)))) {
                 bitmap[i/8] |= (1 << (i%8));
                 gd->bg_free_inodes_count--;
                 fsi->es.s_free_inodes_count--;
 
                 uint32_t bitmap_block = gd->bg_inode_bitmap;
-                ext2_rw_block(sb, bitmap_block, bitmap,false);
+                if (ext2_rw_block(sb, bitmap_block, bitmap,false) < 0) {
+                    bitmap[i/8] &= ~(1 << (i%8));
+                    gd->bg_free_inodes_count++;
+                    fsi->es.s_free_inodes_count++;
+                    mutex_unlock(&gd->inode_lock);
+                    return -1;
+                }
 
                 // inode 号从 1 开始
-                uint32_t ino = g * fsi->es.s_inodes_per_group + i + 1;
-                ret = ino;
+                uint32_t ino = group_start + i + 1;
                 mutex_unlock(&gd->inode_lock);
-                return ret;
+                return ino;
             }
         }
         mutex_unlock(&gd->inode_lock);
@@ -1873,6 +1959,8 @@ static int ext2_alloc_inode(struct super_block *sb)
 static void ext2_free_inode(struct super_block *sb, uint32_t ino)
 {
     ext2_fs_info_t *fsi = sb->private_data;
+    if (ino == 0 || ino > fsi->es.s_inodes_count)
+        return;
     uint32_t group = (ino - 1) / fsi->es.s_inodes_per_group;
     uint32_t index = (ino - 1) % fsi->es.s_inodes_per_group;
     if (group >= fsi->group_count)
@@ -1890,7 +1978,11 @@ static void ext2_free_inode(struct super_block *sb, uint32_t ino)
         gd->bg_free_inodes_count++;
         fsi->es.s_free_inodes_count++;
         uint32_t bitmap_block = gd->bg_inode_bitmap;
-        ext2_rw_block(sb, bitmap_block, bitmap,false);
+        if (ext2_rw_block(sb, bitmap_block, bitmap,false) < 0) {
+            bitmap[index/8] |= 1 << (index%8);
+            gd->bg_free_inodes_count--;
+            fsi->es.s_free_inodes_count--;
+        }
     }
     mutex_unlock(&gd->inode_lock);
 }
