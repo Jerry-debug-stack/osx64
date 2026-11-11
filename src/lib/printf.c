@@ -21,11 +21,11 @@ uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore,
     uart_write(buf, written);
     if (__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         kernel_write(1,buf,written);
+    } else if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
+        screen_print(&tty_screens[0], buf, color_back, color_fore);
     } else {
         color_print(buf, color_back, color_fore);
     }
-    if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE))
-        screen_print(&tty_screens[0], buf, color_back, color_fore);
     return written;
 }
 
@@ -38,11 +38,11 @@ uint32_t wb_printf(const char* fmt,...){
     uart_write(buf, written);
     if (__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         kernel_write(1,buf,written);
+    } else if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
+        screen_print(&tty_screens[0], buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
     } else {
         color_print(buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
     }
-    if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE))
-        screen_print(&tty_screens[0], buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
     return written;
 }
 

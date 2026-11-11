@@ -4,15 +4,14 @@
 #include <stdint.h>
 #include "const.h"
 
-static inline uint32_t atomic_compare_exchange(uint32_t* dest, uint32_t expected, uint32_t new_value)
+static inline uint32_t atomic_compare_exchange(volatile uint32_t *dest,
+                                               uint32_t expected, uint32_t new_value)
 {
     uint32_t result;
     __asm__ __volatile__(
         "lock cmpxchgl %[new_value], %[dest]\n"
-        : "=a"(result)
-        : [dest] "m"(*dest),
-        "a"(expected),
-        [new_value] "r"(new_value)
+        : "=a"(result), [dest] "+m"(*dest)
+        : "0"(expected), [new_value] "r"(new_value)
         : "memory"
     );
     return result;

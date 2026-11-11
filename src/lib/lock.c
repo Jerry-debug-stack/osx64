@@ -17,7 +17,7 @@ void spin_lock(spinlock_t *lock)
 {
     if (multi_core_start)
         preempt_disable();
-    while (atomic_compare_exchange((uint32_t*)&lock->lock,0,1) == 1) {
+    while (atomic_compare_exchange(&lock->lock,0,1) == 1) {
         __asm__ __volatile__("pause");
     }
     __sync_synchronize();
@@ -37,14 +37,22 @@ void spin_unlock(spinlock_t *lock)
 /* 尝试获取自旋锁（非阻塞） */
 int spin_trylock(spinlock_t *lock)
 {
-    return !atomic_compare_exchange((uint32_t*)&lock->lock,0,1);
+    if (multi_core_start)
+        preempt_disable();
+    if (atomic_compare_exchange(&lock->lock,0,1) == 0) {
+        __sync_synchronize();
+        return 1;
+    }
+    if (multi_core_start)
+        preempt_enable();
+    return 0;
 }
 
 uint8_t spin_lock_irq_save(spinlock_t *lock){
     uint8_t intr = io_cli();
     if (multi_core_start)
         preempt_disable();
-    while (atomic_compare_exchange((uint32_t*)&lock->lock,0,1) == 1) {
+    while (atomic_compare_exchange(&lock->lock,0,1) == 1) {
         __asm__ __volatile__("pause");
     }
     __sync_synchronize();
@@ -82,27 +90,27 @@ void mutex_init(mutex_t *lock)
 /* 获取互斥锁（可能睡眠） */
 void mutex_lock(mutex_t *lock)
 {
-    spin_lock(&lock->queue_lock);
-    /* 尝试快速获取 */
-    if (__sync_bool_compare_and_swap(&lock->locked, 0, 1)) {
+    for (;;) {
+        spin_lock(&lock->queue_lock);
+        if (__sync_bool_compare_and_swap(&lock->locked, 0, 1)) {
+            spin_unlock(&lock->queue_lock);
+            return;
+        }
+
+        wait_queue_entry_t wait;
+        wait.task = get_current();
+        INIT_LIST_HEAD(&wait.list);
+        uint8_t intr = io_cli();
+        list_add_tail(&wait.list, &lock->wait_queue);
+        wait.task->state = TASK_STATE_SLEEP_NOT_INTR_ABLE;
+        __schedule_other_locked(&lock->queue_lock);
+        io_set_intr(intr);
+
+        // 正常唤醒时节点已摘除；意外唤醒时也不能留下栈上的等待节点。
+        spin_lock(&lock->queue_lock);
+        if (!list_empty(&wait.list))
+            list_del_init(&wait.list);
         spin_unlock(&lock->queue_lock);
-        return;
-    }
-    
-    /* 创建等待队列项 */
-    wait_queue_entry_t wait;
-    wait.task = get_current();  // 获取当前任务
-    
-    uint32_t intr = io_cli();
-    pcb_t *current = get_current();
-    list_add_tail(&wait.list, &lock->wait_queue);
-    current->state = TASK_STATE_SLEEP_NOT_INTR_ABLE;
-    __schedule_other_locked(&lock->queue_lock);
-    io_set_intr(intr);
-    
-    /* 被唤醒后，重新尝试获取锁 */
-    while (__sync_lock_test_and_set(&lock->locked, 1)) {
-        schedule();
     }
 }
 
@@ -111,13 +119,13 @@ void mutex_unlock(mutex_t *lock)
 {
     /* 检查等待队列 */
     spin_lock(&lock->queue_lock);
-    lock->locked = 0;
+    __atomic_store_n(&lock->locked, 0, __ATOMIC_RELEASE);
     if (!list_empty(&lock->wait_queue)) {
         /* 唤醒第一个等待者 */
         struct wait_queue_entry *wait;
         wait = list_first_entry(&lock->wait_queue, 
                                 struct wait_queue_entry, list);
-        list_del(&wait->list);
+        list_del_init(&wait->list);
         put_to_ready_list_first(wait->task);
     }
     spin_unlock(&lock->queue_lock);

@@ -58,6 +58,10 @@ target/usr/%.o: usr/%.asm
 	$(nasm) -f elf64 -g -o $@ $^
 
 # 内核 C 文件编译规则
+# 先只优化显示模块的像素循环；其他内核代码仍按原选项编译。
+target/view/view.o: gcc = gcc -O2 -o
+target/view/view.o: makefile
+
 target/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(gcc) $@ $(k_cflags) $<

@@ -1,6 +1,8 @@
 #ifndef OS_ATOMIC_H
 #define OS_ATOMIC_H
 
+#include <stdint.h>
+
 typedef struct {
     volatile int counter;
 } atomic_t;
@@ -100,39 +102,34 @@ static inline int atomic_test_and_set_bit(int nr, volatile void *addr)
 
 // 原子64位整数类型
 typedef struct {
-    volatile uint64_t counter;
+    uint64_t counter;
 } atomic_64_t;
 
 // 初始化宏
 #define ATOMIC_64_INIT(i) { (i) }
 
 static inline void atomic_64_set(atomic_64_t *v, uint64_t i) {
-    __sync_synchronize();
-    v->counter = i;
-    __sync_synchronize();
+    __atomic_store_n(&v->counter, i, __ATOMIC_SEQ_CST);
 }
 
 static inline uint64_t atomic_64_read(const atomic_64_t *v) {
-    __sync_synchronize();
-    uint64_t val = v->counter;
-    __sync_synchronize();
-    return val;
+    return __atomic_load_n(&v->counter, __ATOMIC_SEQ_CST);
 }
 
 static inline void atomic_64_inc(atomic_64_t *v) {
-    __sync_fetch_and_add(&v->counter, 1);
+    __atomic_fetch_add(&v->counter, 1, __ATOMIC_SEQ_CST);
 }
 
 static inline void atomic_64_dec(atomic_64_t *v) {
-    __sync_fetch_and_sub(&v->counter, 1);
+    __atomic_fetch_sub(&v->counter, 1, __ATOMIC_SEQ_CST);
 }
 
 static inline void atomic_64_add(atomic_64_t *v, uint64_t i) {
-    __sync_fetch_and_add(&v->counter, i);
+    __atomic_fetch_add(&v->counter, i, __ATOMIC_SEQ_CST);
 }
 
 static inline void atomic_64_sub(atomic_64_t *v, uint64_t i) {
-    __sync_fetch_and_sub(&v->counter, i);
+    __atomic_fetch_sub(&v->counter, i, __ATOMIC_SEQ_CST);
 }
 
 #endif

@@ -62,8 +62,7 @@ void display_server(UNUSED void *arg)
                     }
                     if (new_tty >= 0 && new_tty < MAX_TTYS && master_fds[new_tty] >= 0) {
                         if (new_tty != current_tty) {
-                            current_tty = new_tty;
-                            screen_switch(current_tty);  // 切换屏幕显示
+                            screen_switch(new_tty);  // 切换屏幕显示
                         }
                         break;
                     }
@@ -106,9 +105,6 @@ void display_server(UNUSED void *arg)
                 {
                     if (io_buf[j] == '\0'){
                         screen_print(scr,last,VIEW_COLOR_BLACK,VIEW_COLOR_WHITE);
-                        if (i == current_tty){
-                            color_print(last,VIEW_COLOR_BLACK,VIEW_COLOR_WHITE);
-                        }
                         last = io_buf + j + 1;
                     }
                 }

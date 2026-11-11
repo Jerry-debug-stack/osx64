@@ -17,8 +17,6 @@
     #define SCREEN_HEIGHT 720
 #endif
 
-//#define SCREEN_MOVEUP
-
 #define CHAR_X 8
 #define CHAR_Y 16
 #define MAX_FRAMEBUFFER_PITCH 32768
@@ -130,44 +128,43 @@ static void screen_clear(screen_t *scr, uint32_t color_back)
     }
 }
 
-#ifdef SCREEN_MOVEUP
 static void screen_moveup(screen_t *scr)
 {
-    for (uint32_t y = 0; y < SCREEN_HEIGHT - CHAR_Y; y++)
-        memmove(scr->vbuffer + y * scr->stride_pixels,
-                scr->vbuffer + (y + CHAR_Y) * scr->stride_pixels,
-                SCREEN_WIDTH * sizeof(uint32_t));
-    for (uint32_t y = SCREEN_HEIGHT - CHAR_Y; y < SCREEN_HEIGHT; y++)
+    const uint32_t last_line_y = (SCREEN_HEIGHT / CHAR_Y - 1) * CHAR_Y;
+    for (uint32_t y = 0; y < last_line_y; y++) {
+        uint32_t *dst = scr->vbuffer + y * scr->stride_pixels;
+        const uint32_t *src = scr->vbuffer + (y + CHAR_Y) * scr->stride_pixels;
+        for (uint32_t x = 0; x < SCREEN_WIDTH; x++)
+            dst[x] = src[x];
+    }
+    for (uint32_t y = last_line_y; y < SCREEN_HEIGHT; y++)
         memset(scr->vbuffer + y * scr->stride_pixels, 0,
                SCREEN_WIDTH * sizeof(uint32_t));
 }
-#endif
 
-static void next_line(screen_t *scr)
+static bool next_line(screen_t *scr)
 {
     scr->disp_c_x = 0;
     scr->disp_c_y++;
     if (scr->disp_c_y >= (SCREEN_HEIGHT / CHAR_Y)) {
-        #ifdef SCREEN_MOVEUP
         set_position(scr, 0, (SCREEN_HEIGHT / CHAR_Y) - 1);
         screen_moveup(scr);
-        #else
-        set_position(scr, 0, 0);
-        screen_clear(scr, VIEW_COLOR_BLACK);
-        #endif
+        return true;
     } else {
         scr->disp_position = scr->disp_c_y * CHAR_Y * scr->stride_pixels;
     }
+    return false;
 }
 
-static void move_to_next_pos(screen_t *scr)
+static bool move_to_next_pos(screen_t *scr)
 {
     scr->disp_c_x++;
     if (scr->disp_c_x >= (SCREEN_WIDTH / CHAR_X)) {
-        next_line(scr);
+        return next_line(scr);
     } else {
         scr->disp_position += CHAR_X;
     }
+    return false;
 }
 
 static void back_space(screen_t *scr)
@@ -184,16 +181,18 @@ static void back_space(screen_t *scr)
                          scr->disp_c_x * CHAR_X;
 }
 
-static void print_char(screen_t *scr, uint8_t ch, uint32_t color_back, uint32_t color_fore)
+static bool print_char(screen_t *scr, uint8_t ch, uint32_t color_back, uint32_t color_fore)
 {
     if (ch == BACK_SPACE) {
         back_space(scr);
         print_rect(scr, scr->disp_position, CHAR_X, CHAR_Y, color_back);
+        return false;
     } else if (ch == NEXT_LINE) {
-        next_line(scr);
+        return next_line(scr);
     } else if (ch == NEXT_PAGE) {
         screen_clear(scr, color_back);
         set_position(scr, 0, 0);
+        return false;
     } else {
         if (ch >= sizeof(font_ascii) / sizeof(font_ascii[0]))
             ch = '?';
@@ -205,24 +204,48 @@ static void print_char(screen_t *scr, uint8_t ch, uint32_t color_back, uint32_t 
                     scr->vbuffer[scr->disp_position + i * scr->stride_pixels + j] = color_back;
             }
         }
-        move_to_next_pos(scr);
+        return move_to_next_pos(scr);
     }
+}
+
+static void screen_copy(screen_t *dst, const screen_t *src)
+{
+    for (uint32_t y = 0; y < SCREEN_HEIGHT; y++) {
+        uint32_t *dst_row = dst->vbuffer + y * dst->stride_pixels;
+        const uint32_t *src_row = src->vbuffer + y * src->stride_pixels;
+        for (uint32_t x = 0; x < SCREEN_WIDTH; x++)
+            dst_row[x] = src_row[x];
+    }
+    set_position(dst, src->disp_c_x, src->disp_c_y);
 }
 
 void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t color_fore)
 {
+    if (scr == &system_screen)
+        scr = &tty_screens[current_tty];
     spin_lock(&scr->lock);
+    // All terminal output is kept in RAM. Serialize the active TTY with
+    // switching so the hardware framebuffer is only ever written, not read.
+    spin_lock(&system_screen.lock);
+    bool visible = scr == &tty_screens[current_tty];
+    bool needs_refresh = false;
     uint32_t i = 0;
     while (str[i] != 0) {
-        print_char(scr, (uint8_t)str[i], color_back, color_fore);
+        bool scrolled = print_char(scr, (uint8_t)str[i], color_back, color_fore);
+        if (visible && !needs_refresh && !scrolled)
+            print_char(&system_screen, (uint8_t)str[i], color_back, color_fore);
+        needs_refresh |= scrolled;
         i++;
     }
+    if (visible && needs_refresh)
+        screen_copy(&system_screen, scr);
+    spin_unlock(&system_screen.lock);
     spin_unlock(&scr->lock);
 }
 
 void color_print(const char* str, uint32_t color_back, uint32_t color_fore)
 {
-    screen_print(&system_screen, str, color_back, color_fore);
+    screen_print(&tty_screens[current_tty], str, color_back, color_fore);
 }
 
 void screen_switch(int idx)
@@ -236,13 +259,7 @@ void screen_switch(int idx)
     spin_lock(&src->lock);
     spin_lock(&dst->lock);
 
-    for (uint32_t y = 0; y < SCREEN_HEIGHT; y++)
-        memcpy(dst->vbuffer + y * dst->stride_pixels,
-               src->vbuffer + y * src->stride_pixels,
-               SCREEN_WIDTH * sizeof(uint32_t));
-    dst->disp_c_x = src->disp_c_x;
-    dst->disp_c_y = src->disp_c_y;
-    dst->disp_position = src->disp_position;
+    screen_copy(dst, src);
 
     current_tty = idx;
 
