@@ -15,10 +15,10 @@ elf_image_t* elf_file_executable(int fd)
 {
     stat_t stat;
     elf64_header_t header;
-    if (sys_fstat(fd, &stat) != 0 || !S_ISREG(stat.mode) ||
+    if (kernel_fstat(fd, &stat) != 0 || !S_ISREG(stat.mode) ||
         stat.file_size < sizeof(header) || stat.file_size > INT64_MAX ||
         sys_lseek(fd, 0, SEEK_SET) != 0 ||
-        sys_read(fd, (char *)&header, sizeof(header)) != sizeof(header))
+        kernel_read(fd, (char *)&header, sizeof(header)) != sizeof(header))
         return NULL;
 
     if (header.elf_ident[0] != 0x7f || header.elf_ident[1] != 'E' ||
@@ -46,7 +46,7 @@ elf_image_t* elf_file_executable(int fd)
     image->header = header;
     if (sys_lseek(fd, header.elf_part_header_offset, SEEK_SET) !=
             (off_t)header.elf_part_header_offset ||
-        sys_read(fd, (char *)image->parts, table_size) != (ssize_t)table_size)
+        kernel_read(fd, (char *)image->parts, table_size) != (ssize_t)table_size)
         goto fail;
 
     uint64_t total_load_bytes = 0;
@@ -115,7 +115,7 @@ int elf_file_copy(int fd, const elf_image_t* image, uint64_t cr3)
         if (part->part_file_size &&
             (sys_lseek(fd, part->part_offset, SEEK_SET) !=
                 (off_t)part->part_offset ||
-             sys_read(fd, (char *)part->part_vaddr, part->part_file_size) !=
+             kernel_read(fd, (char *)part->part_vaddr, part->part_file_size) !=
                 (ssize_t)part->part_file_size))
             return -1;
         if (part->part_mem_size > part->part_file_size)

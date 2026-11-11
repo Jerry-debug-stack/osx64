@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 void put_page_4k(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint8_t type);
 void __put_page_4k_locked(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint8_t type, uint64_t usr_define);
@@ -22,6 +23,11 @@ void free_n_pages_4k(uint32_t n, uint64_t addr);
 
 void* kmalloc(uint32_t size);
 void kfree(void* vir_addr);
+
+bool user_buffer_accessible(uint64_t cr3, const void *buffer,
+                            size_t length, bool writable);
+bool user_cstring_accessible(uint64_t cr3, const char *string,
+                             size_t max_bytes);
 
 uint64_t io_remap(uint64_t phy_addr, size_t size);
 void io_unmap(uint64_t vir_addr, size_t size);

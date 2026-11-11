@@ -139,8 +139,10 @@ static inode_t *pipe_new_inode(pipe_t *pipe){
 }
 
 int sys_pipe(int pipe_buf[2]){
-    ///@todo eval addr valid
     pcb_t *current = get_current();
+    if (!user_buffer_accessible(current->cr3, pipe_buf,
+                                2 * sizeof(*pipe_buf), true))
+        return -1;
     int a = fd_alloc(current);
     if (a >= 0)
         current->files[a] = (void *)114514;

@@ -1158,7 +1158,9 @@ int sys_open(const char *path, int flags, int mode)
     return fd;
 }
 
-ssize_t sys_read(int fd, char *buf, size_t count)
+#define USER_IO_MAX_BYTES (64UL * 1024 * 1024)
+
+ssize_t kernel_read(int fd, char *buf, size_t count)
 {
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
@@ -1167,13 +1169,31 @@ ssize_t sys_read(int fd, char *buf, size_t count)
     return vfs_read(file, buf, count);
 }
 
-ssize_t sys_write(int fd, const char *buf, size_t count)
+ssize_t sys_read(int fd, char *buf, size_t count)
+{
+    pcb_t *current = get_current();
+    if (count > USER_IO_MAX_BYTES ||
+        !user_buffer_accessible(current->cr3, buf, count, true))
+        return -1;
+    return kernel_read(fd, buf, count);
+}
+
+ssize_t kernel_write(int fd, const char *buf, size_t count)
 {
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
     if (!file)
         return -1;
     return vfs_write(file, buf, count);
+}
+
+ssize_t sys_write(int fd, const char *buf, size_t count)
+{
+    pcb_t *current = get_current();
+    if (count > USER_IO_MAX_BYTES ||
+        !user_buffer_accessible(current->cr3, buf, count, false))
+        return -1;
+    return kernel_write(fd, buf, count);
 }
 
 int sys_close(int fd)
@@ -1815,6 +1835,8 @@ int sys_getcwd(char *buf, size_t size)
 
     // 回溯收集路径上的 dentry（不包括根）
     while (cur != vfs_mgr.root) {
+        if (!cur || depth >= 256)
+            return -1;
         if (cur->parent == NULL && cur->in_mnt != NULL) {
             // 当前是挂载根，需要切换到挂载点
             dentry_t *mntpt = cur->in_mnt->mountpoint;
@@ -1828,10 +1850,6 @@ int sys_getcwd(char *buf, size_t size)
             // 普通 dentry
             names[depth++] = cur;
             cur = cur->parent;
-        }
-        if (!cur && depth == 0) {
-            // 已经到达根但 cur 为 NULL？不应发生
-            break;
         }
     }
 
@@ -1854,6 +1872,8 @@ int sys_getcwd(char *buf, size_t size)
     if ((size_t)total_len + 1 > size) {
         return -1; // 缓冲区太小
     }
+    if (!user_buffer_accessible(current->cr3, buf, total_len + 1, true))
+        return -1;
 
     // 构建路径
     int pos = 0;
@@ -1927,6 +1947,9 @@ out:
 int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count)
 {
     pcb_t *current = get_current();
+    if (count > USER_IO_MAX_BYTES ||
+        !user_buffer_accessible(current->cr3, dirp, count, true))
+        return -1;
     struct file *file = fd_get(current, fd);
     if (!file)
         return -1;
@@ -1962,7 +1985,7 @@ int sys_sync(void){
     return 0;
 }
 
-int sys_fstat(int fd, stat_t *stat){
+int kernel_fstat(int fd, stat_t *stat){
     pcb_t *current = get_current();
     file_t *file = fd_get(current, fd);
     if (!file)
@@ -1993,8 +2016,17 @@ next:
     return 0;
 }
 
+int sys_fstat(int fd, stat_t *stat){
+    pcb_t *current = get_current();
+    if (!user_buffer_accessible(current->cr3, stat, sizeof(*stat), true))
+        return -1;
+    return kernel_fstat(fd, stat);
+}
+
 int sys_uuid_config(char *path, char uuid[37], bool read){
     if (!path || !uuid)
+        return -1;
+    if (!user_buffer_accessible(get_current()->cr3, uuid, 37, read))
         return -1;
     int ret = -1;
     write_lock(&vfs_mgr.mount_lock);

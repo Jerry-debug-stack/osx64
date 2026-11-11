@@ -20,7 +20,7 @@ uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore,
     va_end(args);
     uart_write(buf, written);
     if (__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
-        sys_write(1,buf,written);
+        kernel_write(1,buf,written);
     } else {
         color_print(buf, color_back, color_fore);
     }
@@ -37,7 +37,7 @@ uint32_t wb_printf(const char* fmt,...){
     va_end(args);
     uart_write(buf, written);
     if (__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
-        sys_write(1,buf,written);
+        kernel_write(1,buf,written);
     } else {
         color_print(buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
     }

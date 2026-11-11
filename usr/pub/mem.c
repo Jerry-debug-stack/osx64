@@ -1,6 +1,7 @@
 #include "ustring.h"
 #include <stddef.h>
 #include <stdint.h>
+#include "user_layout.h"
 
 typedef struct block_header {
     uint64_t size;
@@ -8,8 +9,8 @@ typedef struct block_header {
     int is_free;
 } block_header_t;
 
-#define HEAP_START 0x400000000000UL
-#define HEAP_END   0x700000000000UL
+#define HEAP_START USER_HEAP_START
+#define HEAP_END   USER_HEAP_END
 #define PAGE_SIZE 4096
 #define ALIGNMENT 8
 #define MIN_BLOCK_SIZE (sizeof(block_header_t) + ALIGNMENT)

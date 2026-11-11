@@ -315,12 +315,15 @@ typedef struct utimespec {
     uint64_t   tv_nsec; // 纳秒
 } utimespec_t;
 
-void sys_clock_gettime(void *addr){
+int sys_clock_gettime(void *addr){
+    if (!user_buffer_accessible(get_current()->cr3, addr,
+                                sizeof(utimespec_t), true))
+        return -1;
     utimespec_t time;
     uint64_t now = atomic_64_read(&wall_clock_ticks);
     time.tv_sec = now / CLOCK_FREQ;
     time.tv_nsec = (now % CLOCK_FREQ) * (1000000000UL / CLOCK_FREQ);
-    copy_to_user(addr,&time,sizeof(utimespec_t));
+    return copy_to_user(addr,&time,sizeof(utimespec_t));
 }
 
 void mdelay(uint64_t ms){

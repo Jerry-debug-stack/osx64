@@ -2,7 +2,7 @@
 #include "const.h"
 #include "machine/apic.h"
 #include "mm/mm.h"
-#include "string.h"
+#include "lib/string.h"
 #include "view/view.h"
 #include "machine/cpu.h"
 #include "lib/io.h"
@@ -158,6 +158,28 @@ void make_idt_descriptor(uint64_t* idt_table, uint32_t n, uint64_t addr, uint64_
 
 extern bool multi_core_start;
 
+static bool lazy_user_page_allowed(uint64_t address, uint64_t error_no)
+{
+    if (error_no & (PAGEFAULT_PRESENT | PAGEFAULT_RSVD |
+                    PAGEFAULT_INSTRUCTION))
+        return false;
+    return address >= USER_HEAP_START && address < USER_STACK_TOP;
+}
+
+static int map_lazy_user_page(pcb_t *current, uint64_t address,
+                              uint64_t error_no)
+{
+    if (!lazy_user_page_allowed(address, error_no))
+        return -1;
+    void *memory = kmalloc(4096);
+    if (!memory)
+        return -1;
+    memset(memory, 0, 4096);
+    put_page_4k((uint64_t)easy_linear2phy(memory), address & ~0xfffULL,
+                current->cr3, 1);
+    return 0;
+}
+
 void exception_handler(
     UNUSED unsigned long ignore1, UNUSED unsigned long ignore2, UNUSED unsigned long ignore3, UNUSED unsigned long ignore4, UNUSED unsigned long ignore5, UNUSED unsigned long ignore6,
     UNUSED unsigned long ignore7, UNUSED unsigned long ignore8, UNUSED unsigned long ignore9, UNUSED unsigned long ignore10, UNUSED unsigned long ignore11, UNUSED unsigned long ignore12,
@@ -194,17 +216,11 @@ void exception_handler(
             current->fpu.fpu_dirty = true;
             return;
         case 14:
-            if ((error_no & PAGEFAULT_PRESENT) == 0) {
-                unsigned long vir_page;
-                __asm__ __volatile__("mov %%cr2, %0" : "=r"(vir_page));
-                vir_page = (vir_page >> 12) << 12;
-                if (vir_page < VIRTUAL_ADDR_USER_HIGHEST && vir_page != 0){
-                    uint64_t phy_page = (uint64_t)easy_linear2phy(kmalloc(4096));
-                    put_page_4k(phy_page,vir_page,current->cr3,1);
-                    __asm__ __volatile__("invlpg (%0);" ::"r"(vir_page) : "memory");
-                    return;
-                }else break;
-            }else break;    
+            uint64_t fault_address;
+            __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
+            if (map_lazy_user_page(current, fault_address, error_no) == 0)
+                return;
+            break;
         default:
             break;
         }

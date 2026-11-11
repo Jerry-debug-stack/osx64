@@ -534,6 +534,8 @@ section .text64high
         shl rax, 3
         mov rbx, syscall_table          ; 64位绝对地址加载
         mov rax, [rbx + rax]
+        test rax, rax
+        jz .bad
         call rax
     .out:
         cli

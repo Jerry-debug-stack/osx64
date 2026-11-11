@@ -1,0 +1,74 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "const.h"
+#include "mm/mm.h"
+#include "mm/page_pool.h"
+
+/* 1: mapped user page, 0: absent page, -1: forbidden mapping. */
+static int user_page_state(uint64_t page, uint64_t cr3, bool writable)
+{
+    uint64_t indices[4] = {
+        page >> TABLE_LEVEL_1_BITS,
+        (page >> TABLE_LEVEL_2_BITS) & 0x1ff,
+        (page >> TABLE_LEVEL_3_BITS) & 0x1ff,
+        (page >> TABLE_LEVEL_4_BITS) & 0x1ff
+    };
+    uint64_t *table = (uint64_t *)cr3;
+    for (int level = 0; level < 4; level++) {
+        uint64_t entry = table[indices[level]];
+        if (!(entry & PAGE_PRESENT))
+            return 0;
+        if (!(entry & PAGE_USER_MODE) ||
+            (writable && !(entry & PAGE_WRITABLE)) ||
+            (level < 3 && (entry & PAGE_BIG_ENTRY)))
+            return -1;
+        if (level == 3)
+            return 1;
+        table = easy_phy2linear(entry & 0xfffffffffffff000ULL);
+    }
+    return -1;
+}
+
+bool user_buffer_accessible(uint64_t cr3, const void *buffer,
+                            size_t length, bool writable)
+{
+    if (!length)
+        return true;
+    uint64_t start = (uint64_t)buffer;
+    if (start >= USER_STACK_TOP || length > USER_STACK_TOP - start)
+        return false;
+
+    uint64_t last = (start + length - 1) & ~0xfffULL;
+    for (uint64_t page = start & ~0xfffULL; ; page += 4096) {
+        int state = user_page_state(page, cr3, writable);
+        if (state < 0 || (state == 0 && page < USER_HEAP_START))
+            return false;
+        if (page == last)
+            return true;
+    }
+}
+
+bool user_cstring_accessible(uint64_t cr3, const char *string,
+                             size_t max_bytes)
+{
+    if (!string)
+        return false;
+    uint64_t start = (uint64_t)string;
+    for (size_t offset = 0; offset < max_bytes;) {
+        if (offset > UINT64_MAX - start)
+            return false;
+        uint64_t address = start + offset;
+        size_t span = 4096 - (address & 0xfff);
+        if (span > max_bytes - offset)
+            span = max_bytes - offset;
+        if (!user_buffer_accessible(cr3, (const void *)address, span, false))
+            return false;
+        for (size_t i = 0; i < span; i++) {
+            if (string[offset + i] == '\0')
+                return true;
+        }
+        offset += span;
+    }
+    return false;
+}

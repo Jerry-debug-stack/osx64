@@ -54,7 +54,7 @@ int sync(void);
 int fork(void);
 int execv(const char* path, char* const argv[]);
 int reboot(int cmd);
-void clock_gettime(utimespec_t *u);
+int clock_gettime(utimespec_t *u);
 int pipe(int pipe[2]);
 int fstat(int fd, stat_t *stat);
 int uuid_config(char *path, char uuid[37], bool read);

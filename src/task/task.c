@@ -316,6 +316,9 @@ int sys_waitpid(int pid, int *status)
     uint32_t cpu_id = get_logic_cpu_id();
     CPU_ITEM *this_cpu = &cpus->items[cpu_id];
     pcb_t *now_pcb = this_cpu->now_running;
+    if (status && !user_buffer_accessible(now_pcb->cr3, status,
+                                          sizeof(*status), true))
+        return -1;
     while (1) {
         uint8_t intr = io_cli();
         spin_lock(&now_pcb->childs.lock);

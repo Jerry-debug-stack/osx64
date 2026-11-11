@@ -77,7 +77,7 @@ void display_server(UNUSED void *arg)
                 // 其他特殊键暂不处理
             }
             if (j > 0) {
-                sys_write(master_fds[current_tty], io_buf, j);
+                kernel_write(master_fds[current_tty], io_buf, j);
             }
         }
 
@@ -85,14 +85,14 @@ void display_server(UNUSED void *arg)
         if (master_fds[SERIAL_PTY_INDEX] >= 0) {
             size_t serial_len = uart_read(io_buf, KEYBOARD_BUFFER_SIZE - 1);
             if (serial_len > 0)
-                sys_write(master_fds[SERIAL_PTY_INDEX], io_buf, serial_len);
+                kernel_write(master_fds[SERIAL_PTY_INDEX], io_buf, serial_len);
         }
 
         // 图形终端只写帧缓冲，串口终端只写 COM1。
         for (int i = 0; i < PTY_COUNT; i++) {
             if (master_fds[i] < 0) continue;
 
-            int out_len = sys_read(master_fds[i], io_buf, KEYBOARD_BUFFER_SIZE - 1);
+            int out_len = kernel_read(master_fds[i], io_buf, KEYBOARD_BUFFER_SIZE - 1);
 
             if (out_len > 0){
                 if (i == SERIAL_PTY_INDEX) {

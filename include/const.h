@@ -1,6 +1,7 @@
 #ifndef OS_CONST_H
 #define OS_CONST_H
 #include <stdint.h>
+#include "user_layout.h"
 
 #define CLOCK_FREQ      5000
 #define DEFUALT_TICKS   10
@@ -9,8 +10,8 @@
 #define VIRTUAL_ADDR_0 0xffff800000000000
 #define PHYSIC_ADDR_AP_CODE_DATA       0x10000
 
-#define VIRTUAL_ADDR_USER_HIGHEST 0x800000000000
-#define VIRTUAL_ADDR_USER_ELF_HIGHEST 0x700000000000
+#define VIRTUAL_ADDR_USER_HIGHEST USER_STACK_TOP
+#define VIRTUAL_ADDR_USER_ELF_HIGHEST USER_ELF_END
 
 #define easy_phy2linear(addr) (void*)((uint64_t)(addr) + VIRTUAL_ADDR_0)
 #define easy_linear2phy(addr) (void*)((uint64_t)(addr) - VIRTUAL_ADDR_0)
