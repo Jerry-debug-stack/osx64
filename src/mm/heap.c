@@ -16,11 +16,43 @@ void init_heap()
 }
 
 void *slab_alloc(uint32_t size);
+uint8_t slab_free(void *vir_addr);
+
+static void remove_free_heap(HEAP *heap)
+{
+    if (heap->lastf)
+        heap->lastf->nextf = heap->nextf;
+    else
+        mm.nfhp = heap->nextf;
+    if (heap->nextf)
+        heap->nextf->lastf = heap->lastf;
+    heap->lastf = heap->nextf = NULL;
+}
+
+static void insert_free_heap(HEAP *heap)
+{
+    HEAP *next = mm.nfhp;
+    HEAP *last = NULL;
+    while (next && next->start_addr < heap->start_addr) {
+        last = next;
+        next = next->nextf;
+    }
+    heap->lastf = last;
+    heap->nextf = next;
+    if (last)
+        last->nextf = heap;
+    else
+        mm.nfhp = heap;
+    if (next)
+        next->lastf = heap;
+}
 
 uint64_t heap_alloc(uint32_t size)
 {
     HEAP* heap = mm.nfhp;
-    uint32_t aligned_size = (size + 0xfff) & 0xfffff000;
+    uint64_t aligned_size = ((uint64_t)size + 0xfff) & ~0xfffUL;
+    if (!aligned_size || aligned_size > HEAP_SIZE_MAX)
+        halt();
     while (heap) {
         if (heap->size >= aligned_size) {
             uint64_t ret = heap->start_addr;
@@ -31,7 +63,7 @@ uint64_t heap_alloc(uint32_t size)
                 new->used = 1;
                 new->size = aligned_size;
                 new->start_addr = ret;
-                new->lastf = new->nextf = (void*)0;
+                new->lastf = new->nextf = NULL;
                 new->next = heap;
                 if (heap->last) {
                     heap->last->next = new;
@@ -45,18 +77,7 @@ uint64_t heap_alloc(uint32_t size)
             } else {
                 heap->size = aligned_size;
                 heap->used = 1;
-                if (heap->lastf) {
-                    heap->lastf->nextf = heap->nextf;
-                    if (heap->nextf)
-                        heap->nextf->lastf = heap->lastf;
-                } else {
-                    if (heap->nextf) {
-                        heap->nextf->lastf = (void*)0;
-                        mm.nfhp = heap->nextf;
-                    } else {
-                        halt();
-                    }
-                }
+                remove_free_heap(heap);
             }
             if (ret + aligned_size > mm.he) {
                 for (uint64_t addr = mm.he; addr < ret + aligned_size; addr += 4096) {
@@ -72,68 +93,33 @@ uint64_t heap_alloc(uint32_t size)
     halt();
 }
 
-uint8_t slab_free(void *vir_addr);
 void heap_free(uint64_t addr)
 {
     HEAP* heap = mm.shp;
     while (heap) {
         if (heap->used && heap->start_addr == addr) {
             heap->used = 0;
-            if (heap->last && heap->next && !heap->last->used && !heap->next->used) {
-                heap->last->size += heap->size + heap->next->size;
-                heap->last->next = heap->next->next;
-                heap->last->nextf = heap->next->nextf;
-                if (heap->last->next)
-                    heap->last->next->last = heap->last;
-                if (heap->last->nextf)
-                    heap->last->nextf->lastf = heap->last;
-                slab_free(heap->next);
+            if (heap->last && !heap->last->used) {
+                HEAP *last = heap->last;
+                remove_free_heap(last);
+                last->size += heap->size;
+                last->next = heap->next;
+                if (heap->next)
+                    heap->next->last = last;
                 slab_free(heap);
-                return;
-            } else if (heap->last && !heap->last->used) {
-                heap->last->size += heap->size;
-                heap->last->next = heap->next;
-                if (heap->last->next)
-                    heap->last->next->last = heap->last;
-                slab_free(heap);
-                return;
-            } else if (heap->next && !heap->next->used) {
-                heap->next->size += heap->size;
-                heap->next->start_addr -= heap->size;
-                heap->next->last = heap->last;
-                if (heap->next->last)
-                    heap->last->next = heap->next;
-                else
-                    mm.shp = heap->next;
-                slab_free(heap);
-                return;
-            } else {
-                /// tem不能是(void*)0,有heep_alloc保证
-                HEAP* tem = mm.nfhp;
-                HEAP* last = tem;
-                if (tem->start_addr > heap->start_addr) {
-                    tem->lastf = heap;
-                    heap->nextf = tem;
-                    heap->lastf = (void*)0;
-                    mm.nfhp = heap;
-                    return;
-                }
-                while (tem) {
-                    if (last->start_addr < heap->start_addr && tem->start_addr > heap->start_addr) {
-                        last->nextf = heap;
-                        tem->lastf = heap;
-                        heap->lastf = last;
-                        heap->nextf = tem;
-                        return;
-                    }
-                    last = tem;
-                    tem = tem->nextf;
-                }
-                last->nextf = heap;
-                heap->lastf = last;
-                heap->nextf = (void*)0;
-                return;
+                heap = last;
             }
+            if (heap->next && !heap->next->used) {
+                HEAP *next = heap->next;
+                remove_free_heap(next);
+                heap->size += next->size;
+                heap->next = next->next;
+                if (heap->next)
+                    heap->next->last = heap;
+                slab_free(next);
+            }
+            insert_free_heap(heap);
+            return;
         } else
             heap = heap->next;
     }

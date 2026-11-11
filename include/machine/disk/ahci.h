@@ -373,7 +373,7 @@ typedef struct {
     list_head_t req_queue;            // 等待处理的请求队列（链表头）
     ahci_request_t* active[32];       // 每个 slot 当前正在执行的请求
     spinlock_t lock;                  // 保护设备所有数据
-    ahci_identify_t identify;
+    _Alignas(2) ahci_identify_t identify;
 } ahci_device_t;
 
 typedef struct {

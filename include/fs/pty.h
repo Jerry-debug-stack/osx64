@@ -5,7 +5,8 @@
 #include "lib/safelist.h"
 #include "lib/wait_queue.h"
 
-#define PTY_COUNT       8
+// 0-7 为图形终端，8 为独立的 COM1 终端。
+#define PTY_COUNT       9
 #define PTY_BUFSIZE     4096
 
 #define LINE_MAX        256

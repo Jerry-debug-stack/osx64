@@ -1663,7 +1663,7 @@ static int ext2_rw_block(struct super_block *sb, uint32_t block_no, void *buf,bo
 
 static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
 {
-    uint8_t buffer[1024];
+    _Alignas(2) uint8_t buffer[1024];
     int ret;
 
     // 尝试从块1读取（偏移1024字节）

@@ -180,12 +180,14 @@ uint8_t slab_free(void *vir_addr){
                 {
                     halt();
                 }
-                mm.nfslabi[i] = (slab_id < mm.nfslabi[i]) ? slab_id : mm.nfslabi[i];
-                uint8_t id = (uint16_t)(addr & 0xfff) / slab_info[i].size;
-                if (!id || !(slab->bitmap[id >> 3] & (1 << (id & 7))))
+                uint16_t offset = addr & 0xfff;
+                uint8_t id = offset / slab_info[i].size;
+                if (offset % slab_info[i].size || !id ||
+                    !(slab->bitmap[id >> 3] & (1 << (id & 7))))
                 {
                     halt();
                 }
+                mm.nfslabi[i] = (slab_id < mm.nfslabi[i]) ? slab_id : mm.nfslabi[i];
                 slab->bitmap[id >> 3] &= ~(1 << (id & 7));
                 if (slab->nextfree == 0){
                     slab->nextfree = id;
@@ -202,6 +204,8 @@ uint8_t slab_free(void *vir_addr){
             SLAB_INFO *info = (SLAB_INFO *)&slab_info[i + 5];
             if (addr < info->area_start_addr + (1UL << 39))
             {
+                if ((addr - info->area_start_addr) % info->size)
+                    halt();
                 uint32_t total_id = (addr - info->area_start_addr) >> (10 + i);
                 uint32_t id = total_id >> 8;
                 uint32_t inside_index = total_id & 0xff;
@@ -214,6 +218,9 @@ uint8_t slab_free(void *vir_addr){
                         halt();
                     }
                 }
+                if (current->id != id ||
+                    !(current->bitmap[inside_index >> 3] & (1 << (inside_index & 7))))
+                    halt();
                 current->bitmap[inside_index >> 3] &= ~(1 << (inside_index & 7));
                 if (current->totalfree == 0){
                     current->nextfree = inside_index;
@@ -268,19 +275,19 @@ uint64_t mem_linear2phy_get(uint64_t addr, uint64_t cr3)
         ptable = (uint64_t *)cr3;
         if ((ptable[level1] & PAGE_PRESENT) == 0)
             goto reget;
-        ptable = easy_phy2linear(ptable[level1] & 0xFFFFFFFFFFFFFE00);
+        ptable = easy_phy2linear(ptable[level1] & 0xFFFFFFFFFFFFF000);
         if ((ptable[level2] & PAGE_PRESENT) == 0 || (ptable[level2] & PAGE_BIG_ENTRY))
             goto reget;
-        ptable = easy_phy2linear(ptable[level2] & 0xFFFFFFFFFFFFFE00);
+        ptable = easy_phy2linear(ptable[level2] & 0xFFFFFFFFFFFFF000);
         if ((ptable[level3] & PAGE_PRESENT) == 0 || (ptable[level3] & PAGE_BIG_ENTRY))
             goto reget;
-        ptable = easy_phy2linear(ptable[level3] & 0xFFFFFFFFFFFFFE00);
+        ptable = easy_phy2linear(ptable[level3] & 0xFFFFFFFFFFFFF000);
         if ((ptable[level4] & PAGE_PRESENT) == 0)
             goto reget;
         return (ptable[level4] & 0xFFFFFFFFFFFFF000) + offset;
     reget:
         uint64_t phy = (uint64_t)easy_linear2phy(kmalloc(4096));
         put_page_4k(phy,addr & 0xFFFFFFFFFFFFF000,cr3,1);
-        return phy;
+        return phy + offset;
     }
 }

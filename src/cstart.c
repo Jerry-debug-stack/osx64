@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "view/view.h"
 #include "machine/cpu.h"
+#include "machine/uart.h"
 
 MULTIBOOT_INFO* global_multiboot_info;
 
@@ -27,6 +28,7 @@ _Noreturn void cpu_task_start(void);
 
 bool multi_core_start = false;
 bool tty_ready = false;
+bool boot_log_copy = true;
 
 void enable_irq(uint64_t irq);
 _Noreturn void ap_start(void){
@@ -40,10 +42,11 @@ _Noreturn void ap_start(void){
 
 _Noreturn void cstart(MULTIBOOT_INFO* info)
 {
+    uart_init();
     global_multiboot_info = easy_phy2linear((uint64_t)info & 0xffffffff);
     init_mm(global_multiboot_info);
     init_view(global_multiboot_info);
-    parse_cmd_line(info);
+    parse_cmd_line(global_multiboot_info);
     init_acpi_madt();
     init_apic_bsp();
     wb_printf("[SYSTEM ] apic ready\n");

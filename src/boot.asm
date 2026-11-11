@@ -51,6 +51,8 @@ section .text32
         mov esp,stack_top
         mov dword[multiboot_info],ebx
         call test_long_mode
+        test eax,eax
+        jz .error
     .set_page_table:
         mov ecx,PAGE_ITEM_SMALL
         mov eax,ecx
@@ -102,9 +104,6 @@ section .text32
     .1:
         movzx eax,al
         ret
-    .no_support:
-        jmp $
-
 section .text64low
     bits 64
     long_mode_low:

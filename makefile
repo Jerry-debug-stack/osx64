@@ -1,3 +1,5 @@
+.DEFAULT_GOAL := all
+
 # tools are here.
 nasm 			= nasm
 ld   			= ld
@@ -39,8 +41,9 @@ $(target_elf): $(objs)
 $(target): $(target_elf)
 	$(objcopy) -O binary -S $^ $@
 
-target/boot.o: src/boot.asm
-	$(nasm) -f elf64 -g -I$(kinc) -o $@ $^
+target/boot.o: src/boot.asm include/pm.inc
+	@mkdir -p $(dir $@)
+	$(nasm) -f elf64 -g -I$(kinc) -o $@ $<
 
 # 通用编译规则：处理 usr/ 下所有 .c 和 .asm 文件（包括 pub 和各个程序目录）
 target/usr/%.o: usr/%.c
@@ -69,34 +72,34 @@ endef
 
 $(foreach prog, $(USER_PROGS), $(eval $(call PROGRAM_template,$(prog))))
 
-# 镜像生成（假设 makeiso.sh 已处理）
-$(img): $(target)
-	bash ./makeiso.sh
+# 构建带 MBR、GRUB 和 ext2 分区的 raw 硬盘镜像
+$(img): $(target_elf) $(USER_ELFS) grub.cfg makeiso.sh
+	bash ./makeiso.sh $(USER_ELFS)
 
-# 最终目标：编译内核和所有用户程序，并复制到挂载点
-all: $(target_elf) $(USER_ELFS) $(target) $(img)
-	sudo mount /dev/loop1p1 /mnt/osdev
-	sudo mkdir -p /mnt/osdev/os
-	for elf in $(USER_ELFS); do sudo cp $$elf /mnt/osdev/os/; done
-	sudo umount /mnt/osdev
+# 编译内核和用户程序，并打包到镜像
+all: $(target) $(img)
 
 clean:
 	rm -rf target
 	mkdir target
 
-run:
-	make clean
-	make all
-	qemu-system-x86_64 -smp 4 -m 4096 -vga std -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
-	-drive file=extended.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 \
-	-device usb-ehci,id=ehci -drive if=none,id=myusb,file=usb_extended.img,format=raw -device usb-storage,drive=myusb,bus=ehci.0
-#	-device piix3-usb-uhci,id=usb-uhci -drive if=none,id=myusb,file=usb_extended.img,format=raw -device usb-storage,drive=myusb,bus=usb-uhci.0
+run: all
+	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
+
+run_headless: all
+	qemu-system-x86_64 -smp 4 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
+
+target/ahci-scratch.img:
+	@mkdir -p $(dir $@)
+	truncate -s 0 $@
+	truncate -s 16M $@
+	printf 'OSX64-AHCI-SCRATCH-2026' | dd of=$@ bs=1 conv=notrunc status=none
+
+run_headless_scratch: all target/ahci-scratch.img
+	qemu-system-x86_64 -smp 4 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 -drive file=target/ahci-scratch.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1
 
 rerun:
-	qemu-system-x86_64 -smp 4 -m 4096 -vga std -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
-	-drive file=extended.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 \
-	-device usb-ehci,id=ehci -drive if=none,id=myusb,file=usb_extended.img,format=raw -device usb-storage,drive=myusb,bus=ehci.0
-#	-device piix3-usb-uhci,id=usb-uhci -drive if=none,id=myusb,file=usb_extended.img,format=raw -device usb-storage,drive=myusb,bus=usb-uhci.0 \
+	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
 
 usb_rerun:
 	qemu-system-x86_64 -smp 4 -m 4096 -vga std -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
@@ -104,20 +107,19 @@ usb_rerun:
 	-device usb-ehci,id=ehci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=ehci.0
 #	-device piix3-usb-uhci,id=usb-uhci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=usb-uhci.0 \
 
-test:
-	make clean
-	make all
-	qemu-system-x86_64 -s -S -smp 4 -m 4096 -vga std -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
-	-drive file=extended.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 \
-	-device usb-ehci,id=ehci -drive if=none,id=myusb,file=usb_extended.img,format=raw -device usb-storage,drive=myusb,bus=ehci.0
-#	-device piix3-usb-uhci,id=usb-uhci -drive if=none,id=myusb,file=usb_extended.img,format=raw -device usb-storage,drive=myusb,bus=usb-uhci.0
+test: all
+	qemu-system-x86_64 -s -S -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
 
-copy:
-	make all
-	sudo mount /dev/sda1 /mnt
-	sudo cp target/kernel.elf /mnt/boot/kernel.elf
-	sudo umount /mnt
+copy: $(target_elf)
+	@test -n "$(PARTITION)" || { echo "Usage: make copy PARTITION=/dev/your-partition" >&2; exit 1; }
+	@test -b "$(PARTITION)" || { echo "Not a block device: $(PARTITION)" >&2; exit 1; }
+	@mount_dir=$$(mktemp -d); \
+	  sudo mount "$(PARTITION)" "$$mount_dir" || { rmdir "$$mount_dir"; exit 1; }; \
+	  sudo cp "$(target_elf)" "$$mount_dir/boot/kernel.elf"; result=$$?; \
+	  sudo umount "$$mount_dir" || result=1; \
+	  rmdir "$$mount_dir" || result=1; \
+	  exit $$result
 	sync
 
-.PHONY: run all clean test rerun
+.PHONY: run run_headless run_headless_scratch all clean test rerun usb_rerun copy
 

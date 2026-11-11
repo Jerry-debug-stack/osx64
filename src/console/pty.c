@@ -14,6 +14,7 @@ static void ldisc_init(struct line_discipline *ld)
     memset(ld, 0, sizeof(*ld));
     spin_lock_init(&ld->lock);
     ld->termios.c_lflag = ECHO | ICANON | ISIG;
+    ld->termios.c_cc[VERASE] = 0x7f;
 }
 
 static void ldisc_echo(struct pty_pair *pair, const char *data, size_t len)
@@ -56,12 +57,13 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             if (ld->termios.c_lflag){
                 ldisc_echo(pair, "\n", 1);
             }
-        } else if (c == '\b') {
+        } else if (c == '\b' || (unsigned char)c == ld->termios.c_cc[VERASE]) {
             // 退格
             if (ld->line_pos > 0) {
                 ld->line_pos--;
-                if (ld->termios.c_lflag){
-                    ldisc_echo(pair, "\b", 1);
+                if (ld->termios.c_lflag & ECHO) {
+                    // 串口终端的退格只移动光标；空格覆盖旧字，再退回输入位置。
+                    ldisc_echo(pair, "\b \b", 3);
                 }
             }
         } else {

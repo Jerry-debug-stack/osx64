@@ -33,6 +33,7 @@ static inline void disk_index_to_name(uint64_t index, char *buf);
 static inline uint64_t alloc_block_id(void);
 static inline uint64_t alloc_device_id(void);
 static void load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int index,bool locked);
+static bool valid_partition_range(block_device_t *disk,uint64_t start,uint64_t count);
 
 void init_block(void)
 {
@@ -115,9 +116,12 @@ static inline void disk_index_to_name(uint64_t index, char *buf)
 
 int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
 {
+    if (lba > dev->total_blocks || cnt > dev->total_blocks - lba)
+        return -1;
     if (dev->type == BLOCK_PARTITION){
         partition_t *part = (partition_t *)dev;
-        if (lba + cnt > part->sector_count)
+        if (part->start_lba > part->parent->total_blocks ||
+            part->sector_count > part->parent->total_blocks - part->start_lba)
             return -1;
         return part->parent->read(part->parent,part->start_lba + lba,cnt,buf);
     }else{
@@ -127,9 +131,12 @@ int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
 
 int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *buf)
 {
+    if (lba > dev->total_blocks || cnt > dev->total_blocks - lba)
+        return -1;
     if (dev->type == BLOCK_PARTITION){
         partition_t *part = (partition_t *)dev;
-        if (lba + cnt > part->sector_count)
+        if (part->start_lba > part->parent->total_blocks ||
+            part->sector_count > part->parent->total_blocks - part->start_lba)
             return -1;
         return part->parent->write(part->parent,part->start_lba + lba,cnt,buf);
     }else{
@@ -146,8 +153,11 @@ static int block_file_release(UNUSED struct inode *inode,UNUSED struct file *fil
 }
 
 static ssize_t block_file_read(struct file *file, char __user *buf,size_t len, int64_t *ppos){
-    if (!file || !file->inode || !file->inode->private_data)
+    if (!file || !file->inode || !file->inode->private_data || !ppos ||
+        *ppos < 0 || len > UINT32_MAX || len > (uint64_t)(INT64_MAX - *ppos))
         return -1;
+    if (!len)
+        return 0;
     block_device_t *dev = file->inode->private_data;
     ssize_t ret = partition_read(dev,*ppos,len,buf);
     if (ret == 0){
@@ -159,8 +169,11 @@ static ssize_t block_file_read(struct file *file, char __user *buf,size_t len, i
 }
 
 static ssize_t block_file_write(struct file *file, const char __user *buf,size_t len, int64_t *ppos){
-    if (!file || !file->inode || !file->inode->private_data)
+    if (!file || !file->inode || !file->inode->private_data || !ppos ||
+        *ppos < 0 || len > UINT32_MAX || len > (uint64_t)(INT64_MAX - *ppos))
         return -1;
+    if (!len)
+        return 0;
     block_device_t *dev = file->inode->private_data;
     ssize_t ret = partition_write(dev,*ppos,len,buf);
     if (ret == 0){
@@ -219,6 +232,10 @@ static void load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int ind
 {
     if (ent->sector_count == 0)
         return;
+    if (!valid_partition_range(disk, ent->start_lba, ent->sector_count)) {
+        wb_printf("[  MBR  ] ignoring invalid primary partition %d\n", index + 1);
+        return;
+    }
 
     partition_t* part = kmalloc(sizeof(partition_t));
     memset(part, 0, sizeof(partition_t));
@@ -258,17 +275,28 @@ static int is_extended_type(uint8_t type)
     return (type == 0x05 || type == 0x0F || type == 0x85);
 }
 
-static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,bool locked)
+static bool valid_partition_range(block_device_t *disk,uint64_t start,uint64_t count)
 {
-    uint8_t buffer[512];
-    uint32_t current_ebr = ext_base_lba;
-    uint32_t next_ebr_relative = 0;
+    /* Subtract after checking start so start + count cannot wrap around. */
+    return start != 0 && count != 0 && start < disk->total_blocks &&
+        count <= disk->total_blocks - start;
+}
+
+static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext_sectors,bool locked)
+{
+    _Alignas(2) uint8_t buffer[512];
+    uint64_t current_ebr = ext_base_lba;
+    uint64_t ext_end = (uint64_t)ext_base_lba + ext_sectors;
     int logical_index = 5;   // 逻辑分区从5开始
     int safety = 0;
     while (1)
     {
         if (safety++ > 32) {
             wb_printf("[  MBR  ] extended chain too long, abort\n");
+            return;
+        }
+        if (current_ebr >= ext_end) {
+            wb_printf("[  MBR  ] EBR outside extended partition\n");
             return;
         }
         if (disk->read(disk, current_ebr, 1, buffer) != 0) {
@@ -282,11 +310,17 @@ static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,bool locked
         }
         mbr_entry_t* part_entry = &ebr->entry[0];
         mbr_entry_t* next_entry = &ebr->entry[1];
+        /* Logical partition numbers follow EBR positions, even if an entry is invalid. */
+        int partition_number = logical_index++;
         if (part_entry->type != 0 &&
             part_entry->sector_count != 0)
         {
-            uint32_t abs_start =
-                current_ebr + part_entry->start_lba;
+            uint64_t abs_start = current_ebr + (uint64_t)part_entry->start_lba;
+            if (!valid_partition_range(disk, abs_start, part_entry->sector_count) ||
+                abs_start >= ext_end || part_entry->sector_count > ext_end - abs_start) {
+                wb_printf("[  MBR  ] ignoring invalid logical partition %d\n", partition_number);
+                goto next_ebr;
+            }
 
             partition_t* part = kmalloc(sizeof(partition_t));
             memset(part, 0, sizeof(partition_t));
@@ -305,12 +339,12 @@ static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,bool locked
             part->device.read         = partition_read;
             part->device.write        = partition_write;
             part->device.private_data = part;
-            sprintf(part->device.name,"%s%d",(uint32_t)sizeof(part->device.name),disk->name,logical_index++);
+            sprintf(part->device.name,"%s%d",(uint32_t)sizeof(part->device.name),disk->name,partition_number);
             block_register(&part->device,locked);
 
             read_uuid(part);
 
-            wb_printf("[  MBR  ] loaded logical partition %s start=%u size=%u type=0x%x uuid=%s\n",
+            wb_printf("[  MBR  ] loaded logical partition %s start=%lu size=%u type=0x%x uuid=%s\n",
                 part->device.name,
                 abs_start,
                 part_entry->sector_count,
@@ -318,14 +352,20 @@ static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,bool locked
                 part->uuid ? part->uuid : "unknown"
             );
         }
+    next_ebr:
         if (next_entry->type == 0 ||
             next_entry->sector_count == 0)
         {
             break;
         }
 
-        next_ebr_relative = next_entry->start_lba;
-        current_ebr = ext_base_lba + next_ebr_relative;
+        if (!is_extended_type(next_entry->type) || !next_entry->start_lba ||
+            next_entry->start_lba >= ext_sectors ||
+            next_entry->sector_count > ext_sectors - next_entry->start_lba) {
+            wb_printf("[  MBR  ] invalid next EBR link\n");
+            return;
+        }
+        current_ebr = (uint64_t)ext_base_lba + next_entry->start_lba;
     }
 }
 
@@ -339,7 +379,7 @@ void read_partitions(void){
 
 int mbr_scan(block_device_t* disk,bool locked)
 {
-    uint8_t buffer[512];
+    _Alignas(2) uint8_t buffer[512];
     if (disk->block_size != 512) {
         wb_printf("[  MBR  ] unsupported sector size\n");
         return -1;
@@ -364,8 +404,12 @@ int mbr_scan(block_device_t* disk,bool locked)
         if (ent->type == 0)
             continue;
         if (is_extended_type(ent->type)) {
+            if (!valid_partition_range(disk, ent->start_lba, ent->sector_count)) {
+                wb_printf("[  MBR  ] ignoring invalid extended partition %d\n", i + 1);
+                continue;
+            }
             wb_printf("[  MBR  ] extended found at %u\n",ent->start_lba);
-            scan_extended(disk, ent->start_lba,locked);
+            scan_extended(disk, ent->start_lba, ent->sector_count, locked);
         }
         else {
             load_primary_partition(disk, ent, i,locked);

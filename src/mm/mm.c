@@ -38,47 +38,77 @@ void init_mm(MULTIBOOT_INFO* info)
 
 static void get_total_memory(MULTIBOOT_INFO* info)
 {
-    if (!(info->flags & MULTIBOOT_INFO_MEM_MAP))
+    /* The bootstrap page tables map only the first 512 MiB into the high half. */
+    uint64_t mmap_end = (uint64_t)info->mmap_addr + info->mmap_length;
+    if (!(info->flags & MULTIBOOT_INFO_MEM_MAP) || !info->mmap_length ||
+        mmap_end > 0x20000000UL)
         halt();
-    memset(pais, 0, sizeof(pais)); /* 清零pat */
+    memset(pais, 0, sizeof(pais));
     uint32_t i = 0;
-    uint32_t mmap_end = info->mmap_addr + info->mmap_length;
-    MULTIBOOT_MMAP_ENTRY* entry = easy_phy2linear(info->mmap_addr);
+    uint64_t offset = 0;
     mm.tfpp = 0;
     mm.hpa = 0x100000000UL;
-    while ((uint32_t)(uint64_t)entry < mmap_end) {
+    while (offset < info->mmap_length) {
+        uint64_t remaining = info->mmap_length - offset;
+        if (remaining < sizeof(MULTIBOOT_MMAP_ENTRY))
+            halt();
+        MULTIBOOT_MMAP_ENTRY* entry = easy_phy2linear((uint64_t)info->mmap_addr + offset);
+        if (entry->size < sizeof(MULTIBOOT_MMAP_ENTRY) - sizeof(entry->size) ||
+            (uint64_t)entry->size + sizeof(entry->size) > remaining)
+            halt();
         if (entry->type == MULTIBOOT_MEMORY_AVAILABLE) {
-            pais[i].nfpa = pais[i].spa = (entry->addr + 0xfff) & 0xfffffffffffff000;
-            pais[i].epa = (entry->addr + entry->len) & 0xfffffffffffff000;
-            if (pais[i].spa < pais[i].epa) {
-                pais[i].fpp = (pais[i].epa - pais[i].spa) >> 12;
-                mm.hpa = (mm.hpa > pais[i].epa) ? mm.hpa : pais[i].epa;
-                i++;
+            if (entry->addr < MAX_MEM_SUPPORTED) {
+                uint64_t end = entry->len > MAX_MEM_SUPPORTED - entry->addr
+                    ? MAX_MEM_SUPPORTED : entry->addr + entry->len;
+                uint64_t start = (entry->addr + 0xfff) & ~0xfffUL;
+                end &= ~0xfffUL;
+                if (start < end) {
+                    if (i == DEFAULT_PAI_NUMBER)
+                        halt();
+                    for (uint32_t j = 0; j < i; j++) {
+                        if (start < pais[j].epa && pais[j].spa < end)
+                            halt();
+                    }
+                    pais[i].nfpa = pais[i].spa = start;
+                    pais[i].epa = end;
+                    pais[i].fpp = (end - start) >> 12;
+                    mm.hpa = (mm.hpa > end) ? mm.hpa : end;
+                    i++;
+                }
             }
         }
-        entry = (void*)((uint64_t)entry + entry->size + 4);
+        offset += (uint64_t)entry->size + sizeof(entry->size);
     }
+    if (!i)
+        halt();
     mm.npai = i;
-    mm.tpp = (mm.hpa + 0xfff) >> 12;
+    mm.tpp = mm.hpa >> 12;
 }
 
 static void set_mrt_table(void)
 {
-    uint64_t addr = ((uint64_t)easy_linear2phy(_mrt_start) + mm.tpp + 0xfff) & 0xfffffffffffff000;
-    memset(_mrt_start, (uint8_t)0xff, (addr >> 12));
-    uint64_t last_addr = addr;
+    uint64_t table_start = (uint64_t)easy_linear2phy(_mrt_start);
+    uint64_t addr = (table_start + mm.tpp + 0xfff) & ~0xfffUL;
+    /* The table must fit in boot-mapped, usable RAM before new mappings exist. */
+    if (addr > 0x20000000UL)
+        halt();
+    uint8_t table_in_ram = 0;
+    for (uint32_t i = 0; i < mm.npai; i++) {
+        if (pais[i].spa <= table_start && addr <= pais[i].epa)
+            table_in_ram = 1;
+    }
+    if (!table_in_ram)
+        halt();
+    memset(_mrt_start, 0xff, mm.tpp);
     for (uint32_t i = 0; i < mm.npai; i++) {
         if (pais[i].epa <= addr) {
             pais[i].fpp = 0;
         } else if (pais[i].spa < addr) {
             pais[i].spa = pais[i].nfpa = addr;
             pais[i].fpp = (pais[i].epa - addr) >> 12;
-            last_addr = pais[i].epa;
             memset(&_mrt_start[addr >> 12], 0, pais[i].fpp);
         } else {
-            memset(&_mrt_start[last_addr >> 12], 0xff, (pais[i].spa - last_addr) >> 12);
             memset(&_mrt_start[pais[i].spa >> 12], 0, pais[i].fpp);
-            last_addr = pais[i].epa;
         }
         mm.tfpp += pais[i].fpp;
     }

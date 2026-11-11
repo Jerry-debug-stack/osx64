@@ -158,7 +158,7 @@ void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t 
     spin_unlock(&scr->lock);
 }
 
-void color_print(char* str, uint32_t color_back, uint32_t color_fore)
+void color_print(const char* str, uint32_t color_back, uint32_t color_fore)
 {
     screen_print(&system_screen, str, color_back, color_fore);
 }

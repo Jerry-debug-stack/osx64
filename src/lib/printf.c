@@ -1,10 +1,13 @@
 #include "mm/mm.h"
 #include "view/view.h"
+#include "machine/uart.h"
 #include <stdarg.h>
 #include <stdbool.h>
 #include "fs/fs.h"
 
 extern bool tty_ready;
+extern bool boot_log_copy;
+extern screen_t tty_screens[MAX_TTYS];
 
 static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list args);
 
@@ -15,11 +18,14 @@ uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore,
     va_start(args, color_fore);
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    if (tty_ready){
+    uart_write(buf, written);
+    if (__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         sys_write(1,buf,written);
-    }else{
+    } else {
         color_print(buf, color_back, color_fore);
     }
+    if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE))
+        screen_print(&tty_screens[0], buf, color_back, color_fore);
     return written;
 }
 
@@ -29,11 +35,14 @@ uint32_t wb_printf(const char* fmt,...){
     va_start(args, fmt);
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    if (tty_ready){
+    uart_write(buf, written);
+    if (__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         sys_write(1,buf,written);
-    }else{
+    } else {
         color_print(buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
     }
+    if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE))
+        screen_print(&tty_screens[0], buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
     return written;
 }
 

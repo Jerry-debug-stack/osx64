@@ -1,23 +1,29 @@
 #include "task.h"
 #include "view/view.h"
 #include "fs/fs.h"
+#include "fs/pty.h"
 #include "const.h"
 #include "machine/keyboard.h"
 #include "mm/mm.h"
+#include "machine/uart.h"
 
 extern bool tty_ready;
+extern bool boot_log_copy;
 extern screen_t tty_screens[MAX_TTYS];
 extern int current_tty;
+
+#define SERIAL_PTY_INDEX MAX_TTYS
+_Static_assert(PTY_COUNT == MAX_TTYS + 1, "COM1 needs its own PTY");
 
 static void sh_runner(void *arg);
 
 void display_server(UNUSED void *arg)
 {
-    int master_fds[MAX_TTYS];
+    int master_fds[PTY_COUNT];
     char name[32];
 
     // 打开所有 pty master 设备
-    for (int i = 0; i < MAX_TTYS; i++) {
+    for (int i = 0; i < PTY_COUNT; i++) {
         sprintf(name,  "/dev/pty_m%d", sizeof(name), i);
         master_fds[i] = sys_open(name, O_RDWR, 0);
         if (master_fds[i] < 0) {
@@ -28,10 +34,11 @@ void display_server(UNUSED void *arg)
     keycode_t *kbd_buf = kmalloc(KEYBOARD_BUFFER_SIZE * sizeof(keycode_t));
     char *io_buf = kmalloc(KEYBOARD_BUFFER_SIZE);
 
-    tty_ready = true;
     screen_switch(current_tty);
+    __atomic_store_n(&tty_ready, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&boot_log_copy, false, __ATOMIC_RELEASE);
 
-    for (int i = 0; i < MAX_TTYS; i++)
+    for (int i = 0; i < PTY_COUNT; i++)
     {
         if (master_fds[i] >= 0) {
             kernel_thread_link_init("sh_runner",sh_runner,(void*)(long)i);
@@ -74,13 +81,24 @@ void display_server(UNUSED void *arg)
             }
         }
 
-        // 轮询所有终端，读取输出并写入屏幕缓冲区
-        for (int i = 0; i < MAX_TTYS; i++) {
+        // COM1 has its own line discipline and shell on PTY 8.
+        if (master_fds[SERIAL_PTY_INDEX] >= 0) {
+            size_t serial_len = uart_read(io_buf, KEYBOARD_BUFFER_SIZE - 1);
+            if (serial_len > 0)
+                sys_write(master_fds[SERIAL_PTY_INDEX], io_buf, serial_len);
+        }
+
+        // 图形终端只写帧缓冲，串口终端只写 COM1。
+        for (int i = 0; i < PTY_COUNT; i++) {
             if (master_fds[i] < 0) continue;
 
             int out_len = sys_read(master_fds[i], io_buf, KEYBOARD_BUFFER_SIZE - 1);
 
             if (out_len > 0){
+                if (i == SERIAL_PTY_INDEX) {
+                    uart_write(io_buf, out_len);
+                    continue;
+                }
                 screen_t *scr = &tty_screens[i];
                 io_buf[out_len] = '\0';
                 char *last = io_buf;

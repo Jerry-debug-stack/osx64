@@ -20,6 +20,9 @@ static void ahci_register_block_device(ahci_device_t *adev);
 static ahci_manager_t ahci_mgr;
 extern uint64_t *vir_ptable4;
 
+#define AHCI_PRDT_ENTRIES 8
+#define AHCI_PRDT_BYTES (AHCI_PRDT_ENTRIES * 4096)
+
 static void ahci_register_device(hba_mem_t *hba, int port_no)
 {
     if (ahci_mgr.count >= AHCI_MAX_DEVICES)
@@ -102,11 +105,16 @@ void ahci_kernel_thread(void) {
                 ahci_request_t *req = container_of(first, ahci_request_t, list);
                 dev->active[s] = req;
                 req->slot = s;
-                ahci_send(
+                if (ahci_send(
                     dev->port, req->lba, req->count, req->buffer,
                     req->write ? COMMAND_WRITE_LBA48 : COMMAND_READ_LBA48,
                     s, req->cr3
-                );
+                ) != 0) {
+                    req->status = -1;
+                    req->finished = 1;
+                    dev->active[s] = NULL;
+                    wake_up_all(&req->wq);
+                }
             }
             spin_unlock(&dev->lock);
         }
@@ -115,6 +123,8 @@ void ahci_kernel_thread(void) {
 }
 
 int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count, void *buf, int write) {
+    if (!count || (uint64_t)count * 512 + ((uint64_t)buf & 0xfff) > AHCI_PRDT_BYTES)
+        return -1;
     ahci_request_t *req = kmalloc(sizeof(*req));
     if (!req) return -1;
     memset(req, 0, sizeof(*req));
@@ -233,10 +243,13 @@ void stop_cmd(hba_port_t *port)
 
 int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, char command, int slot, uint64_t pml4_vir)
 {
+    uint64_t remaining = (uint64_t)count * 512;
+    uint64_t addr = (uint64_t)buf;
+    if (slot < 0 || slot >= 32 || !count ||
+        remaining + (addr & 0xfff) > AHCI_PRDT_BYTES)
+        return -1;
     port->is = (uint32_t)-1; // Clear pending interrupt bits
     int spin = 0;            // Spin lock timeout counter
-    if (slot >= 32)
-        return -1;
 
     hba_cmd_header_t *cmdheader = easy_phy2linear(port->clb | ((uint64_t)port->clbu << 32));
     cmdheader += slot;
@@ -245,33 +258,23 @@ int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, char 
         cmdheader->w = 1;
     else
         cmdheader->w = 0;
-    cmdheader->prdtl = (uint16_t)((count - 1) >> 3) + 1; // PRDT entries count
-
     hba_cmd_tbl_t *cmdtbl = easy_phy2linear(cmdheader->ctba | ((uint64_t)cmdheader->ctbau << 32));
-    memset(cmdtbl, 0, sizeof(hba_cmd_tbl_t) + (cmdheader->prdtl - 1) * sizeof(hba_prdt_entry_t));
-    int i;
-    uint64_t addr = (uint64_t)buf;
-    uint64_t tmp_addr;
-    uint32_t tmp_count = count;
-    // 4K bytes (8 sectors) per PRDT
-    for (i = 0; i < cmdheader->prdtl - 1; i++)
-    {
-        tmp_addr = mem_linear2phy_get(addr, pml4_vir);
-        cmdtbl->prdt_entry[i].dba = (uint32_t)tmp_addr;
-        cmdtbl->prdt_entry[i].dbau = (uint32_t)(tmp_addr >> 32);
-        // 8K bytes (this value should always be set to 1 less than the actual value)
-        cmdtbl->prdt_entry[i].dbc = 4 * 1024 - 1;
-        cmdtbl->prdt_entry[i].i = 1;
-        addr += 4 * 1024; // 4K bytes
-        tmp_count -= 8;   // 8 sectors
+    memset(cmdtbl, 0, sizeof(hba_cmd_tbl_t));
+    uint16_t entries = 0;
+    while (remaining) {
+        uint32_t bytes = 4096 - (addr & 0xfff);
+        if (bytes > remaining)
+            bytes = remaining;
+        uint64_t phy = mem_linear2phy_get(addr, pml4_vir);
+        cmdtbl->prdt_entry[entries].dba = (uint32_t)phy;
+        cmdtbl->prdt_entry[entries].dbau = (uint32_t)(phy >> 32);
+        cmdtbl->prdt_entry[entries].dbc = bytes - 1;
+        cmdtbl->prdt_entry[entries].i = 1;
+        addr += bytes;
+        remaining -= bytes;
+        entries++;
     }
-    // Last entry
-    tmp_addr = mem_linear2phy_get(addr, pml4_vir);
-    cmdtbl->prdt_entry[i].dba = (uint32_t)tmp_addr;
-    cmdtbl->prdt_entry[i].dbau = (uint32_t)(tmp_addr >> 32);
-    // 512 bytes per sector
-    cmdtbl->prdt_entry[i].dbc = (tmp_count << 9) - 1;
-    cmdtbl->prdt_entry[i].i = 1;
+    cmdheader->prdtl = entries;
     // Setup command
     fis_reg_h2d_t *cmdfis = (fis_reg_h2d_t *)(&cmdtbl->cfis);
     cmdfis->fis_type = FIS_TYPE_REG_H2D;
@@ -355,16 +358,53 @@ void init_ahci_mem(void)
     memset(&ahci_mgr, 0, sizeof(ahci_mgr));
 }
 
-static int ahci_block_read(block_device_t *bdev,uint64_t lba,uint32_t count,void *buffer)
+static int ahci_block_transfer(block_device_t *bdev, uint64_t lba,
+                               uint32_t count, void *buffer, int write)
 {
     ahci_device_t *adev = (ahci_device_t *)bdev->private_data;
-    return ahci_submit(adev, lba, count, buffer, 0);
+    if (count > bdev->total_blocks || lba > bdev->total_blocks - count)
+        return -1;
+
+    /* AHCI PRD addresses and byte counts must be two-byte aligned. */
+    uint8_t *bounce = NULL;
+    if ((uint64_t)buffer & 1) {
+        bounce = kmalloc(4096);
+        if (!bounce)
+            return -1;
+    }
+
+    uint8_t *ptr = buffer;
+    while (count) {
+        uint32_t chunk = bounce ? 8 :
+            (AHCI_PRDT_BYTES - ((uint64_t)ptr & 0xfff)) / 512;
+        if (chunk > count)
+            chunk = count;
+        if (bounce && write)
+            memcpy(bounce, ptr, chunk * 512);
+        if (ahci_submit(adev, lba, chunk, bounce ? bounce : ptr, write)) {
+            if (bounce)
+                kfree(bounce);
+            return -1;
+        }
+        if (bounce && !write)
+            memcpy(ptr, bounce, chunk * 512);
+        ptr += chunk * 512;
+        lba += chunk;
+        count -= chunk;
+    }
+    if (bounce)
+        kfree(bounce);
+    return 0;
+}
+
+static int ahci_block_read(block_device_t *bdev,uint64_t lba,uint32_t count,void *buffer)
+{
+    return ahci_block_transfer(bdev, lba, count, buffer, 0);
 }
 
 static int ahci_block_write(block_device_t *bdev,uint64_t lba,uint32_t count,const void *buffer)
 {
-    ahci_device_t *adev = (ahci_device_t *)bdev->private_data;
-    return ahci_submit(adev, lba, count, (void*)buffer, 1);
+    return ahci_block_transfer(bdev, lba, count, (void *)buffer, 1);
 }
 
 static void ahci_register_block_device(ahci_device_t *adev)
