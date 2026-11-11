@@ -10,8 +10,8 @@ kinc			= include
 uinc			= usr/include
 
 k_cflags 		= -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -mno-red-zone -Wall -Wextra -I$(kinc) -c -g \
-	-mgeneral-regs-only -mno-mmx -mno-sse -mno-sse2  -mno-avx -mno-80387
-u_cflags		= -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -Wall -Wextra -mno-avx -mmmx -msse -mstackrealign -I$(uinc) -c -g
+	-mgeneral-regs-only -mno-mmx -mno-sse -mno-sse2  -mno-avx -mno-80387 -MMD -MP
+u_cflags		= -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -Wall -Wextra -mno-avx -mmmx -msse -mstackrealign -I$(uinc) -c -g -MMD -MP
 
 # 自动收集用户公共库源文件
 PUB_C_SRCS		= $(wildcard usr/pub/*.c)
@@ -27,12 +27,15 @@ USER_ELFS		= $(addprefix target/, $(USER_PROGS))
 
 # 内核源文件
 c_srcs			= $(shell find src -name "*.c")
+u_c_srcs		= $(shell find usr -name "*.c")
 asm_objs		= target/boot.o
 c_objs			= $(patsubst src/%.c, target/%.o, $(c_srcs))
 objs			= $(asm_objs) $(c_objs)
 target_elf		= target/kernel.elf
 target			= target/kernel.bin
 img				= target/hdd.img
+
+-include $(c_objs:.o=.d) $(patsubst usr/%.c,target/usr/%.d,$(u_c_srcs))
 
 # 内核编译规则
 $(target_elf): $(objs)
@@ -48,7 +51,7 @@ target/boot.o: src/boot.asm include/pm.inc
 # 通用编译规则：处理 usr/ 下所有 .c 和 .asm 文件（包括 pub 和各个程序目录）
 target/usr/%.o: usr/%.c
 	@mkdir -p $(dir $@)
-	$(gcc) $@ $(u_cflags) $^
+	$(gcc) $@ $(u_cflags) $<
 
 target/usr/%.o: usr/%.asm
 	@mkdir -p $(dir $@)
@@ -57,7 +60,7 @@ target/usr/%.o: usr/%.asm
 # 内核 C 文件编译规则
 target/%.o: src/%.c
 	@mkdir -p $(dir $@)
-	$(gcc) $@ $(k_cflags) $^
+	$(gcc) $@ $(k_cflags) $<
 
 # 为每个用户程序生成链接规则
 define PROGRAM_template

@@ -130,6 +130,11 @@ typedef struct elf64_part_header {
     uint64_t part_align; // 段的对齐
 } __attribute__((packed)) elf64_part_header_t;
 
+typedef struct elf_image {
+    elf64_header_t header;
+    elf64_part_header_t parts[];
+} elf_image_t;
+
 /* 段类型 (p_type) */
 #define ELF_PART_TYPE_NULL 0
 #define ELF_PART_TYPE_LOAD 1
@@ -167,7 +172,7 @@ typedef struct elf64_part_header {
 #define ELF_SEGMENT_ALIGN 0x1000
 
 #include "fs/fs.h"
-elf64_header_t* elf_file_executable(int fd);
-int elf_file_copy(int fd, elf64_header_t* header, uint64_t cr3);
+elf_image_t* elf_file_executable(int fd);
+int elf_file_copy(int fd, const elf_image_t* image, uint64_t cr3);
 
 #endif

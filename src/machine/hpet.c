@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdbool.h>
 #include "view/view.h"
 #include "const.h"
 
@@ -13,9 +14,10 @@
 
 // --- HPET 常用位定义 ---
 // 通用能力寄存器 (GEN_CAP)
-#define HPET_CAP_LEG_RT         (1ULL << 1)  // Legacy Replacement 路由能力
+#define HPET_CAP_LEG_RT         (1ULL << 15) // Legacy Replacement 路由能力
 #define HPET_CAP_COUNT_SIZE     (1ULL << 13) // 计数器大小 (1=64位, 0=32位)
 #define HPET_CAP_NUM_TIM_SHIFT  8            // 定时器数量移位
+#define HPET_MAX_PERIOD_FS      100000000U
 
 // 通用配置寄存器 (GEN_CONF)
 #define HPET_CONF_ENABLE        (1ULL << 0)  // 主计数器使能
@@ -36,6 +38,7 @@
 
 uint64_t hpet_base = 0;
 uint64_t hpet_frequency_hz;
+static uint64_t hpet_counter_mask;
 
 // --- HPET 读写辅助函数 (假设内存映射) ---
 static inline uint64_t hpet_read(int reg) {
@@ -46,69 +49,53 @@ static inline void hpet_write(int reg, uint64_t val) {
     *(volatile uint64_t*)(hpet_base + reg) = val;
 }
 
+static uint64_t hpet_elapsed(uint64_t start, uint64_t now) {
+    return (now - start) & hpet_counter_mask;
+}
+
 // --- HPET 初始化函数 ---
 int init_hpet_timer(void) {
-    uint64_t cap;
-    int num_timers;
-
-    // 1. 读取HPET能力，确认硬件存在且支持周期性中断
-    cap = hpet_read(HPET_GEN_CAP);
-    num_timers = (cap >> HPET_CAP_NUM_TIM_SHIFT) & 0x1F;
-    
-    // 至少需要一个定时器，且定时器0应支持周期模式
-    if (num_timers < 1) {
-        // 降级到8254或其他处理
-        return -1;
-    }
-
-    // 2. 禁用HPET主计数器（如果正在运行）
-    hpet_write(HPET_GEN_CONF, 0);
-    
-    // 3. 配置定时器0为周期性中断
+    uint64_t cap = hpet_read(HPET_GEN_CAP);
+    uint32_t period_fs = cap >> 32;
     uint64_t timer_conf = hpet_read(TIMER0_CONF_CAP);
-    
-    // 确保定时器0支持周期模式
-    if (!(timer_conf & HPET_TN_PER_INT_CAP)) {
+    // NUM_TIM_CAP names the last timer; a valid block has at least three.
+    if (((cap >> HPET_CAP_NUM_TIM_SHIFT) & 0x1f) < 2 ||
+        !period_fs || period_fs > HPET_MAX_PERIOD_FS ||
+        !(timer_conf & HPET_TN_PER_INT_CAP))
         return -1;
-    }
-    
-    // 构建定时器配置值
-    timer_conf = 0;
-    timer_conf |= HPET_TN_INT_ENABLE;      // 中断使能
-    timer_conf |= HPET_TN_PERIODIC;        // 周期性
-    timer_conf |= HPET_TN_SET_ACCUM;       // 设置累计（减少首次延迟）
-    
-    timer_conf |= (2 << HPET_TN_INT_ROUTE_SHIFT); // 路由到IRQ2
-    
-    // 可选：设置为电平触发（根据你的IOAPIC配置）
-    // timer_conf |= HPET_TN_TYPE_LEVEL;
-    
-    hpet_write(TIMER0_CONF_CAP, timer_conf);
-    
-    cap = hpet_read(HPET_GEN_CAP);  // 再次读取能力寄存器（或使用之前读过的值）
-    uint32_t period_fs = cap >> 32;          // 周期值，单位飞秒（10^-15 秒）
-    if (period_fs == 0) {
-        wb_printf("[HPET] Warning: Invalid period in capability register, using default 14.31818 MHz\n");
-        period_fs = 69841279; // 对应 14.31818 MHz 的周期飞秒值：10^15 / 14318180 ≈ 69841
-    }
-    
-    // 计算 HPET 计数器频率（Hz）
-    hpet_frequency_hz = 1000000000000000ULL / period_fs;  // 10^15 / period_fs
-    
-    // 计算所需的计数器周期数（计数器增量）
-    // 使用四舍五入： (hpet_frequency_hz + TARGET_FREQ_HZ/2) / TARGET_FREQ_HZ
-    uint64_t period_ticks = (hpet_frequency_hz + CLOCK_FREQ / 2) / CLOCK_FREQ;
-    
-    // 可选：打印调试信息
-    wb_printf("[ HPET  ] Frequency: %lu Hz, period_ticks for %lu Hz: %lu\n",hpet_frequency_hz, CLOCK_FREQ, period_ticks);
-    
-    // 设置定时器0的比较器值和周期值（替换原有的 RELOAD_TICKS_100HZ）
-    hpet_write(TIMER0_COMPARATOR, period_ticks);
-    
-    // 6. 启用HPET主计数器
-    uint64_t main_conf = HPET_CONF_ENABLE;
 
-    hpet_write(HPET_GEN_CONF, main_conf);
+    bool use_legacy_route = false;
+    if (!((timer_conf >> 32) & (1U << 2))) {
+        if (!(cap & HPET_CAP_LEG_RT))
+            return -1;
+        use_legacy_route = true;
+    }
+
+    hpet_frequency_hz = 1000000000000000ULL / period_fs;
+    hpet_counter_mask = cap & HPET_CAP_COUNT_SIZE ? UINT64_MAX : UINT32_MAX;
+    uint64_t period_ticks = (hpet_frequency_hz + CLOCK_FREQ / 2) / CLOCK_FREQ;
+    if (!period_ticks || period_ticks >
+        (timer_conf & HPET_TN_SIZE_CAP ? UINT64_MAX : UINT32_MAX))
+        return -1;
+
+    // Stop and reset the counter before setting the periodic accumulator.
+    uint64_t global_conf = hpet_read(HPET_GEN_CONF) &
+                           ~(HPET_CONF_ENABLE | HPET_CONF_LEG_RT);
+    hpet_write(HPET_GEN_CONF, global_conf);
+    hpet_write(HPET_MAIN_COUNTER, 0);
+
+    timer_conf &= ~(HPET_TN_INT_ENABLE | HPET_TN_PERIODIC | HPET_TN_SET_ACCUM |
+                    HPET_TN_32BIT | HPET_TN_INT_ROUTE_MASK | HPET_TN_FSB_ENABLE |
+                    HPET_TN_TYPE_LEVEL);
+    timer_conf |= HPET_TN_INT_ENABLE | HPET_TN_PERIODIC | HPET_TN_SET_ACCUM |
+                  (2ULL << HPET_TN_INT_ROUTE_SHIFT);
+    hpet_write(TIMER0_CONF_CAP, timer_conf);
+    hpet_write(TIMER0_COMPARATOR, period_ticks);
+    hpet_write(HPET_GEN_CONF, global_conf | HPET_CONF_ENABLE |
+               (use_legacy_route ? HPET_CONF_LEG_RT : 0));
+
+    wb_printf("[ HPET  ] Frequency: %lu Hz, period_ticks for %lu Hz: %lu\n",
+              hpet_frequency_hz, CLOCK_FREQ, period_ticks);
     return 0;
 }
 
@@ -117,6 +104,6 @@ void hpet_udelay(uint64_t us)
     uint64_t start = hpet_read(HPET_MAIN_COUNTER);
     uint64_t delta = (us * hpet_frequency_hz) / 1000000ULL;
 
-    while ((hpet_read(HPET_MAIN_COUNTER) - start) < delta)
+    while (hpet_elapsed(start, hpet_read(HPET_MAIN_COUNTER)) < delta)
         __asm__ __volatile__("pause");
 }

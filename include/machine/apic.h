@@ -161,6 +161,9 @@
 ///|31-24|23-16     |15-8|7-0
 ///|R    |RTE Number|R   |IO APIC Version
 #define IO_APIC_VERSION 0x1
+/* Only IRQ 0..23 have IDT stubs; an 8-bit IOREGSEL reaches at most 120 RTEs. */
+#define IO_APIC_IRQ_COUNT 24
+#define IO_APIC_MAX_RTE_COUNT 120
 ///|63-56            |55-17|16  |15          |14 |13              |12            |11         |10-8        |7-0
 ///|Destination Field|R    |Mask|Trigger Mode|IRR|Trigger Polarity|Diliver Status|Target Mode|Deliver Mode|Interrupt Vector
 #define IO_APIC_REDIRECTION_TABLE_LOW(num) (0x10 + (num << 1))
@@ -195,7 +198,7 @@
 #define INTERRUPT_VECTOR_PIRQH 0x37
 
 typedef struct IoAPIC {
-    uint8_t* RegisterSelect;
+    uint32_t* RegisterSelect;
     uint32_t* Data;
     uint32_t* IoEOI;
     uint64_t RTENumber;

@@ -5,7 +5,10 @@
 #include "view/view.h"
 #include "machine/cpu.h"
 #include "mm/mm.h"
+#include "mm/page_pool.h"
 #include "lib/string.h"
+
+extern MM_MANAGER mm;
 
 GLOBAL_CPU* cpus;
 // ACPI相关结构
@@ -40,7 +43,7 @@ struct acpi_sdt_header {
 struct acpi_hpet {
     struct acpi_sdt_header header;
     uint32_t event_timer_block_id;
-    uint8_t  base_address_scale;
+    uint8_t  address_space_id;
     uint8_t  reserved;
     uint16_t vendor_id;
     uint64_t base_address;
@@ -80,13 +83,16 @@ static bool validate_checksum(void *table, size_t length) {
     return (sum == 0);
 }
 
-// 查找RSDP
-static struct rsdp_descriptor *find_rsdp(void) {
-    // 搜索区域：0x000E0000 - 0x000FFFFF
-    uint8_t *start = easy_phy2linear(0x000E0000);
-    uint8_t *end = easy_phy2linear(0x000FFFFF);
-    
-    for (uint8_t *ptr = start; ptr < end; ptr += 16) {
+static bool has_signature(const char *actual, const char *expected) {
+    for (size_t i = 0; i < 4; i++)
+        if (actual[i] != expected[i])
+            return false;
+    return true;
+}
+
+static struct rsdp_descriptor *scan_rsdp(uint32_t base, uint32_t size) {
+    for (uint32_t offset = 0; offset + sizeof(struct rsdp_descriptor) <= size; offset += 16) {
+        uint8_t *ptr = easy_phy2linear((uint64_t)base + offset);
         struct rsdp_descriptor *rsdp = (struct rsdp_descriptor *)ptr;
         
         // 检查签名
@@ -105,6 +111,30 @@ static struct rsdp_descriptor *find_rsdp(void) {
     return NULL;
 }
 
+// BIOS先在EBDA的前1 KiB放置RSDP，也可能放在0xE0000-0xFFFFF。
+static struct rsdp_descriptor *find_rsdp(void) {
+    uint16_t ebda_segment = *(uint16_t *)easy_phy2linear(0x40e);
+    uint32_t ebda = (uint32_t)ebda_segment << 4;
+    struct rsdp_descriptor *found = NULL;
+    if (ebda >= 0x400 && ebda <= 0x9fc00)
+        found = scan_rsdp(ebda, 1024);
+    return found ? found : scan_rsdp(0xe0000, 0x20000);
+}
+
+// 读取表头之前先确认它在已经建立的物理直映范围内；再验证长度和校验和。
+static struct acpi_sdt_header *get_acpi_table(uint32_t address, size_t minimum_length) {
+    uint64_t mapped_end = (mm.hpa + 0x1fffffUL) & ~0x1fffffUL;
+    if (!address || address > mapped_end ||
+        sizeof(struct acpi_sdt_header) > mapped_end - address)
+        return NULL;
+
+    struct acpi_sdt_header *header = easy_phy2linear(address);
+    if (header->length < minimum_length || header->length > mapped_end - address ||
+        !validate_checksum(header, header->length))
+        return NULL;
+    return header;
+}
+
 // 查找MADT表
 static struct madt *find_madt(void) {
     if (!rsdp) {
@@ -112,8 +142,9 @@ static struct madt *find_madt(void) {
     }
     
     // 获取RSDT地址
-    struct acpi_sdt_header *rsdt = easy_phy2linear(rsdp->rsdt_address);
-    if (!validate_checksum(rsdt, rsdt->length)) {
+    struct acpi_sdt_header *rsdt = get_acpi_table(rsdp->rsdt_address, sizeof(struct acpi_sdt_header));
+    if (!rsdt || !has_signature(rsdt->signature, "RSDT") ||
+        (rsdt->length - sizeof(*rsdt)) % sizeof(uint32_t)) {
         return NULL;
     }
     
@@ -123,14 +154,12 @@ static struct madt *find_madt(void) {
     
     // 查找APIC表
     for (uint32_t i = 0; i < entry_count; i++) {
-        struct acpi_sdt_header *header = easy_phy2linear(entries[i]);
+        struct acpi_sdt_header *header = get_acpi_table(entries[i], sizeof(struct madt));
+        if (!header)
+            continue;
         
-        if (header->signature[0] == 'A' && header->signature[1] == 'P' &&
-            header->signature[2] == 'I' && header->signature[3] == 'C') {
-            
-            if (validate_checksum(header, header->length)) {
-                return (struct madt *)header;
-            }
+        if (has_signature(header->signature, "APIC")) {
+            return (struct madt *)header;
         }
     }
     return NULL;
@@ -141,20 +170,26 @@ extern uint64_t hpet_base;
 static void init_hpet_from_acpi(void) {
     if (!rsdp) return;
 
-    struct acpi_sdt_header *rsdt = easy_phy2linear(rsdp->rsdt_address);
-    if (!validate_checksum(rsdt, rsdt->length)) return;
+    struct acpi_sdt_header *rsdt = get_acpi_table(rsdp->rsdt_address, sizeof(struct acpi_sdt_header));
+    if (!rsdt || !has_signature(rsdt->signature, "RSDT") ||
+        (rsdt->length - sizeof(*rsdt)) % sizeof(uint32_t)) return;
 
     uint32_t entry_count = (rsdt->length - sizeof(struct acpi_sdt_header)) / 4;
     uint32_t *entries = (uint32_t *)((uintptr_t)rsdt + sizeof(struct acpi_sdt_header));
 
     for (uint32_t i = 0; i < entry_count; i++) {
-        struct acpi_sdt_header *header = easy_phy2linear(entries[i]);
-        if (header->signature[0] == 'H' && header->signature[1] == 'P' &&
-            header->signature[2] == 'E' && header->signature[3] == 'T') {
+        struct acpi_sdt_header *header = get_acpi_table(entries[i], sizeof(struct acpi_hpet));
+        if (!header)
+            continue;
+        if (has_signature(header->signature, "HPET")) {
             
-            if (!validate_checksum(header, header->length)) continue;
-
             struct acpi_hpet *hpet_table = (struct acpi_hpet *)header;
+            uint64_t mapped_end = (mm.hpa + 0x1fffffUL) & ~0x1fffffUL;
+            // This driver accesses HPET registers as MMIO through the direct map.
+            if (hpet_table->address_space_id != 0 || !hpet_table->base_address ||
+                hpet_table->base_address > mapped_end ||
+                0x120 > mapped_end - hpet_table->base_address)
+                continue;
             // base_address字段是物理地址，需要转换为线性地址供后续访问
             hpet_base = (uint64_t)easy_phy2linear(hpet_table->base_address);
             
@@ -162,34 +197,43 @@ static void init_hpet_from_acpi(void) {
             return;
         }
     }
-    wb_printf("[  HPET ] No HPET table found, fallback to 8254\n");
+    wb_printf("[  HPET ] No usable HPET table found\n");
 }
 
 // 通过MADT统计处理器
-static void alloc_logic_cpu_id(void) {
+static bool alloc_logic_cpu_id(void) {
     // 遍历MADT中的条目
     uint8_t *madt_end = (uint8_t *)madt + madt->header.length;
     uint8_t *entry = (uint8_t *)madt + sizeof(struct madt);
     
     while (entry < madt_end) {
+        if ((size_t)(madt_end - entry) < 2)
+            return false;
         uint8_t type = entry[0];
         uint8_t length = entry[1];
+        if (length < 2 || length > (size_t)(madt_end - entry))
+            return false;
         
         if (type == 0x00) { // Local APIC
+            if (length < sizeof(struct madt_local_apic))
+                return false;
             struct madt_local_apic *local_apic = (struct madt_local_apic *)entry;
-            if (cpus->total_num == MAX_CPU_NUM){
-                break;
+            if (!(local_apic->flags & 1)) {
+                entry += length;
+                continue;
             }
+            for (uint32_t i = 0; i < cpus->total_num; i++)
+                if (cpus->physic_apic_id[i] == local_apic->apic_id)
+                    return false;
+            if (cpus->total_num == MAX_CPU_NUM)
+                return false;
             cpus->physic_apic_id[cpus->total_num] = local_apic->apic_id;
             cpus->total_num++;
         }
         // 移动到下一个条目
         entry += length;
-        // 安全保护
-        if (length == 0) {
-            break;
-        }
     }
+    return cpus->total_num != 0;
 }
 
 uint32_t get_logic_cpu_id(void){
@@ -217,7 +261,10 @@ void init_acpi_madt(void){
         halt();
     }
     cpus->total_num = 0;
-    alloc_logic_cpu_id();
+    if (!alloc_logic_cpu_id()) {
+        wb_printf("[ PANIC ] invalid MADT processor entries\n");
+        halt();
+    }
     // 如果需要在更多核数的情况下快速查找,应当对physic_apic_id排序
     for (size_t i = 0; i < cpus->total_num; i++)
     {

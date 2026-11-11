@@ -187,6 +187,7 @@ dentry_t *dentry_create(const char *name,inode_t *inode);
 
 int sys_open(const char *path, int flags, int mode);
 ssize_t sys_read(int fd, char *buf, size_t count);
+int sys_fstat(int fd, stat_t *stat);
 ssize_t sys_write(int fd, const char *buf, size_t count);
 int sys_close(int fd);
 off_t sys_lseek(int fd, off_t offset, int whence);

@@ -5,7 +5,6 @@
 #include "string.h"
 #include "view/view.h"
 #include "machine/cpu.h"
-#include "protect.h"
 #include "lib/io.h"
 
 extern GLOBAL_CPU *cpus;
@@ -82,71 +81,76 @@ void init_protect(uint8_t is_bsp)
     gdt_table[2] = ((uint64_t)(ACCESS_ACCESSED | ACCESS_CODE_DATA | ACCESS_DATA | ACCESS_DATA_WRITABLE | ACCESS_PRESENT | ACCESS_DIRECTION_UP | FLAGS_LOOG | ACCESS_SYSTEM)) << 32;
     gdt_table[3] = ((uint64_t)(ACCESS_ACCESSED | ACCESS_CODE_DATA | ACCESS_CODE | ACCESS_CODE_READABLE | ACCESS_PRESENT | FLAGS_LOOG | ACCESS_DPL3)) << 32;
     gdt_table[4] = ((uint64_t)(ACCESS_ACCESSED | ACCESS_CODE_DATA | ACCESS_DATA | ACCESS_DATA_WRITABLE | ACCESS_PRESENT | ACCESS_DIRECTION_UP | FLAGS_LOOG | ACCESS_DPL3)) << 32;
-    gdt_table[5] = (((uint64_t)(tss) & 0xFF000000) << 32) | (0xe90000000000) | (((uint64_t)(tss) & 0xFFFFFF) << 16) | sizeof(struct tss);
+    /* 0x89: present, available 64-bit TSS, DPL 0. */
+    gdt_table[5] = (((uint64_t)(tss) & 0xFF000000) << 32) | (0x890000000000) | (((uint64_t)(tss) & 0xFFFFFF) << 16) | (sizeof(tss_t) - 1);
     gdt_table[6] = ((uint64_t)(tss) >> 32) & 0xFFFFFFFF;
     *((uint16_t*)(&gdt_ptr[0])) = 7 * 8 - 1;
     *((uint64_t*)((uint64_t)gdt_ptr + 2)) = (uint64_t)gdt_table;
     *((uint16_t*)(&idt_ptr[0])) = 8 * 2 * 256 - 1;
     *((uint64_t*)((uint64_t)idt_ptr + 2)) = (uint64_t)idt_table;
 
-    make_idt_descriptor(idt_table, 0, (uint64_t)Divide_Error, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 1, (uint64_t)Debug, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 2, (uint64_t)Nmi, 1, 3, IDT_INTERRUPT_GATE);
+    /* Only breakpoint and syscall gates may be invoked directly from CPL 3. */
+    make_idt_descriptor(idt_table, 0, (uint64_t)Divide_Error, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 1, (uint64_t)Debug, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 2, (uint64_t)Nmi, 1, 0, IDT_INTERRUPT_GATE);
     make_idt_descriptor(idt_table, 3, (uint64_t)Int3, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 4, (uint64_t)Overflow, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 5, (uint64_t)Bounds, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 6, (uint64_t)UndefinedOpcode, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 7, (uint64_t)DevNotAvailable, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 8, (uint64_t)DoubleFault, 1, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 9, (uint64_t)CoprocessorSegmentOverRun, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 10, (uint64_t)InvalidTSS, 1, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 11, (uint64_t)SegmentNotPresent, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 12, (uint64_t)StackSegmentFault, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 13, (uint64_t)GeneralProtection, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 14, (uint64_t)PageFault, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 16, (uint64_t)x87FPUError, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 17, (uint64_t)AlignmentCheck, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 18, (uint64_t)MachineCheck, 1, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 19, (uint64_t)SIMDException, 0, 3, IDT_INTERRUPT_GATE);
-    make_idt_descriptor(idt_table, 20, (uint64_t)VirtualizationException, 0, 3, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 4, (uint64_t)Overflow, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 5, (uint64_t)Bounds, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 6, (uint64_t)UndefinedOpcode, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 7, (uint64_t)DevNotAvailable, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 8, (uint64_t)DoubleFault, 1, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 9, (uint64_t)CoprocessorSegmentOverRun, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 10, (uint64_t)InvalidTSS, 1, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 11, (uint64_t)SegmentNotPresent, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 12, (uint64_t)StackSegmentFault, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 13, (uint64_t)GeneralProtection, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 14, (uint64_t)PageFault, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 16, (uint64_t)x87FPUError, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 17, (uint64_t)AlignmentCheck, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 18, (uint64_t)MachineCheck, 1, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 19, (uint64_t)SIMDException, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, 20, (uint64_t)VirtualizationException, 0, 0, IDT_INTERRUPT_GATE);
     make_idt_descriptor(idt_table, SYSCALL_INTERRUPT_VECTOR, (uint64_t)syscall_enter,0,3,IDT_INTERRUPT_GATE);
     if (is_bsp) {
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_8259A_MASTER, (unsigned long)intr0, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_KEYBOARD, (unsigned long)intr1, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2_bsp, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SERIAL_2_4, (unsigned long)intr3, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SERIAL_1_3, (unsigned long)intr4, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PARALLEL_2, (unsigned long)intr5, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_CDROM, (unsigned long)intr6, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PARALLEL_1, (unsigned long)intr7, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_RTC_HPET_1, (unsigned long)intr8, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_9, (unsigned long)intr9, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_10, (unsigned long)intr10, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_HPET_2, (unsigned long)intr11, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_HPET_3_MOUSE_PS2, (unsigned long)intr12, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_FERR_DMA, (unsigned long)intr13, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_MASTER_SATA, (unsigned long)intr14, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SLAVE_SATA, (unsigned long)intr15, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQA, (unsigned long)intr16, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQB, (unsigned long)intr17, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQC, (unsigned long)intr18, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQD, (unsigned long)intr19, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQE, (unsigned long)intr20, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQF, (unsigned long)intr21, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQG, (unsigned long)intr22, 0, 3, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQH, (unsigned long)intr23, 0, 3, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_8259A_MASTER, (unsigned long)intr0, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_KEYBOARD, (unsigned long)intr1, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2_bsp, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SERIAL_2_4, (unsigned long)intr3, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SERIAL_1_3, (unsigned long)intr4, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PARALLEL_2, (unsigned long)intr5, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_CDROM, (unsigned long)intr6, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PARALLEL_1, (unsigned long)intr7, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_RTC_HPET_1, (unsigned long)intr8, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_9, (unsigned long)intr9, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_10, (unsigned long)intr10, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_HPET_2, (unsigned long)intr11, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_HPET_3_MOUSE_PS2, (unsigned long)intr12, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_FERR_DMA, (unsigned long)intr13, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_MASTER_SATA, (unsigned long)intr14, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SLAVE_SATA, (unsigned long)intr15, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQA, (unsigned long)intr16, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQB, (unsigned long)intr17, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQC, (unsigned long)intr18, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQD, (unsigned long)intr19, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQE, (unsigned long)intr20, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQF, (unsigned long)intr21, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQG, (unsigned long)intr22, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PIRQH, (unsigned long)intr23, 0, 0, IDT_INTERRUPT_GATE);
     }else {
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2,0,3,IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2,0, 0, IDT_INTERRUPT_GATE);
     }
     
-    uint64_t* phy_addr = (uint64_t*)(alloc_page_4k() + 0x1000);
-    tss->ist1 = (uint64_t)phy_addr;
+    uint64_t ist_page = alloc_page_4k();
+    /* IST is a linear stack pointer; the low identity mapping is removed later. */
+    tss->ist1 = (uint64_t)easy_phy2linear(ist_page + 0x1000);
+    /* With no I/O bitmap in the TSS, CPL3 IN/OUT must fault. */
+    tss->io_map_base = sizeof(tss_t);
     load_protect(gdt_ptr, idt_ptr);
 }
 
 void make_idt_descriptor(uint64_t* idt_table, uint32_t n, uint64_t addr, uint64_t ist, uint64_t dpl, uint64_t type)
 {
-    if (n > 256)
+    if (n >= 256)
         return;
     *(idt_table + 2 * n) = ((addr & 0xFFFF0000) << 32) | (0x800000000000) | (dpl << 45) | (type << 40) | (ist << 32) | (SELECTOR_KERNEL_CS << 16) | (addr & 0xFFFF);
     *(idt_table + 2 * n + 1) = addr >> 32;

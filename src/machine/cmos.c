@@ -35,7 +35,42 @@ typedef struct rtc_time {
 } rtc_time_t;
 
 static rtc_time_t time;
-atomic_64_t unix_time;
+/* One counter keeps the whole wall-clock time in timer ticks. */
+atomic_64_t wall_clock_ticks;
+
+static void cmos_decode_rtc(rtc_time_t *time, uint8_t second, uint8_t minute,
+                            uint8_t hour, uint8_t day, uint8_t month,
+                            uint8_t year, uint8_t weekday, uint8_t registerB) {
+    if (!(registerB & 0x04)) {
+        second  = bcd_to_binary(second);
+        minute  = bcd_to_binary(minute);
+        day     = bcd_to_binary(day);
+        month   = bcd_to_binary(month);
+        year    = bcd_to_binary(year);
+        weekday = bcd_to_binary(weekday);
+        uint8_t pm = hour & 0x80;
+        hour = bcd_to_binary(hour & 0x7f) | pm;
+    }
+
+    if (!(registerB & 0x02)) {
+        uint8_t pm = hour & 0x80;
+        hour &= 0x7f;
+        if (hour == 12)
+            hour = 0;
+        if (pm)
+            hour += 12;
+    } else {
+        hour &= 0x7f;
+    }
+
+    time->second  = second;
+    time->minute  = minute;
+    time->hour    = hour;
+    time->day     = day;
+    time->month   = month;
+    time->year    = 2000U + year;
+    time->weekday = weekday;
+}
 
 static void cmos_read_rtc(rtc_time_t *time) {
     uint8_t intr = io_cli();
@@ -76,31 +111,8 @@ static void cmos_read_rtc(rtc_time_t *time) {
              last_year     != year);
     registerB = cmos_read_register(0x0B);
 
-    if (!(registerB & 0x04)) {
-        second   = bcd_to_binary(second);
-        minute   = bcd_to_binary(minute);
-        day      = bcd_to_binary(day);
-        month    = bcd_to_binary(month);
-        year     = bcd_to_binary(year);
-        weekday  = bcd_to_binary(weekday);
-        uint8_t pm = hour & 0x80;
-        hour = ( (hour & 0x0F) + (((hour & 0x70) >> 4) * 10) ) | pm;
-    }
-    
-    if (!(registerB & 0x02) && (hour & 0x80)) {
-        hour = ((hour & 0x7F) + 12) % 24;
-    } else {
-        hour &= 0x7F;
-    }
-
-    year += 2000;
-    time->second  = second;
-    time->minute  = minute;
-    time->hour    = hour;
-    time->day     = day;
-    time->month   = month;
-    time->year    = year;
-    time->weekday = weekday;
+    cmos_decode_rtc(time, second, minute, hour, day, month, year, weekday,
+                    registerB);
     io_set_intr(intr);
 }
 
@@ -113,7 +125,7 @@ static const uint8_t month_days[12] = {
     31, 31, 30, 31, 30, 31
 };
 
-static void rtc_time_to_timestamp(const rtc_time_t *tm) {
+static uint64_t rtc_time_to_timestamp(const rtc_time_t *tm) {
     uint64_t days = 0;
     uint16_t year;
     uint8_t month;
@@ -132,10 +144,11 @@ static void rtc_time_to_timestamp(const rtc_time_t *tm) {
     seconds += tm->minute * 60ULL;
     seconds += tm->second;
 
-    atomic_64_set(&unix_time,seconds);
+    return seconds;
 }
 
 void real_time_init(void){
     cmos_read_rtc(&time);
-    rtc_time_to_timestamp(&time);
+    atomic_64_set(&wall_clock_ticks,
+                  rtc_time_to_timestamp(&time) * CLOCK_FREQ);
 }

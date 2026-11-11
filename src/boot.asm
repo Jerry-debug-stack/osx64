@@ -517,7 +517,7 @@ section .text64high
         mov qword [rsp + 88],  rcx                       ; rdi (new_argv)
         mov qword [rsp + 136], rdx                       ; rip
         mov qword [rsp + 144], ((0x03 << 3) | 0x3)       ; cs
-        mov qword [rsp + 152], 0x3202                    ; rflags
+        mov qword [rsp + 152], 0x202                     ; IF=1, IOPL=0
         mov qword [rsp + 160], rsi                       ; rsp
         mov qword [rsp + 168], ((0x04 << 3) | 0x3)       ; ss
         go_out

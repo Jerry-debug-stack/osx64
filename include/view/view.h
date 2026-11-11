@@ -14,6 +14,7 @@
 // 屏幕结构体，每个终端一个
 typedef struct {
     uint32_t* vbuffer;      // 像素缓冲区（内存）
+    uint32_t stride_pixels; // 一行在缓冲区中占用的像素数
     uint16_t disp_c_x;       // 当前字符列
     uint16_t disp_c_y;       // 当前字符行
     uint32_t disp_position;  // 像素偏移（对应显存中的位置）

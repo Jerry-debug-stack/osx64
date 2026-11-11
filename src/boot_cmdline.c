@@ -1,56 +1,93 @@
+#include <stddef.h>
+#include <stdbool.h>
 #include "multiboot.h"
 #include "const.h"
 #include "mm/mm.h"
-#include "string.h"
+#include "mm/page_pool.h"
 #include "view/view.h"
 
-extern char rootuuid[37];
+#define ROOT_UUID_LENGTH 36
+#define CMDLINE_MAX_LENGTH 4096
 
-static int extract_root_uuid(const char *cmdline, char *uuid_buf, size_t len);
+extern char rootuuid[ROOT_UUID_LENGTH + 1];
+extern MM_MANAGER mm;
 
-void parse_cmd_line(MULTIBOOT_INFO *info){
-    if (info->flags & MULTIBOOT_INFO_CMDLINE){
-        const char *cmdline = easy_phy2linear(info->cmdline);
-        if (extract_root_uuid(cmdline,(char *)rootuuid,37)){
-            wb_printf("[CMDLINE] grub says that root is UUID=%s\n",rootuuid);
-        }else{
-            wb_printf("[CMDLINE] grub says that no root!!!");
-            halt();
+static bool is_separator(char ch) {
+    return ch == ' ' || ch == '\t';
+}
+
+static bool is_hex_digit(char ch) {
+    return (ch >= '0' && ch <= '9') ||
+           (ch >= 'a' && ch <= 'f') ||
+           (ch >= 'A' && ch <= 'F');
+}
+
+// Read only whole command-line tokens. A UUID is 8-4-4-4-12 hexadecimal digits.
+static bool extract_root_uuid(const char *cmdline, size_t length, char *uuid_buf,
+                              size_t capacity) {
+    static const char prefix[] = "root=UUID=";
+    const size_t prefix_length = sizeof(prefix) - 1;
+    if (!cmdline || !uuid_buf || capacity < ROOT_UUID_LENGTH + 1)
+        return false;
+
+    for (size_t start = 0; start < length;) {
+        while (start < length && is_separator(cmdline[start]))
+            start++;
+        size_t end = start;
+        while (end < length && !is_separator(cmdline[end]))
+            end++;
+
+        if (end - start >= prefix_length) {
+            bool is_root = true;
+            for (size_t i = 0; i < prefix_length; i++)
+                if (cmdline[start + i] != prefix[i])
+                    is_root = false;
+            if (is_root) {
+                if (end - start != prefix_length + ROOT_UUID_LENGTH)
+                    return false;
+                const char *uuid = cmdline + start + prefix_length;
+                for (size_t i = 0; i < ROOT_UUID_LENGTH; i++) {
+                    if (i == 8 || i == 13 || i == 18 || i == 23) {
+                        if (uuid[i] != '-')
+                            return false;
+                    } else if (!is_hex_digit(uuid[i])) {
+                        return false;
+                    }
+                }
+                for (size_t i = 0; i < ROOT_UUID_LENGTH; i++)
+                    uuid_buf[i] = uuid[i] >= 'A' && uuid[i] <= 'F'
+                        ? uuid[i] - 'A' + 'a' : uuid[i];
+                uuid_buf[ROOT_UUID_LENGTH] = '\0';
+                return true;
+            }
         }
-    }else{
-        wb_printf("[CMDLINE] grub give no cmdline!!!");
+        start = end;
+    }
+    return false;
+}
+
+void parse_cmd_line(MULTIBOOT_INFO *info) {
+    if (!(info->flags & MULTIBOOT_INFO_CMDLINE) || !info->cmdline) {
+        wb_printf("[ PANIC ] missing kernel command line\n");
         halt();
     }
-}
 
-// 跳过空格
-static const char* skip_spaces(const char *p) {
-    while (*p == ' ') p++;
-    return p;
-}
-
-// 从命令行中提取 UUID，存入 uuid_buf，最多 len 字节（包括 '\0'）
-// 返回值：成功返回 1，未找到返回 0
-static int extract_root_uuid(const char *cmdline, char *uuid_buf, size_t len) {
-    const char *p = cmdline;
-    const char *prefix = "root=UUID=";
-    size_t prefix_len = strlen(prefix);
-
-    while (*p) {
-        p = skip_spaces(p);
-        if (strncmp(p, prefix, prefix_len) == 0) {
-            p += prefix_len;  // 指向 UUID 的起始位置
-            // 复制 UUID，直到遇到空格或字符串结束
-            size_t i = 0;
-            while (p[i] && p[i] != ' ' && i < len - 1) {
-                uuid_buf[i] = p[i];
-                i++;
-            }
-            uuid_buf[i] = '\0';
-            return 1;
-        }
-        // 跳过当前参数直到下一个空格或结束
-        while (*p && *p != ' ') p++;
+    uint64_t mapped_end = (mm.hpa + 0x1fffffUL) & ~0x1fffffUL;
+    if (info->cmdline >= mapped_end) {
+        wb_printf("[ PANIC ] command line outside direct map\n");
+        halt();
     }
-    return 0; // 未找到
+    size_t limit = mapped_end - info->cmdline;
+    if (limit > CMDLINE_MAX_LENGTH)
+        limit = CMDLINE_MAX_LENGTH;
+    const char *cmdline = easy_phy2linear(info->cmdline);
+    size_t length = 0;
+    while (length < limit && cmdline[length])
+        length++;
+    if (length == limit ||
+        !extract_root_uuid(cmdline, length, rootuuid, sizeof(rootuuid))) {
+        wb_printf("[ PANIC ] missing or invalid root=UUID in command line\n");
+        halt();
+    }
+    wb_printf("[CMDLINE] grub says that root is UUID=%s\n", rootuuid);
 }

@@ -20,7 +20,7 @@ void enable_irq(uint16_t irq);
 static void write_io_apic(uint64_t Register, uint64_t Data);
 static uint64_t read_io_apic(uint64_t Register);
 
-uint64_t intr_handler[24];
+uint64_t intr_handler[IO_APIC_IRQ_COUNT];
 
 static uint32_t* get_local_apic_address(void) {
     uint64_t msr_value;
@@ -64,18 +64,25 @@ void init_apic_bsp(void)
 {
     init_apic_ap();
     /* I/O APIC */
-    IoAPIC.RegisterSelect = (uint8_t*)easy_phy2linear(IO_REGISTER_SELECT);
+    IoAPIC.RegisterSelect = (uint32_t*)easy_phy2linear(IO_REGISTER_SELECT);
     IoAPIC.Data = (uint32_t*)easy_phy2linear(IO_WINDOW);
     IoAPIC.BspApicId = (uint64_t)LocalAPIC[LocalAPICId] >> 24;
     IoAPIC.IoEOI = (uint32_t*)easy_phy2linear(IO_EOI_REGISTER);
     uint64_t chip_configuation = (uint64_t)easy_phy2linear(read_pcie(MAKE_PCIE_ADDR(0, 31, 0, 0xf0)) & 0xfffffc000);
     /* OIC寄存器开启IO APIC */
     *((uint32_t*)(chip_configuation + 0x31fe)) = 1 << 8;
-    IoAPIC.RTENumber = (read_io_apic(IO_APIC_VERSION) >> 16) + 1;
+    IoAPIC.RTENumber = ((read_io_apic(IO_APIC_VERSION) >> 16) & 0xff) + 1;
+    if (IoAPIC.RTENumber < 3 || IoAPIC.RTENumber > IO_APIC_MAX_RTE_COUNT) {
+        wb_printf("[ PANIC ] invalid IO APIC RTE count: %lu\n", IoAPIC.RTENumber);
+        halt();
+    }
     for (uint64_t i = 0; i < IoAPIC.RTENumber; i++) {
         write_io_apic(IO_APIC_REDIRECTION_TABLE_HIGH(i), IoAPIC.BspApicId << 24);
-        write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(i), LVT_MASKED | (0x20 + i));
-        intr_handler[i] = (uint64_t)default_intr_soft;
+        // Only the first 24 IRQs have IDT stubs; mask every other RTE as well.
+        write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(i), LVT_MASKED |
+            (i < IO_APIC_IRQ_COUNT ? 0x20 + i : 0x20));
+        if (i < IO_APIC_IRQ_COUNT)
+            intr_handler[i] = (uint64_t)default_intr_soft;
     }
     /* 对时钟的初始化，直接通过ioapic进行广播 */
     write_io_apic(IO_APIC_REDIRECTION_TABLE_HIGH(2),0xff000000);
@@ -87,7 +94,7 @@ void init_apic_bsp(void)
 /// @param addr 处理程序地址
 void set_handler(uint64_t irq, uint64_t addr)
 {
-    if(irq < 24){
+    if (irq < IO_APIC_IRQ_COUNT && irq < IoAPIC.RTENumber){
         intr_handler[irq] = addr;   
     }
 }
@@ -96,6 +103,8 @@ void set_handler(uint64_t irq, uint64_t addr)
 /// @param irq 中断号
 void disable_irq(uint16_t irq)
 {
+    if (irq >= IO_APIC_IRQ_COUNT || irq >= IoAPIC.RTENumber)
+        return;
     write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq), (read_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq)) | (LVT_MASKED)));
 }
 
@@ -103,6 +112,8 @@ void disable_irq(uint16_t irq)
 /// @param irq
 void enable_irq(uint16_t irq)
 {
+    if (irq >= IO_APIC_IRQ_COUNT || irq >= IoAPIC.RTENumber)
+        return;
     write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq), (read_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq)) & (~((uint64_t)LVT_MASKED))));
 }
 
@@ -120,7 +131,7 @@ static void default_intr_soft(void)
 static inline void write_io_apic(uint64_t Register, uint64_t Data)
 {
     __asm__ __volatile__("mfence;");
-    *IoAPIC.RegisterSelect = (uint8_t)Register;
+    *IoAPIC.RegisterSelect = (uint32_t)Register;
     __asm__ __volatile__("mfence");
     *IoAPIC.Data = (uint32_t)Data;
 }
@@ -128,7 +139,7 @@ static inline void write_io_apic(uint64_t Register, uint64_t Data)
 static inline uint64_t read_io_apic(uint64_t Register)
 {
     __asm__ __volatile__("mfence");
-    *IoAPIC.RegisterSelect = (uint8_t)Register;
+    *IoAPIC.RegisterSelect = (uint32_t)Register;
     __asm__ __volatile__("mfence");
     return *IoAPIC.Data;
 }

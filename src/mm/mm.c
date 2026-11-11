@@ -548,7 +548,8 @@ uint64_t io_remap(uint64_t phy_addr, size_t size){
                         start_page + i * 4096,
                         (uint64_t)vir_ptable4,
                         3,
-                        PAGE_PRESENT | PAGE_GLOBAL | PAGE_WRITE_THROUGH | PAGE_LEVEL_CACHE_DISABLE | PAGE_SYSTEM_MODE
+                        PAGE_PRESENT | PAGE_WRITABLE | PAGE_GLOBAL | PAGE_WRITE_THROUGH |
+                        PAGE_LEVEL_CACHE_DISABLE | PAGE_SYSTEM_MODE
                     );
                     asm volatile("invlpg (%0)" : : "r"(start_page + i * 4096) : "memory");
                 }

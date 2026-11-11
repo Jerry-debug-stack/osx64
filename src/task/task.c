@@ -3,7 +3,6 @@
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "machine/cpu.h"
-#include "const.h"
 #include "lib/io.h"
 #include "lib/timer.h"
 #include "fs/fs.h"
@@ -282,7 +281,8 @@ _Noreturn void sys_exit(int exit_status){
     spin_lock(&this_cpu->timer_list.lock);
     list_for_each_safe(pos,n,&task->timers.list){
         timer_t *task_timer = container_of(pos,timer_t,in_task_item);
-        list_del(&task_timer->in_task_item);
+        list_del_init(&task_timer->in_task_item);
+        list_del_init(&task_timer->list_item);
         kfree(task_timer);
     }
     spin_unlock(&this_cpu->timer_list.lock);
@@ -299,10 +299,15 @@ _Noreturn void sys_exit(int exit_status){
     spin_unlock(&pcb_of_init->childs.lock);
     spin_unlock(&task->childs.lock);
 
-    /* 设置退出代码 */
+    /* The parent scans children under this lock before joining its wait queue. */
+    pcb_t *parent = task->parent;
+    if (!parent)
+        halt();
+    spin_lock(&parent->childs.lock);
     task->exit_status = exit_status;
     task->state = TASK_ZOMBIE;
-    wake_up_all(&task->parent->wait_queue);
+    spin_unlock(&parent->childs.lock);
+    wake_up_all(&parent->wait_queue);
     schedule_zombie();
 }
 
@@ -312,23 +317,37 @@ int sys_waitpid(int pid, int *status)
     CPU_ITEM *this_cpu = &cpus->items[cpu_id];
     pcb_t *now_pcb = this_cpu->now_running;
     while (1) {
+        uint8_t intr = io_cli();
         spin_lock(&now_pcb->childs.lock);
+        bool has_match = false;
         pcb_t *child;
         list_for_each_entry(child, &now_pcb->childs.list, child_list_item) {
             if (pid == -1 || child->pid == pid) {
+                has_match = true;
                 if (child->state == TASK_ZOMBIE) {
                     int exit_code = child->exit_status;
-                    list_del(&child->child_list_item);
+                    int child_pid = child->pid;
+                    list_del_init(&child->child_list_item);
                     spin_unlock(&now_pcb->childs.lock);
+                    io_set_intr(intr);
                     if (status)
                         *status = exit_code;
                     free_task(child);
-                    return child->pid;
+                    return child_pid;
                 }
             }
         }
+        if (!has_match) {
+            spin_unlock(&now_pcb->childs.lock);
+            io_set_intr(intr);
+            return -1;
+        }
+        // Hold both locks until this task is on the wait queue. An exiting
+        // child cannot mark itself zombie between the scan and the enqueue.
+        spin_lock(&now_pcb->wait_queue.lock);
         spin_unlock(&now_pcb->childs.lock);
-        sleep_on(&now_pcb->wait_queue);
+        sleep_on_locked(&now_pcb->wait_queue);
+        io_set_intr(intr);
     }
 }
 
@@ -351,6 +370,9 @@ void put_to_ready_list_first(pcb_t *task){
 extern int fd_close(pcb_t *proc, int fd);
 
 static void free_task(pcb_t *task){
+    spin_lock(&task_manager.all_list.lock);
+    list_del_init(&task->all_list);
+    spin_unlock(&task_manager.all_list.lock);
     if (!task->is_ker){
         free_ptable_and_mem(task->cr3);
     }
@@ -360,9 +382,13 @@ static void free_task(pcb_t *task){
         fd_close(task,i);
     }
     // close cwd
-    sb_put(task->cwd->in_mnt);
-    dentry_put(task->cwd);
+    if (task->cwd) {
+        sb_put(task->cwd->in_mnt);
+        dentry_put(task->cwd);
+    }
 
+    if (task->name)
+        kfree(task->name);
     kfree(task);
 }
 
@@ -404,44 +430,74 @@ int kernel_thread_link_init(char *name, void *addr,void *arg){
 #include "lib/elf.h"
 _Noreturn void asm_execv_out(uint64_t a,uint64_t b,uint64_t c,uint64_t d);
 
+#define EXEC_MAX_ARGS 31
+#define EXEC_ARG_BYTES_LIMIT 3072
+#define EXEC_ARG_PAGE_SIZE 4096
+
+/* Build argv in the top of the user stack page before replacing the address space. */
+static int prepare_exec_args(char *page, char *const argv[], char ***argv_page)
+{
+    if (!page || !argv)
+        return -1;
+
+    uint32_t lengths[EXEC_MAX_ARGS];
+    uint32_t count = 0;
+    uint32_t bytes = 0;
+    while (count < EXEC_MAX_ARGS && argv[count]) {
+        uint32_t max_length = EXEC_ARG_BYTES_LIMIT - bytes;
+        uint32_t length = 0;
+        while (length < max_length && argv[count][length])
+            length++;
+        if (length == max_length)
+            return -1;
+        lengths[count++] = length + 1;
+        bytes += length + 1;
+    }
+    if (count == EXEC_MAX_ARGS && argv[count])
+        return -1;
+
+    uint32_t aligned_bytes = (bytes + 7) & ~7U;
+    if (aligned_bytes + (count + 1) * sizeof(char *) >= EXEC_ARG_BYTES_LIMIT)
+        return -1;
+
+    char *pos = page + EXEC_ARG_PAGE_SIZE;
+    char **new_argv = (char **)(pos - aligned_bytes -
+                                (count + 1) * sizeof(char *));
+    for (uint32_t i = 0; i < count; i++) {
+        pos -= lengths[i];
+        memcpy(pos, argv[i], lengths[i]);
+        new_argv[i] = (char *)((uintptr_t)pos - (uintptr_t)page +
+                              (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE));
+    }
+    new_argv[count] = NULL;
+    *argv_page = new_argv;
+    return 0;
+}
+
 int sys_execv(const char* path, char* const argv[])
 {
-    if (!path)
+    if (!path || !argv)
         return -1;
-    int i = 0;
-    int len = 0;
-    while (argv[i] != 0) {
-        len += strlen(argv[i]) + 1;
-        i++;
-    }
-    len = (len + 7) & 0xfff;
-    if (i > 31 || (len + (i << 3) >= 3072)){
+    char *temp = kmalloc(EXEC_ARG_PAGE_SIZE);
+    if (!temp)
+        return -2;
+    char **new_argv;
+    if (prepare_exec_args(temp, argv, &new_argv) < 0) {
+        kfree(temp);
         return -5;
     }
     pcb_t *current = get_current();
     int fd = sys_open(path,O_RDONLY,0);
     if (fd < 0){
+        kfree(temp);
         return -4;
     }
-    elf64_header_t* header = elf_file_executable(fd);
-    if (!header) {
+    elf_image_t* image = elf_file_executable(fd);
+    if (!image) {
         sys_close(fd);
+        kfree(temp);
         return -3;
     }
-
-    char* temp = kmalloc(4096);
-    char* pos = temp + 4096;
-    char** new_argv = (char**)(pos - len - i * 8 - 8);
-    i = 0;
-    while (argv[i] != 0) {
-        len = strlen(argv[i]) + 1;
-        pos -= len;
-        memcpy(pos, argv[i], len);
-        new_argv[i] = (char*)(((uint64_t)pos) - ((uint64_t)temp)
-            + (VIRTUAL_ADDR_USER_HIGHEST - 4096));
-        i++;
-    }
-    new_argv[i] = (void*)0;
 
     uint8_t intr = io_cli();
     if (current->cr3 != (uint64_t)vir_ptable4){
@@ -463,8 +519,12 @@ int sys_execv(const char* path, char* const argv[])
     put_page_4k((uint64_t)easy_linear2phy(temp),VIRTUAL_ADDR_USER_HIGHEST - 4096,cr3,1);
     io_set_intr(intr);
 
-    elf_file_copy(fd, header, cr3);
+    int load_result = elf_file_copy(fd, image, cr3);
+    uint64_t entry = image->header.elf_entry;
+    kfree(image);
     sys_close(fd);
+    if (load_result < 0)
+        sys_exit(-1);
 
     /* 清理除了std以外的所有文件 */
     for (uint32_t i = 3; i < NR_OPEN_DEFAULT; i++){
@@ -482,7 +542,7 @@ int sys_execv(const char* path, char* const argv[])
     asm_execv_out(
         (uint64_t)current + DEFAULT_PCB_SIZE - sizeof(registers_t),
         ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - 4096) - 8,
-        header->elf_entry,
+        entry,
         ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - 4096)
     );
 }

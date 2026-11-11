@@ -4,74 +4,123 @@
 #include "fs/fsmod.h"
 #include "mm/mm.h"
 #include "lib/string.h"
-#include "view/view.h"
 #include "lib/io.h"
 
-const char elfMagic[] = { 0x7f, 'E', 'L', 'F' };
+#define ELF_MAX_PHDRS 128
+#define ELF_MAX_LOAD_BYTES (64ULL * 1024 * 1024)
+#define ELF_IDENT_VERSION 6
+#define ELF_CURRENT_VERSION 1
 
-elf64_header_t* elf_file_executable(int fd)
+elf_image_t* elf_file_executable(int fd)
 {
-    elf64_header_t* header = kmalloc(sizeof(elf64_header_t));
-    memset(header,0,sizeof(header));
-    sys_read(fd,(void*)header,sizeof(elf64_header_t));
-    if (!memcmp((void*)&elfMagic[0], &header->elf_ident[0], 4))
+    stat_t stat;
+    elf64_header_t header;
+    if (sys_fstat(fd, &stat) != 0 || !S_ISREG(stat.mode) ||
+        stat.file_size < sizeof(header) || stat.file_size > INT64_MAX ||
+        sys_lseek(fd, 0, SEEK_SET) != 0 ||
+        sys_read(fd, (char *)&header, sizeof(header)) != sizeof(header))
+        return NULL;
+
+    if (header.elf_ident[0] != 0x7f || header.elf_ident[1] != 'E' ||
+        header.elf_ident[2] != 'L' || header.elf_ident[3] != 'F' ||
+        header.elf_ident[ELF_INDEX_BITSIZE] != ELF_BITSIZE_64 ||
+        header.elf_ident[ELF_INDEX_BITORDER] != ELF_BITORDER_SMALL ||
+        header.elf_ident[ELF_IDENT_VERSION] != ELF_CURRENT_VERSION ||
+        header.elf_version != ELF_CURRENT_VERSION ||
+        header.elf_type != ELF_TYPE_EXEC ||
+        header.elf_machine != ELF_MACHINE_X86_64 ||
+        header.elf_header_size != sizeof(header) ||
+        header.elf_part_header_entry_size != sizeof(elf64_part_header_t) ||
+        !header.elf_part_header_num || header.elf_part_header_num > ELF_MAX_PHDRS)
+        return NULL;
+
+    uint64_t table_size = (uint64_t)header.elf_part_header_num *
+                          sizeof(elf64_part_header_t);
+    if (header.elf_part_header_offset > stat.file_size ||
+        table_size > stat.file_size - header.elf_part_header_offset)
+        return NULL;
+
+    elf_image_t *image = kmalloc(sizeof(*image) + table_size);
+    if (!image)
+        return NULL;
+    image->header = header;
+    if (sys_lseek(fd, header.elf_part_header_offset, SEEK_SET) !=
+            (off_t)header.elf_part_header_offset ||
+        sys_read(fd, (char *)image->parts, table_size) != (ssize_t)table_size)
         goto fail;
-    if (header->elf_ident[ELF_INDEX_BITSIZE] != ELF_BITSIZE_64)
-        goto fail;
-    if (header->elf_ident[ELF_INDEX_BITORDER] != ELF_BITORDER_SMALL)
-        goto fail;
-    if (header->elf_type != ELF_TYPE_EXEC)
-        goto fail;
-    if (header->elf_machine != ELF_MACHINE_X86_64)
-        goto fail;
-    elf64_part_header_t* p_header_tbl = kmalloc(sizeof(elf64_part_header_t) * header->elf_part_header_num);
-    memset(p_header_tbl,0,sizeof(elf64_header_t) * header->elf_part_header_num);
-    sys_lseek(fd,header->elf_part_header_offset,SEEK_SET);
-    sys_read(fd,(void*)p_header_tbl,sizeof(elf64_header_t) * header->elf_part_header_num);
-    for (int i = 0; i < header->elf_part_header_num; i++) {
-        if (p_header_tbl[i].part_vaddr >= VIRTUAL_ADDR_USER_ELF_HIGHEST)
-            goto fail1;
-        if (p_header_tbl[i].part_vaddr + p_header_tbl[i].part_mem_size < p_header_tbl[i].part_vaddr)
-            goto fail1;
-        if (p_header_tbl[i].part_vaddr + p_header_tbl[i].part_mem_size >= VIRTUAL_ADDR_USER_ELF_HIGHEST)
-            goto fail1;
+
+    uint64_t total_load_bytes = 0;
+    bool entry_in_code = false;
+    for (uint32_t i = 0; i < header.elf_part_header_num; i++) {
+        const elf64_part_header_t *part = &image->parts[i];
+        if (part->part_type == ELF_PART_TYPE_INTERP ||
+            part->part_type == ELF_PART_TYPE_DYNAMIC)
+            goto fail;
+        if (part->part_type != ELF_PART_TYPE_LOAD)
+            continue;
+        if (part->part_file_size > part->part_mem_size ||
+            part->part_vaddr < ELF_PAGE_SIZE ||
+            part->part_vaddr >= VIRTUAL_ADDR_USER_ELF_HIGHEST ||
+            part->part_mem_size >
+                VIRTUAL_ADDR_USER_ELF_HIGHEST - part->part_vaddr ||
+            part->part_offset > stat.file_size ||
+            part->part_file_size > stat.file_size - part->part_offset ||
+            part->part_mem_size > ELF_MAX_LOAD_BYTES - total_load_bytes)
+            goto fail;
+        for (uint32_t j = 0; j < i; j++) {
+            const elf64_part_header_t *earlier = &image->parts[j];
+            if (earlier->part_type == ELF_PART_TYPE_LOAD &&
+                earlier->part_mem_size && part->part_mem_size &&
+                part->part_vaddr < earlier->part_vaddr + earlier->part_mem_size &&
+                earlier->part_vaddr < part->part_vaddr + part->part_mem_size)
+                goto fail;
+        }
+        total_load_bytes += part->part_mem_size;
+        if ((part->part_flags & ELF_PART_FLAGS_X) &&
+            header.elf_entry >= part->part_vaddr &&
+            header.elf_entry - part->part_vaddr < part->part_file_size)
+            entry_in_code = true;
     }
-    kfree(p_header_tbl);
-    return header;
-fail1:
-    kfree(p_header_tbl);
+    if (!entry_in_code)
+        goto fail;
+    return image;
+
 fail:
-    kfree(header);
-    return (void*)0;
+    kfree(image);
+    return NULL;
 }
 
-int elf_file_copy(int fd, elf64_header_t* header, uint64_t cr3)
+int elf_file_copy(int fd, const elf_image_t* image, uint64_t cr3)
 {
-    elf64_part_header_t* p_header_tbl = kmalloc(sizeof(elf64_part_header_t) * header->elf_part_header_num);
-    sys_lseek(fd,header->elf_part_header_offset,SEEK_SET);
-    sys_read(fd,(void*)p_header_tbl,sizeof(elf64_part_header_t) * header->elf_part_header_num);
-    uint64_t start_addr, end_addr;
-    uint64_t temp;
-    for (int i = 0; i < header->elf_part_header_num; i++) {
-        if (p_header_tbl[i].part_type == ELF_PART_TYPE_LOAD) {
-            start_addr = p_header_tbl[i].part_vaddr & 0xfffffffffffff000;
-            end_addr = (p_header_tbl[i].part_vaddr + p_header_tbl[i].part_mem_size + 0xfff) & 0xfffffffffffff000;
-            for (uint64_t j = start_addr; j <= end_addr; j += 4096) {
-                if (!exist_page_4k(j,cr3)) {
-                    temp = (uint64_t)easy_linear2phy(kmalloc(4096));
-                    uint8_t intr = io_cli();
-                    put_page_4k(temp,j,cr3,1);
-                    io_set_intr(intr);
-                }
-            }
-            sys_lseek(fd,p_header_tbl[i].part_offset,SEEK_SET);
-            sys_read(fd,(void*)p_header_tbl[i].part_vaddr,p_header_tbl[i].part_file_size);
-            // 如果 p_memsz > p_filesz，剩余部分清零（即 BSS）
-            if (p_header_tbl[i].part_mem_size > p_header_tbl[i].part_file_size) {
-                memset((void*)(p_header_tbl[i].part_vaddr + p_header_tbl[i].part_file_size), 0,
-                       p_header_tbl[i].part_mem_size - p_header_tbl[i].part_file_size);
+    for (uint32_t i = 0; i < image->header.elf_part_header_num; i++) {
+        const elf64_part_header_t *part = &image->parts[i];
+        if (part->part_type != ELF_PART_TYPE_LOAD || !part->part_mem_size)
+            continue;
+
+        uint64_t first_page = part->part_vaddr & ~(ELF_PAGE_SIZE - 1ULL);
+        uint64_t end_page = (part->part_vaddr + part->part_mem_size +
+                             ELF_PAGE_SIZE - 1) & ~(ELF_PAGE_SIZE - 1ULL);
+        for (uint64_t page = first_page; page < end_page; page += ELF_PAGE_SIZE) {
+            if (!exist_page_4k(page, cr3)) {
+                void *memory = kmalloc(ELF_PAGE_SIZE);
+                if (!memory)
+                    return -1;
+                memset(memory, 0, ELF_PAGE_SIZE);
+                uint8_t intr = io_cli();
+                put_page_4k((uint64_t)easy_linear2phy(memory), page, cr3, 1);
+                io_set_intr(intr);
             }
         }
+
+        if (part->part_file_size &&
+            (sys_lseek(fd, part->part_offset, SEEK_SET) !=
+                (off_t)part->part_offset ||
+             sys_read(fd, (char *)part->part_vaddr, part->part_file_size) !=
+                (ssize_t)part->part_file_size))
+            return -1;
+        if (part->part_mem_size > part->part_file_size)
+            memset((void *)(part->part_vaddr + part->part_file_size), 0,
+                   part->part_mem_size - part->part_file_size);
     }
     return 0;
 }

@@ -4,6 +4,7 @@
 #include "machine/cpu.h"
 #include "mm/mm.h"
 #include "lib/atomic.h"
+#include "lib/io.h"
 #include "view/view.h"
 
 extern GLOBAL_CPU *cpus;
@@ -17,7 +18,8 @@ extern void schedule(void);
 extern int init_hpet_timer(void);
 
 static volatile uint64_t ticks;
-extern atomic_64_t unix_time;
+#define LOAD_BALANCE_TICKS 64
+extern atomic_64_t wall_clock_ticks;
 extern uint64_t hpet_base;
 
 void timer_intr_soft(void);
@@ -73,7 +75,7 @@ void timer_intr_soft(void){
     /* step 1 处理本地时钟 */ 
     UNUSED uint32_t signal = local_timer_timeout(cpu);
     /* step 2 分析负载均衡 */
-    if ((ticks + id) & 64){
+    if (cpus->total_num > 1 && ((ticks + id) % LOAD_BALANCE_TICKS) == 0){
         load_balance(id);
     }
     /* step 3 考虑是否需要调度 */
@@ -101,14 +103,9 @@ void timer_intr_soft(void){
 
 }
 
-static uint64_t j = 0;
 void timer_intr_soft_bsp(void){
     ticks++;
-    j++;
-    if (j == CLOCK_FREQ){
-        j = 0;
-        atomic_64_inc(&unix_time);
-    }
+    atomic_64_inc(&wall_clock_ticks);
     timer_intr_soft();
 }
 
@@ -129,8 +126,10 @@ static inline uint32_t local_timer_timeout(CPU_ITEM *cpu){
         if (timer->ticks > ticks){
             break;
         }
-        list_del(next_list_item);
-        list_del(&timer->in_task_item);
+        list_del_init(next_list_item);
+        if (timer->timer_type == TIMER_TASK_PERIODIC ||
+            timer->timer_type == TIMER_TASK_SING)
+            list_del_init(&timer->in_task_item);
         if (timer->timer_type == TIMER_TASK_PERIODIC){
             timer->task->signal |= timer->signal;
             timer->ticks += timer->delta_ticks;
@@ -150,8 +149,8 @@ static inline uint32_t local_timer_timeout(CPU_ITEM *cpu){
             append_to_cpu_timer_list(&cpu->timer_list,timer);
         }
     }
-    spin_unlock(&cpu->ready_list.lock);
     spin_unlock(&cpu->timer_list.lock);
+    spin_unlock(&cpu->ready_list.lock);
     return flags;
 }
 
@@ -182,18 +181,30 @@ static void append_to_cpu_timer_list(spin_list_head_t *timer_list,timer_t *timer
 }
 
 UNUSED static void add_timer(enum timer_type_enum timer_type,uint64_t first_ticks,uint32_t delta_ticks,pcb_t *task,uint32_t signal){
+    if ((timer_type == TIMER_TASK_PERIODIC || timer_type == TIMER_TASK_SING) && !task)
+        return;
+    if ((timer_type == TIMER_TASK_PERIODIC || timer_type == TIMER_SYS_PERIODIC) &&
+        !delta_ticks)
+        return;
     timer_t *timer = kmalloc(sizeof(timer_t));
+    INIT_LIST_HEAD(&timer->list_item);
+    INIT_LIST_HEAD(&timer->in_task_item);
     timer->timer_type = timer_type;
     timer->ticks = first_ticks + ticks;
     timer->delta_ticks = delta_ticks;
     timer->task = task;
     timer->signal = signal;
-    if (timer_type == TIMER_TASK_PERIODIC || timer_type == TIMER_TASK_SING){
-        append_to_task_timer_list(&task->timers,timer);
-    }
+    uint8_t intr = io_cli();
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *cpu = &cpus->items[id];
+    spin_lock(&cpu->ready_list.lock);
+    spin_lock(&cpu->timer_list.lock);
+    if (timer_type == TIMER_TASK_PERIODIC || timer_type == TIMER_TASK_SING)
+        append_to_task_timer_list(&task->timers,timer);
     append_to_cpu_timer_list(&cpu->timer_list,timer);
+    spin_unlock(&cpu->timer_list.lock);
+    spin_unlock(&cpu->ready_list.lock);
+    io_set_intr(intr);
 }
 
 /**
@@ -232,22 +243,23 @@ static inline void alloc_load_balance_lock(CPU_ITEM *cpu1,CPU_ITEM *cpu2){
 
 static inline void unlock_load_balance_lock(CPU_ITEM *cpu1,CPU_ITEM *cpu2){
     if ((uint64_t)cpu1 < (uint64_t)cpu2){
-        spin_unlock(&cpu1->ready_list.lock);
-        spin_unlock(&cpu1->timer_list.lock);
-        spin_unlock(&cpu2->ready_list.lock);
         spin_unlock(&cpu2->timer_list.lock);
+        spin_unlock(&cpu2->ready_list.lock);
+        spin_unlock(&cpu1->timer_list.lock);
+        spin_unlock(&cpu1->ready_list.lock);
     }else{
-        spin_unlock(&cpu2->ready_list.lock);
-        spin_unlock(&cpu2->timer_list.lock);
-        spin_unlock(&cpu1->ready_list.lock);
         spin_unlock(&cpu1->timer_list.lock);
+        spin_unlock(&cpu1->ready_list.lock);
+        spin_unlock(&cpu2->timer_list.lock);
+        spin_unlock(&cpu2->ready_list.lock);
     }
 }
 
 static void tasks_travel(uint32_t from_id,uint32_t to_id){
+    if (from_id >= cpus->total_num || to_id >= cpus->total_num || from_id == to_id)
+        return;
     CPU_ITEM *from_cpu = &cpus->items[from_id];
     CPU_ITEM *to_cpu = &cpus->items[to_id];
-    if (!from_cpu || !to_cpu || from_cpu == to_cpu) return;
     alloc_load_balance_lock(from_cpu,to_cpu);
     uint32_t from_load = from_cpu->total_ready_num;
     uint32_t to_load = to_cpu->total_ready_num;
@@ -284,7 +296,7 @@ static void load_balance(uint32_t id){
             min_cpu = i;
         }
     }
-    if (max_load - min_load < MULTI_CORE_BALANCE_DELTA){
+    if (max_load - min_load < 2 * MULTI_CORE_BALANCE_DELTA){
         return;
     }
     if (now_load == max_load){
@@ -295,7 +307,7 @@ static void load_balance(uint32_t id){
 }
 
 uint64_t sys_time(void){
-    return atomic_64_read(&unix_time);
+    return atomic_64_read(&wall_clock_ticks) / CLOCK_FREQ;
 }
 
 typedef struct utimespec {
@@ -305,8 +317,9 @@ typedef struct utimespec {
 
 void sys_clock_gettime(void *addr){
     utimespec_t time;
-    time.tv_sec = atomic_64_read(&unix_time);
-    time.tv_nsec = j * (1000000000UL / CLOCK_FREQ);
+    uint64_t now = atomic_64_read(&wall_clock_ticks);
+    time.tv_sec = now / CLOCK_FREQ;
+    time.tv_nsec = (now % CLOCK_FREQ) * (1000000000UL / CLOCK_FREQ);
     copy_to_user(addr,&time,sizeof(utimespec_t));
 }
 

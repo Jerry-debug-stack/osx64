@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "task.h"
 #include "lib/atomic.h"
+#include "const.h"
 
 enum timer_type_enum{
     TIMER_TASK_SING,
@@ -30,9 +31,9 @@ typedef struct timer
 void mdelay(uint64_t ms);
 void hpet_udelay(uint64_t us);
 
-extern atomic_64_t unix_time;
+extern atomic_64_t wall_clock_ticks;
 static inline uint64_t get_time(void){
-    return atomic_64_read(&unix_time);
+    return atomic_64_read(&wall_clock_ticks) / CLOCK_FREQ;
 }
 
 #endif
