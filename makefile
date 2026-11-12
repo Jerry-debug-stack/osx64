@@ -9,9 +9,10 @@ objcopy			= objcopy
 kinc			= include
 uinc			= usr/include
 
+# Shared user-visible headers are linked into include for kernel builds.
 k_cflags 		= -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -mno-red-zone -Wall -Wextra -I$(kinc) -c -g \
 	-mgeneral-regs-only -mno-mmx -mno-sse -mno-sse2  -mno-avx -mno-80387 -MMD -MP
-u_cflags		= -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -Wall -Wextra -mno-avx -mmmx -msse -mstackrealign -I$(uinc) -I$(kinc) -c -g -MMD -MP
+u_cflags		= -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -Wall -Wextra -mno-avx -mmmx -msse -mstackrealign -I$(uinc) -c -g -MMD -MP
 
 # 自动收集用户公共库源文件
 PUB_C_SRCS		= $(wildcard usr/pub/*.c)
@@ -56,11 +57,6 @@ target/usr/%.o: usr/%.c
 target/usr/%.o: usr/%.asm
 	@mkdir -p $(dir $@)
 	$(nasm) -f elf64 -g -o $@ $^
-
-# 内核 C 文件编译规则
-# 先只优化显示模块的像素循环；其他内核代码仍按原选项编译。
-target/view/view.o: gcc = gcc -O2 -o
-target/view/view.o: makefile
 
 target/%.o: src/%.c
 	@mkdir -p $(dir $@)

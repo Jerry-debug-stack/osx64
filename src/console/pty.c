@@ -17,6 +17,21 @@ static void ldisc_init(struct line_discipline *ld)
     ld->termios.c_cc[VERASE] = 0x7f;
 }
 
+/* pair->lock held; no open endpoint can still consume these queued lines. */
+static void pty_release_if_unused(pty_pair_t *pair)
+{
+    if (pair->master_ref || pair->slave_ref)
+        return;
+    struct line_discipline *ld = &pair->ldisc;
+    while (ld->completed_tail != ld->completed_head) {
+        kfree(ld->completed_lines[ld->completed_tail]);
+        ld->completed_lines[ld->completed_tail] = NULL;
+        ld->completed_tail = (ld->completed_tail + 1) % LINE_QUEUE_SIZE;
+    }
+    ld->completed_head = ld->completed_tail = 0;
+    pair->allocated = false;
+}
+
 static void ldisc_echo(struct pty_pair *pair, const char *data, size_t len)
 {
     // 将数据写入 s2m 缓冲区（回显）
@@ -93,8 +108,8 @@ static int pty_master_open(struct inode *inode, struct file *file)
     pty_pair_t *pair = &pty_pairs[idx];
 
     spin_lock(&pair->lock);
-    if (pair->master_ref == 0) {
-        // 首次打开，初始化
+    if (!pair->allocated) {
+        // 只有旧 master 和 slave 都关闭后，才能重置行与等待队列。
         pair->allocated = true;
         pair->m2s_head = pair->m2s_tail = 0;
         pair->s2m_head = pair->s2m_tail = 0;
@@ -139,10 +154,16 @@ static int pty_master_release(UNUSED struct inode *inode, struct file *file)
 {
     pty_pair_t *pair = file->private_data;
 
+    /* Serialize EOF publication with the reader's empty-queue check. */
+    spin_lock(&pair->ldisc.lock);
     spin_lock(&pair->lock);
     pair->master_ref--;
-    if (pair->master_ref == 0 && pair->slave_ref == 0) {
-        pair->allocated = false; // 可重用
+    bool last_master = pair->master_ref == 0 && pair->slave_ref > 0;
+    pty_release_if_unused(pair);
+    spin_unlock(&pair->ldisc.lock);
+    if (last_master) {
+        wake_up_all(&pair->wq_s_r);
+        wake_up_all(&pair->wq_s_w);
     }
     spin_unlock(&pair->lock);
     return 0;
@@ -177,6 +198,8 @@ static int pty_slave_open(struct inode *inode, struct file *file)
 
 static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED loff_t *off)
 {
+    if (!len)
+        return 0;
     struct pty_pair *pair = file->private_data;
     struct line_discipline *ld = &pair->ldisc;
     size_t count = 0;
@@ -184,6 +207,13 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
     while(1){
         spin_lock(&ld->lock);
         if (ld->completed_head == ld->completed_tail) {
+            spin_lock(&pair->lock);
+            bool no_master = pair->master_ref == 0;
+            spin_unlock(&pair->lock);
+            if (no_master) {
+                spin_unlock(&ld->lock);
+                return 0;
+            }
             spin_lock(&pair->wq_s_r.lock);
             spin_unlock(&ld->lock);
             sleep_on_locked(&pair->wq_s_r);
@@ -217,6 +247,8 @@ static ssize_t pty_slave_write(struct file *file, const char *buf, size_t len, U
     while (count < len) {
         uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
         if (next == pair->s2m_tail) {
+            if (pair->master_ref == 0)
+                break;
             spin_lock(&pair->wq_s_w.lock);
             spin_unlock(&pair->lock);
             sleep_on_locked(&pair->wq_s_w);
@@ -236,9 +268,7 @@ static int pty_slave_release(UNUSED struct inode *inode, struct file *file)
 
     spin_lock(&pair->lock);
     pair->slave_ref--;
-    if (pair->master_ref == 0 && pair->slave_ref == 0) {
-        pair->allocated = false;
-    }
+    pty_release_if_unused(pair);
     spin_unlock(&pair->lock);
     return 0;
 }

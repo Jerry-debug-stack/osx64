@@ -1,8 +1,6 @@
 #include "const.h"
 #include "lib/io.h"
-
-#define REBOOT_CMD_POWER_OFF 0
-#define REBOOT_CMD_RESTART 1
+#include "uconst.h"
 
 int sys_sync(void);
 

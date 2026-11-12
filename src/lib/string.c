@@ -1,22 +1,24 @@
 #include <stdint.h>
 #include "mm/mm.h"
+#include "lib/string.h"
 
-void memcpy(void* dest, void* source, uint32_t length)
+void *memcpy(void *dest, const void *source, size_t length)
 {
     uint8_t* d = dest;
-    uint8_t* s = source;
-    for (uint32_t i = 0; i < length; i++)
+    const uint8_t* s = source;
+    for (size_t i = 0; i < length; i++)
         d[i] = s[i];
+    return dest;
 }
 
-void *memmove(void *dest, void *src, uint32_t n) {
+void *memmove(void *dest, const void *src, size_t n) {
     unsigned char *d = dest;
-    unsigned char *s = src;
-    if (d < s) {
-        for (uint32_t i = 0; i < n; i++)
+    const unsigned char *s = src;
+    if ((uintptr_t)d < (uintptr_t)s) {
+        for (size_t i = 0; i < n; i++)
             d[i] = s[i];
-    } else if (d > s) {
-        for (uint32_t i = n; i > 0; i--)
+    } else if ((uintptr_t)d > (uintptr_t)s) {
+        for (size_t i = n; i > 0; i--)
             d[i-1] = s[i-1];
     }
     return dest;
@@ -60,11 +62,12 @@ uint8_t strcmp(const char *s1, const char *s2)
     return *(const unsigned char*)s1 - *(const unsigned char*)s2;
 }
 
-void memset(void* dest, uint8_t data, uint32_t size)
+void *memset(void *dest, int data, size_t size)
 {
     uint8_t* d = dest;
-    for (uint32_t i = 0; i < size; i++)
-        d[i] = data;
+    for (size_t i = 0; i < size; i++)
+        d[i] = (uint8_t)data;
+    return dest;
 }
 
 char *kstrdup(const char *s) {

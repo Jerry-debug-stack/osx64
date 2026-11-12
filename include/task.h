@@ -13,6 +13,7 @@
 typedef struct task_manager{
     spin_list_head_t all_list;
     spinlock_t id_lock;
+    spinlock_t parent_lock;  // 保护 parent 指针及子进程链表的改挂
     uint64_t next_free_id;
 } task_manager_t;
 
@@ -21,6 +22,7 @@ enum task_state{
     TASK_STATE_RUNNING,
     TASK_STATE_SLEEP_INTERRUPTABLE,
     TASK_STATE_SLEEP_NOT_INTR_ABLE,
+    TASK_EXITING,
     TASK_ZOMBIE,
     TASK_DEAD
 };
@@ -90,6 +92,8 @@ int sys_waitpid(int pid, int *status);
 _Noreturn void sys_exit(int exit_status);
 
 void schedule(void);
+/* Called by task_switch_unlock after switching to the next kernel stack. */
+void task_switch_complete_exit(pcb_t *old);
 void __schedule_locked(uint8_t intr);
 void __schedule_other_locked(spinlock_t *wq_lock);
 void sys_yield(void);

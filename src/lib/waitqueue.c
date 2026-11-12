@@ -32,24 +32,30 @@ void sleep_on_locked(wait_queue_t *wq)
 
 void wake_up_all(wait_queue_t *wq)
 {
+    list_head_t pending;
+    INIT_LIST_HEAD(&pending);
     spin_lock(&wq->lock);
-    while (!list_empty(&wq->list)) {
-        list_head_t *pos = wq->list.next;
+    list_splice_init(&wq->list, &pending);
+    spin_unlock(&wq->lock);
+    // 发布可运行任务后，它可能立刻释放自己的等待队列。
+    while (!list_empty(&pending)) {
+        list_head_t *pos = pending.next;
         list_del_init(pos);
         pcb_t *task = container_of(pos, pcb_t, wait_list_item);
         put_to_ready_list_first(task);
     }
-    spin_unlock(&wq->lock);
 }
 
 void wake_up_first(wait_queue_t *wq){
+    pcb_t *task = NULL;
     spin_lock(&wq->lock);
     if (!list_empty(&wq->list)){
         list_head_t *pos = wq->list.next;
         list_del_init(pos);
-        pcb_t *task = container_of(pos, pcb_t, wait_list_item);
-        put_to_ready_list_first(task);
+        task = container_of(pos, pcb_t, wait_list_item);
     }
     spin_unlock(&wq->lock);
+    if (task)
+        put_to_ready_list_first(task);
 }
 

@@ -7,7 +7,8 @@
 typedef struct ramfs_node {
     uint64_t         ino;            // 节点号
     int              mode;           // 文件类型和权限
-    atomic_t         link_count;     // 硬链接计数（与 VFS 同步）
+    atomic_t         link_count;     // 目录链接数；根节点的初始链接由超级块持有
+    unsigned int     inode_refs;     // 引用此节点的 VFS inode 数，受超级块锁保护
     void            *data;           // 文件内容缓冲区（普通文件）
     size_t           data_size;      // 缓冲区大小
     size_t           file_size;      // 实际文件大小

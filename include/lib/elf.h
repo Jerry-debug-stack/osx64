@@ -31,6 +31,9 @@ typedef struct elf64_header {
 #define ELF_BITORDER_SMALL 1
 #define ELF_BITORDER_BIG 2
 
+#define ELF_IDENT_VERSION 6
+#define ELF_CURRENT_VERSION 1
+
 #define ELF_TYPE_NONE 0 // 未知类型
 #define ELF_TYPE_REL 1 // 可重定位文件(.o)
 #define ELF_TYPE_EXEC 2 // 可执行文件
@@ -170,6 +173,12 @@ typedef struct elf_image {
 /* 段对齐 */
 #define ELF_PAGE_SIZE 4096
 #define ELF_SEGMENT_ALIGN 0x1000
+
+/* Local loader limits, not ELF format requirements.
+ * 128 program headers occupy 7168 bytes and bound the overlap checks.
+ * The 64 MiB limit bounds the sum of PT_LOAD p_memsz values. */
+#define ELF_MAX_PHDRS 128
+#define ELF_MAX_LOAD_BYTES (64ULL * 1024 * 1024)
 
 #include "fs/fs.h"
 elf_image_t* elf_file_executable(int fd);

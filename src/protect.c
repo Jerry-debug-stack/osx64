@@ -231,6 +231,12 @@ void exception_handler(
         sys_exit(-1);
     }
 fail:
+    if (interrupt_num == 14) {
+        uint64_t fault_address;
+        __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
+        color_printf("[ ERROR ] page fault address: %#lx\n",
+            VIEW_COLOR_RED, VIEW_COLOR_WHITE, fault_address);
+    }
     color_printf("ERROR HAPPENDED\nIntr:%d err_no:%#lx\ncs:%#lx rip:%#lx\nss:%#lx rsp:%#lx\nrflags:%#lx",
         VIEW_COLOR_RED, VIEW_COLOR_WHITE, interrupt_num, error_no, cs, rip, ss, rsp, rflags);
     while (1) {

@@ -1,10 +1,11 @@
 #include "sysapi.h"
+#include "exec_args.h"
 #include "uconst.h"
 #include "mem.h"
 #include "uprintf.h"
 #include "ustring.h"
 
-#define MAX_ARGS 32
+#define MAX_ARGS (EXEC_MAX_ARGS + 1)
 #define MAX_INPUT_LENGTH 1024
 // 命令行解析结果结构体
 typedef struct command_line {

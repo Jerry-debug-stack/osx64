@@ -55,7 +55,7 @@ typedef struct dentry {
     struct dentry      *parent;
     list_head_t         child_list;
     list_head_t         child_list_item;
-    /* cache计数 */
+    /* 1 表示在缓存队列中或正由淘汰线程处理；缓存计数包含这两种状态。 */
     list_head_t         cache_list_item;
     atomic_t            in_cache_list;
     /* 标志位 */
@@ -154,10 +154,8 @@ typedef struct stat {
     uint32_t mode;
 } stat_t;
 
-static inline void dentry_get(dentry_t *d)
-{
-    atomic_inc(&d->refcount);
-}
+/* 从零引用的子项取得引用时，调用者须持有 namespace_lock。 */
+void dentry_get(dentry_t *dentry);
 void dentry_put(dentry_t *dentry);
 void dentry_delete(dentry_t *dentry);
 static inline void inode_get(inode_t *inode)

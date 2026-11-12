@@ -282,11 +282,15 @@ static void load_balance(uint32_t id){
     uint32_t max_load = 0;
     uint32_t min_load = UINT32_MAX;
     uint32_t min_cpu = -1;
-    CPU_ITEM *now_cpu = &cpus->items[id];
-    uint32_t now_load = now_cpu->total_ready_num;
+    uint32_t now_load = 0;
     for (uint32_t i = 0; i < cpus->total_num; i++) {
         CPU_ITEM *cpu = &cpus->items[i];
+        /* Sample one ready list at a time; tasks_travel rechecks both counts. */
+        spin_lock(&cpu->ready_list.lock);
         uint32_t nr = cpu->total_ready_num;
+        spin_unlock(&cpu->ready_list.lock);
+        if (i == id)
+            now_load = nr;
         if (nr > max_load) {
             max_load = nr;
             busiest_cpu = i;

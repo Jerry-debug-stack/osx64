@@ -1,10 +1,15 @@
 #ifndef OS_USER_CONST_H
 #define OS_USER_CONST_H
 
+/* Kernel and userland use these syscall argument limits. */
+#define USER_IO_MAX_BYTES   (64UL * 1024 * 1024)
+#define USER_PATH_MAX_BYTES 4096
+
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
 
+#define O_ACCMODE 00000003
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_RDWR 2
@@ -36,6 +41,9 @@
 #define S_IFDIR  0040000
 #define S_IFREG  0100000
 #define S_IFLNK  0120000
+#define S_IFBLK  0060000
+#define S_IFCHR  0020000
+#define S_IFIFO  0010000
 
 /* 权限位 */
 #define S_IRWXU  00700   /* 所有者读、写、执行 */

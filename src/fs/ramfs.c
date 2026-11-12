@@ -50,6 +50,16 @@ static void ramfs_discard_node(struct super_block *sb, ramfs_node_t *node)
     kfree(node);
 }
 
+static void ramfs_attach_inode(inode_t *inode, ramfs_node_t *node)
+{
+    ramfs_sb_info_t *sbi = inode->sb->private_data;
+    spin_lock(&sbi->lock);
+    node->inode_refs++;
+    spin_unlock(&sbi->lock);
+    inode->private_data = node;
+    inode->size = node->file_size;
+}
+
 static inode_t *ramfs_new_inode(super_block_t *sb, int mode)
 {
     inode_t *inode = (inode_t *)kmalloc(sizeof(inode_t));
@@ -80,31 +90,33 @@ static inode_t *ramfs_read_root_inode(super_block_t *sb) {
 
     // 创建根节点
     ramfs_node_t *root_node = ramfs_alloc_node(sb, S_IFDIR | 0755);
-    if (!root_node) {
-        kfree(sbi);
+    if (!root_node)
         return NULL;
-    }
 
     // 创建根 VFS inode
     inode_t *root_inode = ramfs_new_inode(sb, S_IFDIR | 0755);
-    if (!root_inode) {
-        // 释放 root_node
+    if (!root_inode)
         return NULL;
-    }
-    root_inode->private_data = root_node;
-    root_inode->size = 0;
+    ramfs_attach_inode(root_inode, root_node);
     return root_inode;
 }
 
-static void ramfs_put_super(UNUSED super_block_t *sb) {
+static void ramfs_put_super(super_block_t *sb) {
     ramfs_sb_info_t *sbi = (ramfs_sb_info_t *)sb->private_data;
+    if (!sbi)
+        return;
     ramfs_node_t *node, *tmp;
     list_for_each_entry_safe(node, tmp, &sbi->node_list, hash_list) {
+        ramfs_dirent_t *entry, *next;
+        list_for_each_entry_safe(entry, next, &node->dir_entries, list) {
+            kfree(entry->name);
+            kfree(entry);
+        }
         if (node->data) kfree(node->data);
-        // 目录项链表可能仍有残留，但卸载时应该已空
         kfree(node);
     }
     kfree(sbi);
+    sb->private_data = NULL;
 }
 
 struct super_operations ramfs_super_ops = {
@@ -129,11 +141,10 @@ static int ramfs_lookup(inode_t *dir, dentry_t *dentry) {
             // 创建新 VFS inode
             inode_t *inode = ramfs_new_inode(dir->sb, child_node->mode);
             if (!inode) return -1;
-            inode->private_data = child_node;
-            inode->size = child_node->file_size;
+            ramfs_attach_inode(inode, child_node);
+            // 新 inode 的初始引用交给 dentry；不再额外持有创建者引用。
             dentry->inode = inode;
             dentry->in_mnt = dir->sb; 
-            atomic_inc(&inode->refcount);
             return 0;
         }
     }
@@ -152,8 +163,6 @@ static int ramfs_create(inode_t *dir, dentry_t *dentry, int mode) {
     inode_t *inode = ramfs_new_inode(dir->sb, child_node->mode);
     if (!inode)
         goto fail_free_node;
-    inode->private_data = child_node;
-    inode->size = 0;
     child_node->file_size = 0;
 
     // 创建目录项
@@ -167,6 +176,7 @@ static int ramfs_create(inode_t *dir, dentry_t *dentry, int mode) {
     }
     de->ino = child_node->ino;
 
+    ramfs_attach_inode(inode, child_node);
     spin_lock(&dir_node->lock);
     list_add_tail(&de->list, &dir_node->dir_entries);
     spin_unlock(&dir_node->lock);
@@ -201,8 +211,6 @@ static int ramfs_mkdir(inode_t *dir, dentry_t *dentry, int mode)
         goto fail_free_node;
 
     // 3. 关联
-    inode->private_data = child_node;
-    inode->size = 0;
     child_node->file_size = 0;
 
     // 4. 创建目录项（用于父目录）
@@ -217,6 +225,7 @@ static int ramfs_mkdir(inode_t *dir, dentry_t *dentry, int mode)
     de->ino = child_node->ino;
 
     // 5. 将目录项加入父目录的内部链表
+    ramfs_attach_inode(inode, child_node);
     spin_lock(&dir_node->lock);
     list_add_tail(&de->list, &dir_node->dir_entries);
     spin_unlock(&dir_node->lock);
@@ -362,16 +371,23 @@ static int ramfs_setattr(inode_t *inode, struct iattr *attr)
     return 0;
 }
 
-static int ramfs_delete(UNUSED inode_t *inode) {
+static int ramfs_delete(inode_t *inode) {
     if (atomic_read(&inode->refcount) == 0){
-        // 内部节点可释放
         ramfs_sb_info_t *sbi = (ramfs_sb_info_t *)inode->sb->private_data;
         ramfs_node_t *child_node = (ramfs_node_t *)inode->private_data;
         spin_lock(&sbi->lock);
-        list_del(&child_node->hash_list);
+        child_node->inode_refs--;
+        // 目录项或另一个 VFS inode 仍引用节点时，保留底层数据。
+        bool free_node = child_node->inode_refs == 0 &&
+                         atomic_read(&child_node->link_count) == 0;
+        if (free_node)
+            list_del(&child_node->hash_list);
         spin_unlock(&sbi->lock);
-        if (child_node->data) kfree(child_node->data);
-        kfree(child_node);
+        if (free_node) {
+            if (child_node->data)
+                kfree(child_node->data);
+            kfree(child_node);
+        }
     }
     return 0;
 }

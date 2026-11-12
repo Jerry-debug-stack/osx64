@@ -198,9 +198,10 @@
 #define INTERRUPT_VECTOR_PIRQH 0x37
 
 typedef struct IoAPIC {
-    uint32_t* RegisterSelect;
-    uint32_t* Data;
-    uint32_t* IoEOI;
+    /* MMIO registers require full-width accesses even when only one field is used. */
+    volatile uint32_t* RegisterSelect;
+    volatile uint32_t* Data;
+    volatile uint32_t* IoEOI;
     uint64_t RTENumber;
     uint64_t BspApicId;
 } IO_APIC;

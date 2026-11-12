@@ -25,7 +25,10 @@ uint64_t intr_handler[IO_APIC_IRQ_COUNT];
 static uint32_t* get_local_apic_address(void) {
     uint64_t msr_value;
     uint64_t phys_addr;
-    asm volatile("rdmsr" : "=A" (msr_value) : "c" (MSR_IA32_APIC_BASE));
+    uint32_t low, high;
+    /* rdmsr writes EDX:EAX; =A does not describe both outputs on x86-64. */
+    asm volatile("rdmsr" : "=a" (low), "=d" (high) : "c" (MSR_IA32_APIC_BASE));
+    msr_value = ((uint64_t)high << 32) | low;
     if (!(msr_value & (1 << 11))) {
         phys_addr = PHYSIC_ADDR_LOCAL_APIC;
     } else {
@@ -183,6 +186,8 @@ extern uint64_t *vir_ptable4;
 
 void init_ap(void){
     ap_ready_num = 0;
+    // 两次 SIPI 之间不能重置此锁：首个 AP 可能仍在共用启动栈上。
+    ap_startup_lock = 0;
     memcpy(easy_phy2linear(PHYSIC_ADDR_AP_CODE_DATA),ap_code_data_start,512);
     broadcast_ipi_init();
     hpet_udelay(10000);
@@ -190,8 +195,6 @@ void init_ap(void){
     __asm__ __volatile__("mfence" ::: "memory");
     broadcast_ipi_startup();
     hpet_udelay(200);
-    ap_startup_lock = 0;
-    __asm__ __volatile__("mfence" ::: "memory");
     broadcast_ipi_startup();
     while(cpus->total_num > ap_ready_num + 1) __asm__ __volatile__("pause");
     wb_printf("[BspCore] All AP start up finished!\n");

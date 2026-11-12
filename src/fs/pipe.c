@@ -37,6 +37,8 @@ ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_
         pipe->buf_tail = (pipe->buf_tail + 1) % PIPE_BUFSIZE;
         newly_read++;
     }
+    if (newly_read)
+        wake_up_all(&pipe->write_wq);
     spin_unlock(&pipe->lock);
     return count;
 }
@@ -65,18 +67,25 @@ ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED 
         pipe->buf_head = next;
         newly_write++;
     }
+    if (newly_write)
+        wake_up_all(&pipe->read_wq);
     spin_unlock(&pipe->lock);
     return count;
 }
 
 static int pipe_release(struct inode *inode, UNUSED struct file *file){
     pipe_t *pipe = inode->private_data;
-    if (pipe->single)
+    spin_lock(&pipe->lock);
+    if (pipe->single) {
+        spin_unlock(&pipe->lock);
         return 0;
+    }
     pipe->single = true;
-    // 总之肯定有一端空出了,空出的这一端的wq一定为空
+    /* Keep the pipe alive until both queues have been woken: the other
+     * endpoint may close and drop the last inode reference concurrently. */
     wake_up_all(&pipe->read_wq);
     wake_up_all(&pipe->write_wq);
+    spin_unlock(&pipe->lock);
     return 0;
 }
 
@@ -144,14 +153,18 @@ int sys_pipe(int pipe_buf[2]){
                                 2 * sizeof(*pipe_buf), true))
         return -1;
     int a = fd_alloc(current);
-    if (a >= 0)
-        current->files[a] = (void *)114514;
-    int b = fd_alloc(current);
-    if (a == -1 || b == -1)
-        goto out_fd;
+    if (a < 0)
+        return -1;
+    /* fd_alloc found the lowest free slot; find the next without publishing
+     * a temporary non-file pointer in the descriptor table. */
+    int b = a + 1;
+    while (b < NR_OPEN_DEFAULT && current->files[b])
+        b++;
+    if (b == NR_OPEN_DEFAULT)
+        return -1;
     pipe_t *pipe = new_pipe();
     if (!pipe)
-        goto out_fd;
+        return -1;
     inode_t *inode = pipe_new_inode(pipe);
     if (!inode)
         goto out_pipe;
@@ -190,10 +203,5 @@ out_inode:
     kfree(inode);
 out_pipe:
     kfree(pipe);
-out_fd:
-    if (a != -1)
-        current->files[a] = NULL;
-    if (b != -1)
-        current->files[b] = NULL;
     return -1;
 }

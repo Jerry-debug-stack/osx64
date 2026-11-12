@@ -117,18 +117,19 @@ void mutex_lock(mutex_t *lock)
 /* 释放互斥锁 */
 void mutex_unlock(mutex_t *lock)
 {
-    /* 检查等待队列 */
+    pcb_t *wake_task = NULL;
     spin_lock(&lock->queue_lock);
     __atomic_store_n(&lock->locked, 0, __ATOMIC_RELEASE);
     if (!list_empty(&lock->wait_queue)) {
-        /* 唤醒第一个等待者 */
-        struct wait_queue_entry *wait;
-        wait = list_first_entry(&lock->wait_queue, 
-                                struct wait_queue_entry, list);
+        struct wait_queue_entry *wait = list_first_entry(&lock->wait_queue,
+                                                         struct wait_queue_entry, list);
+        wake_task = wait->task;
         list_del_init(&wait->list);
-        put_to_ready_list_first(wait->task);
     }
     spin_unlock(&lock->queue_lock);
+    /* The waiter may release the object containing this lock as soon as it runs. */
+    if (wake_task)
+        put_to_ready_list_first(wake_task);
 }
 
 /* 尝试获取互斥锁（非阻塞） */

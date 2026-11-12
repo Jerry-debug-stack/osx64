@@ -27,24 +27,26 @@ static inline void atomic_dec_uin32(uint32_t *ptr) {
 
 static inline uint8_t io_cli(void)
 {
-    uint32_t ret;
-    __asm__ __volatile__("pushfq;pop %%rax;cli;" : "=rax"(ret)::);
-    return ((ret & (1 << 9)) != 0);
+    uint64_t flags;
+    /* pop writes RAX; =a names that output. The memory clobber bounds the
+     * compiler's movement of critical-section accesses across cli. */
+    __asm__ __volatile__("pushfq;pop %%rax;cli;" : "=a"(flags)::"memory");
+    return ((flags & (1ULL << 9)) != 0);
 }
 
 static inline uint8_t io_sti(void)
 {
-    uint32_t ret;
-    __asm__ __volatile__("pushfq;pop %%rax;sti;" : "=rax"(ret)::);
-    return ((ret & (1 << 9)) != 0);
+    uint64_t flags;
+    __asm__ __volatile__("pushfq;pop %%rax;sti;" : "=a"(flags)::"memory");
+    return ((flags & (1ULL << 9)) != 0);
 }
 
 static inline void io_set_intr(uint8_t intr)
 {
     if (intr)
-        __asm__ __volatile__("sti");
+        __asm__ __volatile__("sti" ::: "memory");
     else
-        __asm__ __volatile__("cli");
+        __asm__ __volatile__("cli" ::: "memory");
 }
 
 static inline uint8_t io_inbyte(unsigned short Port)

@@ -1,5 +1,6 @@
 #include "task.h"
 #include "const.h"
+#include "exec_args.h"
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "machine/cpu.h"
@@ -10,7 +11,8 @@
 extern GLOBAL_CPU *cpus;
 
 extern void asm_task_start_go_out(void);
-extern void task_switch_unlock(pcb_t *old,pcb_t *new,spinlock_t *lock, int *preempt_count);
+extern void task_switch_unlock(pcb_t *old,pcb_t *new,spinlock_t *lock,
+                               int *preempt_count, bool finishing_exit);
 extern void task_switch_double_unlock(pcb_t *old,pcb_t *new,spinlock_t *lock, int *preempt_count,spinlock_t *wq_lock);
 extern _Noreturn void asm_task_start(uint64_t rsp);
 extern void asm_fork_child_back(void);
@@ -21,9 +23,10 @@ extern void idle(void);
 task_manager_t task_manager;
 pcb_t *pcb_of_init;
 
-static uint32_t alloc_pid_and_add_to_all_list(pcb_t *new_task);
+static void publish_task(pcb_t *new_task);
 static void add_to_cpu_n_ready_list(pcb_t *task,uint32_t n);
 static void free_task(pcb_t *task);
+static void reparent_children(pcb_t *task);
 static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void *arg);
 static pcb_t *kernel_thread(char *name, void *addr,pcb_t *parent,uint32_t n,void *arg);
 
@@ -33,6 +36,7 @@ void init_task(void)
     spin_list_init(&task_manager.all_list);
     task_manager.next_free_id = 0;
     spin_lock_init(&task_manager.id_lock);
+    spin_lock_init(&task_manager.parent_lock);
     /* 各个cpu的idle进程 */
     CPU_ITEM* item;
     for(uint32_t i = 0;i < cpus->total_num;i++){
@@ -40,6 +44,8 @@ void init_task(void)
         spin_list_init(&item->ready_list);
         item->total_ready_num = 0;
         pcb_t *pcb_of_idle = put_thread("idle",idle,NULL,true,NULL);
+        pcb_of_idle->cpuid = i;
+        publish_task(pcb_of_idle);
         item->idle = pcb_of_idle;
         item->now_running = pcb_of_idle;
     }
@@ -56,6 +62,8 @@ static pcb_t *kernel_thread(char *name, void *addr,pcb_t *parent,uint32_t n,void
     }
     uint8_t intr = io_cli();
     pcb_t *ret = put_thread(name,addr,parent,true,arg);
+    ret->cpuid = target;
+    publish_task(ret);
     add_to_cpu_n_ready_list(ret,target);
     io_set_intr(intr);
     return ret;
@@ -84,15 +92,12 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->preempt_count = 0;
     new_task->fpu.used_fpu = false;
     new_task->fpu.fpu_dirty = false;
-    /* pid */
-    alloc_pid_and_add_to_all_list(new_task);
     /* parent */
     if (parent)
     {
         new_task->cwd = parent->cwd;
         getin_cwd(parent->cwd);
         new_task->parent = parent;
-        spin_list_add_tail(&new_task->child_list_item, &parent->childs);
     }
     else
     {
@@ -145,7 +150,8 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     return new_task;
 }
 
-static uint32_t alloc_pid_and_add_to_all_list(pcb_t *new_task)
+/* Publish only after the caller has filled any task-specific fields. */
+static void publish_task(pcb_t *new_task)
 {
     spin_lock(&task_manager.id_lock);
     new_task->pid = task_manager.next_free_id;
@@ -155,7 +161,11 @@ static uint32_t alloc_pid_and_add_to_all_list(pcb_t *new_task)
     }
     spin_list_add_tail(&new_task->all_list, &task_manager.all_list);
     spin_unlock(&task_manager.id_lock);
-    return 0;
+    if (new_task->parent) {
+        spin_lock(&task_manager.parent_lock);
+        spin_list_add_tail(&new_task->child_list_item, &new_task->parent->childs);
+        spin_unlock(&task_manager.parent_lock);
+    }
 }
 
 static void add_to_cpu_n_ready_list(pcb_t *task,uint32_t n){
@@ -221,7 +231,9 @@ void __schedule_locked(uint8_t intr){
     item->now_running = will_run;
     will_run->state = TASK_STATE_RUNNING;
     item->tss->rsp0 = (uint64_t)will_run + DEFAULT_PCB_SIZE;
-    task_switch_unlock(before_run,will_run,&item->ready_list.lock,&before_run->preempt_count);
+    task_switch_unlock(before_run,will_run,&item->ready_list.lock,
+                       &before_run->preempt_count,
+                       before_run->state == TASK_EXITING);
     io_set_intr(intr);
 }
 
@@ -258,9 +270,56 @@ void schedule(void){
     __schedule_locked(intr);
 }
 
-static inline _Noreturn void schedule_zombie(){
-    schedule();
+static inline _Noreturn void schedule_exit(int exit_status){
+    // 从设置 EXITING 到切栈不能被本地时钟中断抢占。
+    uint8_t intr = io_cli();
+    uint32_t cpu_id = get_logic_cpu_id();
+    CPU_ITEM *cpu = &cpus->items[cpu_id];
+    pcb_t *task = cpu->now_running;
+    task->exit_status = exit_status;
+    task->state = TASK_EXITING;
+    spin_lock(&cpu->ready_list.lock);
+    __schedule_locked(intr);
     __builtin_unreachable();
+}
+
+static void reparent_children(pcb_t *task)
+{
+    if (task == pcb_of_init)
+        halt();
+    spin_lock(&task_manager.parent_lock);
+    spin_lock(&task->childs.lock);
+    spin_lock(&pcb_of_init->childs.lock);
+    bool moved = !list_empty(&task->childs.list);
+    list_head_t *pos;
+    list_for_each(pos, &task->childs.list) {
+        pcb_t *child = container_of(pos, pcb_t, child_list_item);
+        child->parent = pcb_of_init;
+    }
+    list_splice_init(&task->childs.list, &pcb_of_init->childs.list);
+    spin_unlock(&pcb_of_init->childs.lock);
+    spin_unlock(&task->childs.lock);
+    spin_unlock(&task_manager.parent_lock);
+    if (moved)
+        wake_up_all(&pcb_of_init->wait_queue);
+}
+
+/* Called on the next task's stack, before that task resumes. */
+void task_switch_complete_exit(pcb_t *old)
+{
+    if (old->state != TASK_EXITING)
+        return;
+    // 父任务在公布自己的 zombie 状态前必须先在此锁下改挂子任务。
+    spin_lock(&task_manager.parent_lock);
+    pcb_t *parent = old->parent;
+    if (!parent)
+        halt();
+    spin_lock(&parent->childs.lock);
+    old->state = TASK_ZOMBIE;
+    spin_unlock(&parent->childs.lock);
+    /* No further access to old: waitpid may now reclaim its PCB. */
+    wake_up_all(&parent->wait_queue);
+    spin_unlock(&task_manager.parent_lock);
 }
 
 _Noreturn void cpu_task_start(void){
@@ -288,27 +347,8 @@ _Noreturn void sys_exit(int exit_status){
     spin_unlock(&this_cpu->timer_list.lock);
     io_set_intr(intr);
     
-    /* 移交子进程 */
-    spin_lock(&task->childs.lock);
-    spin_lock(&pcb_of_init->childs.lock);
-    pcb_t *child;
-    list_for_each_entry(child, &task->childs.list, child_list_item) {
-        child->parent = pcb_of_init;
-    }
-    list_splice_init(&task->childs.list,&pcb_of_init->childs.list);
-    spin_unlock(&pcb_of_init->childs.lock);
-    spin_unlock(&task->childs.lock);
-
-    /* The parent scans children under this lock before joining its wait queue. */
-    pcb_t *parent = task->parent;
-    if (!parent)
-        halt();
-    spin_lock(&parent->childs.lock);
-    task->exit_status = exit_status;
-    task->state = TASK_ZOMBIE;
-    spin_unlock(&parent->childs.lock);
-    wake_up_all(&parent->wait_queue);
-    schedule_zombie();
+    reparent_children(task);
+    schedule_exit(exit_status);
 }
 
 int sys_waitpid(int pid, int *status)
@@ -323,8 +363,9 @@ int sys_waitpid(int pid, int *status)
         uint8_t intr = io_cli();
         spin_lock(&now_pcb->childs.lock);
         bool has_match = false;
-        pcb_t *child;
-        list_for_each_entry(child, &now_pcb->childs.list, child_list_item) {
+        list_head_t *entry;
+        list_for_each(entry, &now_pcb->childs.list) {
+            pcb_t *child = container_of(entry, pcb_t, child_list_item);
             if (pid == -1 || child->pid == pid) {
                 has_match = true;
                 if (child->state == TASK_ZOMBIE) {
@@ -433,10 +474,6 @@ int kernel_thread_link_init(char *name, void *addr,void *arg){
 #include "lib/elf.h"
 _Noreturn void asm_execv_out(uint64_t a,uint64_t b,uint64_t c,uint64_t d);
 
-#define EXEC_MAX_ARGS 31
-#define EXEC_ARG_BYTES_LIMIT 3072
-#define EXEC_ARG_PAGE_SIZE 4096
-
 /* Build argv in the top of the user stack page before replacing the address space. */
 static int prepare_exec_args(char *page, char *const argv[], char ***argv_page)
 {
@@ -459,7 +496,8 @@ static int prepare_exec_args(char *page, char *const argv[], char ***argv_page)
     if (count == EXEC_MAX_ARGS && argv[count])
         return -1;
 
-    uint32_t aligned_bytes = (bytes + 7) & ~7U;
+    uint32_t aligned_bytes = (bytes + EXEC_ARG_ALIGNMENT - 1) &
+                             ~(EXEC_ARG_ALIGNMENT - 1);
     if (aligned_bytes + (count + 1) * sizeof(char *) >= EXEC_ARG_BYTES_LIMIT)
         return -1;
 
@@ -506,6 +544,9 @@ int sys_execv(const char* path, char* const argv[])
     if (current->cr3 != (uint64_t)vir_ptable4){
         uint64_t old_cr3 = current->cr3;
         current->cr3 = (uint64_t)vir_ptable4;
+        // 旧页表仍在硬件 CR3 中时不能释放，否则分配器会复用正在使用的页。
+        uint64_t kernel_cr3 = (uint64_t)easy_linear2phy(vir_ptable4);
+        __asm__ __volatile__("mov %0, %%cr3" : : "r"(kernel_cr3) : "memory");
         io_set_intr(intr);
         free_ptable_and_mem(old_cr3);
     }else{
@@ -519,7 +560,7 @@ int sys_execv(const char* path, char* const argv[])
     intr = io_cli();
     current->cr3 = cr3;
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(phy_cr3) : "memory");
-    put_page_4k((uint64_t)easy_linear2phy(temp),VIRTUAL_ADDR_USER_HIGHEST - 4096,cr3,1);
+    put_page_4k((uint64_t)easy_linear2phy(temp),VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE,cr3,1);
     io_set_intr(intr);
 
     int load_result = elf_file_copy(fd, image, cr3);
@@ -544,9 +585,9 @@ int sys_execv(const char* path, char* const argv[])
     
     asm_execv_out(
         (uint64_t)current + DEFAULT_PCB_SIZE - sizeof(registers_t),
-        ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - 4096) - 8,
+        ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE) - sizeof(uint64_t),
         entry,
-        ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - 4096)
+        ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE)
     );
 }
 
@@ -565,7 +606,6 @@ int fork_enter(unsigned long rsp)
     copy_pagetable_and_mem((uint64_t)cr3,current->cr3);
 
     pcb_t *child = put_thread(current->name,NULL,current,false,NULL);
-    int ret = child->pid;
     child->cr3 = (uint64_t)cr3;
 
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
@@ -592,6 +632,8 @@ int fork_enter(unsigned long rsp)
     registers_t *regs = (void *)(t_start + 1);
     regs->rax = 0;
 
+    publish_task(child);
+    int ret = child->pid;
     add_to_cpu_n_ready_list(child,0);
 
     return ret;

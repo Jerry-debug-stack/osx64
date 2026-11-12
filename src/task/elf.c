@@ -6,11 +6,6 @@
 #include "lib/string.h"
 #include "lib/io.h"
 
-#define ELF_MAX_PHDRS 128
-#define ELF_MAX_LOAD_BYTES (64ULL * 1024 * 1024)
-#define ELF_IDENT_VERSION 6
-#define ELF_CURRENT_VERSION 1
-
 elf_image_t* elf_file_executable(int fd)
 {
     stat_t stat;

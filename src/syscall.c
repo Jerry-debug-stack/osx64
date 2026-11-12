@@ -1,4 +1,6 @@
 #include "const.h"
+#include "exec_args.h"
+#include "uconst.h"
 #include <stdint.h>
 #include "fs/fs.h"
 #include "mm/mm.h"
@@ -34,9 +36,6 @@ int sys_clock_gettime(void *addr);
 int sys_pipe(int pipe[2]);
 int sys_fstat(int fd, stat_t *stat);
 int sys_uuid_config(char *path, char uuid[37], bool read);
-
-#define USER_PATH_MAX_BYTES 4096
-#define USER_EXEC_MAX_ARGS 31
 
 /* Only the syscall table uses these wrappers; kernel callers keep their buffers. */
 static bool user_path_ok(const char *path)
@@ -108,7 +107,7 @@ static int user_execv(const char *path, char *const argv[])
         return -1;
     uint64_t cr3 = get_current()->cr3;
     uintptr_t base = (uintptr_t)argv;
-    for (size_t i = 0; i <= USER_EXEC_MAX_ARGS; i++) {
+    for (size_t i = 0; i <= EXEC_MAX_ARGS; i++) {
         size_t offset = i * sizeof(char *);
         if (base > UINTPTR_MAX - offset)
             return -5;
@@ -118,8 +117,8 @@ static int user_execv(const char *path, char *const argv[])
         char *arg = *slot;
         if (!arg)
             return sys_execv(path, argv);
-        if (i == USER_EXEC_MAX_ARGS ||
-            !user_cstring_accessible(cr3, arg, 3072))
+        if (i == EXEC_MAX_ARGS ||
+            !user_cstring_accessible(cr3, arg, EXEC_ARG_BYTES_LIMIT))
             return -5;
     }
     return -5;

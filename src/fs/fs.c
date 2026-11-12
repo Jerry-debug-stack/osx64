@@ -1,5 +1,6 @@
 #include "mm/mm.h"
 #include "fs/fs.h"
+#include "uconst.h"
 #include "fs/block.h"
 #include "fs/fsmod.h"
 #include "lib/string.h"
@@ -321,38 +322,50 @@ dentry_t *dentry_create(const char *name,inode_t *inode){
     return d;
 }
 
+void dentry_get(dentry_t *dentry)
+{
+    // 零引用项仍可在父目录中被查到；计数和缓存成员资格必须一起改变。
+    spin_lock(&vfs_mgr.dentry_cache_list.lock);
+    if (atomic_read(&dentry->refcount) == 0 &&
+        atomic_read(&dentry->in_cache_list)) {
+        list_del_init(&dentry->cache_list_item);
+        atomic_set(&dentry->in_cache_list, 0);
+        atomic_dec(&vfs_mgr.dentry_cache_num);
+    }
+    atomic_inc(&dentry->refcount);
+    spin_unlock(&vfs_mgr.dentry_cache_list.lock);
+}
+
 void dentry_put(dentry_t *dentry)
 {
     if (!dentry) return;
+    bool release = false;
+    spin_lock(&vfs_mgr.dentry_cache_list.lock);
     if (atomic_dec_and_test(&dentry->refcount)) {
-        if (dentry->deleted){
-            if (dentry->parent){
-                dentry_put(dentry->parent);
-            }
-            dentry_free(dentry);
-        }else{
-            if (!atomic_test_and_set_bit(0, &dentry->in_cache_list)) {
-                spin_lock(&vfs_mgr.dentry_cache_list.lock);
-                // 再次检查计数（可能被并发 get 增加）
-                if (atomic_read(&dentry->refcount) == 0) {
-                    list_add_tail(&dentry->cache_list_item, &vfs_mgr.dentry_cache_list.list);
-                    atomic_inc(&vfs_mgr.dentry_cache_num);
-                } else {
-                    atomic_set(&dentry->in_cache_list,0);
-                }
-                spin_unlock(&vfs_mgr.dentry_cache_list.lock);
-            }
+        if (dentry->deleted) {
+            release = true;
+        } else if (!atomic_read(&dentry->in_cache_list)) {
+            list_add_tail(&dentry->cache_list_item,
+                          &vfs_mgr.dentry_cache_list.list);
+            atomic_set(&dentry->in_cache_list, 1);
+            atomic_inc(&vfs_mgr.dentry_cache_num);
         }
+    }
+    spin_unlock(&vfs_mgr.dentry_cache_list.lock);
+    if (release) {
+        if (dentry->parent)
+            dentry_put(dentry->parent);
+        dentry_free(dentry);
     }
 }
 
 void dentry_delete(dentry_t *dentry){
-    dentry->deleted = true;
-
     spin_lock(&vfs_mgr.dentry_cache_list.lock);
+    dentry->deleted = true;
     if (atomic_read(&dentry->in_cache_list)){
         atomic_dec(&vfs_mgr.dentry_cache_num);
-        list_del(&dentry->cache_list_item);
+        list_del_init(&dentry->cache_list_item);
+        atomic_set(&dentry->in_cache_list, 0);
     }
     spin_unlock(&vfs_mgr.dentry_cache_list.lock);
     dentry_put(dentry);
@@ -361,12 +374,14 @@ void dentry_delete(dentry_t *dentry){
 static void umount_cleanup_dentry(dentry_t *dentry)
 {
     if (!dentry) return;
-    dentry_get(dentry);
     list_head_t *pos,*next;
     list_for_each_safe(pos,next,&dentry->child_list){
         dentry_t *child = container_of(pos,dentry_t,child_list_item);
+        // 子项可能是零引用缓存项；递归清理需要先取得一份引用。
+        dentry_get(child);
         umount_cleanup_dentry(child);
     }
+    // 根节点的现有引用由超级块转交；每个子项消费上面的临时引用。
     dentry_delete(dentry);
 }
 
@@ -960,10 +975,22 @@ static void dentry_cache_task(void)
 {
     while (1) {
         dentry_t *dentry;
+        spin_lock(&vfs_mgr.dentry_cache_list.lock);
+        bool over_limit = atomic_read(&vfs_mgr.dentry_cache_num) >
+                          DENTRY_CACHE_SIZE;
+        spin_unlock(&vfs_mgr.dentry_cache_list.lock);
+        if (!over_limit) {
+            sys_yield();
+            continue;
+        }
+
+        // 淘汰会修改父目录的子项链表；与 lookup、unlink 和 umount 串行。
+        write_lock(&vfs_mgr.namespace_lock);
         // 从队列取出（已移出）
         spin_lock(&vfs_mgr.dentry_cache_list.lock);
         if (atomic_read(&vfs_mgr.dentry_cache_num) <= DENTRY_CACHE_SIZE) {
             spin_unlock(&vfs_mgr.dentry_cache_list.lock);
+            write_unlock(&vfs_mgr.namespace_lock);
             sys_yield();
             continue;
         }
@@ -989,6 +1016,7 @@ static void dentry_cache_task(void)
                 if (parent_inode)
                     write_unlock(&parent_inode->i_meta_lock);
                 dentry_free(dentry);
+                write_unlock(&vfs_mgr.namespace_lock);
                 break;  // 结束
             } else {
                 // 需要放回队列
@@ -1003,6 +1031,7 @@ static void dentry_cache_task(void)
                 spin_unlock(&vfs_mgr.dentry_cache_list.lock);
                 if (parent_inode)
                     write_unlock(&parent_inode->i_meta_lock);
+                write_unlock(&vfs_mgr.namespace_lock);
                 break;  // 结束，等待下次处理
             }
         }
@@ -1050,6 +1079,7 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
         kfree(new_node);
         goto out;
     }
+    inode_put(new_node);  // dentry_create now owns the inode reference.
     new_dentry->in_mnt = devfs_sb;
     new_dentry->flags |= flags;
     dentry_set_parent(devfs_sb->root,new_dentry);
@@ -1106,6 +1136,7 @@ int devfs_chr_register(const char *name, int mode, struct file_operations *fops,
         kfree(new_node);
         goto out;
     }
+    inode_put(new_node);  // dentry_create now owns the inode reference.
     new_dentry->in_mnt = devfs_sb;
     new_dentry->flags |= flags;
     dentry_set_parent(devfs_sb->root, new_dentry);
@@ -1160,8 +1191,6 @@ int sys_open(const char *path, int flags, int mode)
     fd_install(current, fd, file);
     return fd;
 }
-
-#define USER_IO_MAX_BYTES (64UL * 1024 * 1024)
 
 ssize_t kernel_read(int fd, char *buf, size_t count)
 {
@@ -1423,11 +1452,11 @@ int sys_rmdir(const char *path)
     dentry_put(parent);
     // 释放起始点引用
     dentry_put(start);
-    write_unlock(&vfs_mgr.namespace_lock);
 
     if (dentry->inode)
         atomic_dec(&dentry->inode->link_count);
     dentry_delete(dentry);
+    write_unlock(&vfs_mgr.namespace_lock);
     return 0;
 
 out_put_parent:
@@ -1505,11 +1534,10 @@ int sys_unlink(const char *path)
     dentry_put(parent);  // 对应 dentry_set_parent 时增加的引用
     dentry_put(start);
 
-    write_unlock(&vfs_mgr.namespace_lock);
-
     if (dentry->inode)
         atomic_dec(&dentry->inode->link_count);
     dentry_delete(dentry);
+    write_unlock(&vfs_mgr.namespace_lock);
     return 0;
 
 out:

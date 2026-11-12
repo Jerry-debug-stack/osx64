@@ -26,6 +26,7 @@ extern ap_start
 extern task_ready
 extern syscall_table
 extern fork_enter
+extern task_switch_complete_exit
 
 section .multiboot
     align 4
@@ -448,9 +449,10 @@ section .text64high
         ret
     
     asm_task_start:
+        ;AP 已不再使用共用启动栈后，才允许下一个 AP 取得它。
+        mov rsp, rdi
         inc dword[rel ap_ready_num]
         mov [rel ap_startup_lock],0
-        mov rsp, rdi
         pop rbx
         pop rbp
         pop r12
@@ -473,10 +475,17 @@ section .text64high
         mov [rdi],rsp
         dec dword[rcx]
         sfence
+        ;先离开旧栈，再解锁；旧任务可能立即在其他 CPU 上运行。
+        mov rsp,[rsi]
         mov dword[rdx],0
         sfence
-        ;读取另一个栈
-        mov rsp,[rsi]
+        test r8b,r8b
+        jz .resume
+        ;旧任务只有在离开其内核栈之后才能公布为 zombie。
+        sub rsp,8
+        call task_switch_complete_exit
+        add rsp,8
+    .resume:
         pop rbx
         pop rbp
         pop r12
@@ -496,12 +505,12 @@ section .text64high
         mov [rdi],rsp
         sub dword[rcx],2
         sfence
+        ;等待队列解锁后旧任务可被唤醒，必须先完成切栈。
+        mov rsp,[rsi]
         mov dword[rdx],0
         sfence
         mov dword[r8],0
         sfence
-        ;读取另一个栈
-        mov rsp,[rsi]
         pop rbx
         pop rbp
         pop r12
@@ -596,7 +605,8 @@ section .kernel.bss nobits alloc
     kernel_stack_bottom:
         resb 4096 ;栈空间
     kernel_stack_top:
-        resb 512
+    ap_startup_stack_bottom:
+        resb 16 * 1024
     ap_startup_stack_top:
 
 ;会被加载到0x10000
