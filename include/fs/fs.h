@@ -153,6 +153,8 @@ typedef struct vfs_manager {
     dentry_t *root;
 } vfs_manager_t;
 
+extern vfs_manager_t vfs_mgr;
+
 typedef struct stat {
     uint64_t block_size;
     uint64_t file_size;

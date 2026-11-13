@@ -1,6 +1,7 @@
 #include "const.h"
 #include "fs/fs.h"
 #include "fs/pty.h"
+#include "fs/devfs.h"
 #include "fs/fcntl.h"
 #include "mm/mm.h"
 #include "lib/io.h"
@@ -280,19 +281,49 @@ static struct file_operations pty_slave_fops = {
     .release = pty_slave_release,
 };
 
-extern int devfs_chr_register(const char *name, int mode, struct file_operations *fops, void *private_data, uint64_t flags, bool locked);
-
-void pty_init(void)
+int pty_init(void)
 {
+    if (pty_pairs)
+        return -1;
     pty_pairs = kmalloc(sizeof(pty_pair_t) * PTY_COUNT);
+    if (!pty_pairs)
+        return -1;
     memset(pty_pairs,0,sizeof(pty_pair_t) * PTY_COUNT);
-    // 创建设备文件（假设VFS有mknod系统调用）
+
+    /* Publish the master/slave nodes as one batch. No opener can observe a
+     * partial set, and rollback cannot remove a node opened by another task. */
+    write_lock(&vfs_mgr.mount_lock);
+    write_lock(&vfs_mgr.namespace_lock);
+    int registered = 0;
     for (int i = 0; i < PTY_COUNT; i++) {
         char name[32];
         sprintf(name, "pty_m%d", sizeof(name), i);
-        devfs_chr_register(name, 0666, &pty_master_fops, (void*)(uintptr_t)i, DENTRY_CHARACTER_DEV, false);
+        if (devfs_chr_register(name, 0666, &pty_master_fops,
+                               (void*)(uintptr_t)i, DENTRY_CHARACTER_DEV, true) != 0)
+            goto rollback;
+        registered++;
 
         sprintf(name, "pty_s%d", sizeof(name), i);
-        devfs_chr_register(name, 0666, &pty_slave_fops, (void*)(uintptr_t)i, DENTRY_CHARACTER_DEV, false);
+        if (devfs_chr_register(name, 0666, &pty_slave_fops,
+                               (void*)(uintptr_t)i, DENTRY_CHARACTER_DEV, true) != 0)
+            goto rollback;
+        registered++;
     }
+    write_unlock(&vfs_mgr.namespace_lock);
+    write_unlock(&vfs_mgr.mount_lock);
+    return 0;
+
+rollback:
+    while (registered > 0) {
+        char name[32];
+        registered--;
+        sprintf(name, registered & 1 ? "pty_s%d" : "pty_m%d",
+                sizeof(name), registered / 2);
+        __devfs_unregister_locked(name);
+    }
+    write_unlock(&vfs_mgr.namespace_lock);
+    write_unlock(&vfs_mgr.mount_lock);
+    kfree(pty_pairs);
+    pty_pairs = NULL;
+    return -1;
 }

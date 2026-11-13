@@ -85,9 +85,12 @@ void init_protect(uint8_t is_bsp)
     gdt_table[5] = (((uint64_t)(tss) & 0xFF000000) << 32) | (0x890000000000) | (((uint64_t)(tss) & 0xFFFFFF) << 16) | (sizeof(tss_t) - 1);
     gdt_table[6] = ((uint64_t)(tss) >> 32) & 0xFFFFFFFF;
     *((uint16_t*)(&gdt_ptr[0])) = 7 * 8 - 1;
-    *((uint64_t*)((uint64_t)gdt_ptr + 2)) = (uint64_t)gdt_table;
+    uint64_t gdt_base = (uint64_t)gdt_table;
+    /* The base begins two bytes into the 10-byte descriptor pointer. */
+    memcpy((uint8_t *)gdt_ptr + 2, &gdt_base, sizeof(gdt_base));
     *((uint16_t*)(&idt_ptr[0])) = 8 * 2 * 256 - 1;
-    *((uint64_t*)((uint64_t)idt_ptr + 2)) = (uint64_t)idt_table;
+    uint64_t idt_base = (uint64_t)idt_table;
+    memcpy((uint8_t *)idt_ptr + 2, &idt_base, sizeof(idt_base));
 
     /* Only breakpoint and syscall gates may be invoked directly from CPL 3. */
     make_idt_descriptor(idt_table, 0, (uint64_t)Divide_Error, 0, 0, IDT_INTERRUPT_GATE);
@@ -140,7 +143,11 @@ void init_protect(uint8_t is_bsp)
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2,0, 0, IDT_INTERRUPT_GATE);
     }
     
-    uint64_t ist_page = alloc_page_4k();
+    /* APs initialize TSS stacks concurrently; the single-page allocator
+     * assumes mm.lock is already held. */
+    uint64_t ist_page = alloc_n_pages_4k(1);
+    if (!ist_page)
+        halt();
     /* IST is a linear stack pointer; the low identity mapping is removed later. */
     tss->ist1 = (uint64_t)easy_phy2linear(ist_page + 0x1000);
     /* With no I/O bitmap in the TSS, CPL3 IN/OUT must fault. */
@@ -189,7 +196,7 @@ void exception_handler(
     unsigned long rip, unsigned long cs, unsigned long rflags,
     unsigned long rsp, unsigned long ss)
 {
-    __asm__ __volatile__("cli");
+    __asm__ __volatile__("cli" ::: "memory");
     if (multi_core_start){
         pcb_t *current = get_current();
         if (current->is_ker)

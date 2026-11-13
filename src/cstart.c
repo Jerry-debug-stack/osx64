@@ -4,6 +4,8 @@
 #include "view/view.h"
 #include "machine/cpu.h"
 #include "machine/uart.h"
+#include "machine/apic.h"
+#include "fs/pty.h"
 
 MULTIBOOT_INFO* global_multiboot_info;
 
@@ -11,11 +13,8 @@ void init_mm(MULTIBOOT_INFO* info);
 void parse_cmd_line(MULTIBOOT_INFO *info);
 void init_view(MULTIBOOT_INFO* info);
 void init_protect(uint8_t is_bsp);
-void init_apic_bsp(void);
-void init_apic_ap(void);
 void init_time(void);
 void init_keyboard(void);
-void init_ap(void);
 void init_acpi_madt(void);
 void init_task(void);
 void init_fs_mem(void);
@@ -30,13 +29,11 @@ bool multi_core_start = false;
 bool tty_ready = false;
 bool boot_log_copy = true;
 
-void enable_irq(uint64_t irq);
 _Noreturn void ap_start(void){
     init_apic_ap();
     init_protect(0);
     wb_printf("[AP Core] Core %d started!\n",get_logic_cpu_id());
     init_fpu_sse();
-    enable_irq(2);
     cpu_task_start();
 }
 
@@ -66,7 +63,6 @@ void ahci_kernel_thread(void);
 void display_server(UNUSED void *arg);
 
 void mount_root(void);
-void pty_init(void);
 void uhci_kernel_thread(void);
 void uhci_initial_scan(void);
 void ehci_kernel_thread(void);
@@ -87,7 +83,10 @@ void init(void){
 
     read_partitions();
     mount_root();
-    pty_init();
+    if (pty_init() != 0) {
+        wb_printf("[ ERROR ] PTY initialization failed\n");
+        halt();
+    }
     
     kernel_thread_link_init("display",display_server,NULL);
 

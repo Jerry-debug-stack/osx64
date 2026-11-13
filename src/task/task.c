@@ -44,6 +44,8 @@ void init_task(void)
         spin_list_init(&item->ready_list);
         item->total_ready_num = 0;
         pcb_t *pcb_of_idle = put_thread("idle",idle,NULL,true,NULL);
+        if (!pcb_of_idle)
+            halt();
         pcb_of_idle->cpuid = i;
         publish_task(pcb_of_idle);
         item->idle = pcb_of_idle;
@@ -62,6 +64,9 @@ static pcb_t *kernel_thread(char *name, void *addr,pcb_t *parent,uint32_t n,void
     }
     uint8_t intr = io_cli();
     pcb_t *ret = put_thread(name,addr,parent,true,arg);
+    /* These callers have no recovery path if a kernel service is missing. */
+    if (!ret)
+        halt();
     ret->cpuid = target;
     publish_task(ret);
     add_to_cpu_n_ready_list(ret,target);
@@ -80,6 +85,8 @@ extern uint64_t *vir_ptable4;
 static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void *arg)
 {
     pcb_t *new_task = kmalloc(DEFAULT_PCB_SIZE);
+    if (!new_task)
+        return NULL;
     INIT_LIST_HEAD(&new_task->all_list);
     INIT_LIST_HEAD(&new_task->child_list_item);
     INIT_LIST_HEAD(&new_task->other_list_item);
@@ -92,7 +99,24 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->preempt_count = 0;
     new_task->fpu.used_fpu = false;
     new_task->fpu.fpu_dirty = false;
-    /* parent */
+    /* childs */
+    spin_list_init(&new_task->childs);
+    /* name */
+    if (name)
+    {
+        uint32_t length = strlen((const char*)name);
+        new_task->name = kmalloc(length + 1);
+        if (!new_task->name) {
+            kfree(new_task);
+            return NULL;
+        }
+        strcpy(new_task->name, name);
+    }
+    else
+    {
+        new_task->name = NULL;
+    }
+    /* Take the parent's cwd reference only after all allocations succeed. */
     if (parent)
     {
         new_task->cwd = parent->cwd;
@@ -103,19 +127,6 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     {
         new_task->cwd = NULL;
         new_task->parent = NULL;
-    }
-    /* childs */
-    spin_list_init(&new_task->childs);
-    /* name */
-    if (name)
-    {
-        uint32_t length = strlen((const char*)name);
-        new_task->name = kmalloc(length + 1);
-        strcpy(new_task->name, name);
-    }
-    else
-    {
-        new_task->name = NULL;
     }
     for (int i = 0; i < NR_OPEN_DEFAULT; i++){
         new_task->files[i] = NULL;
@@ -204,7 +215,7 @@ static inline void switch_cr3_if_needed(pcb_t *will_run)
 static void handle_fpu_sse(pcb_t *prev){
     if (prev->fpu.fpu_dirty) {
         // 保存当前 FPU 状态到 prev 的 PCB
-        asm volatile ("fxsave %0" : : "m" (prev->fpu.fpu_save_area));
+        asm volatile ("fxsave %0" : "=m" (prev->fpu.fpu_save_area) :: "memory");
         prev->fpu.fpu_dirty = false;            // 清除脏标志
     }
     uint64_t cr0 = read_cr0();
@@ -417,7 +428,8 @@ static void free_task(pcb_t *task){
     spin_lock(&task_manager.all_list.lock);
     list_del_init(&task->all_list);
     spin_unlock(&task_manager.all_list.lock);
-    if (!task->is_ker){
+    /* A kernel thread may own a new user page table while exec is loading. */
+    if (task->cr3 != (uint64_t)vir_ptable4){
         free_ptable_and_mem(task->cr3);
     }
     // close all files
@@ -539,6 +551,16 @@ int sys_execv(const char* path, char* const argv[])
         return -3;
     }
 
+    uint64_t cr3 = (uint64_t)kmalloc(4096);
+    if (!cr3) {
+        kfree(image);
+        sys_close(fd);
+        kfree(temp);
+        return -2;
+    }
+    memset((void *)cr3, 0, 2048);
+    memcpy((void *)(cr3 + 2048), (void *)((uint64_t)vir_ptable4 + 2048), 2048);
+
     uint8_t intr = io_cli();
     if (current->cr3 != (uint64_t)vir_ptable4){
         uint64_t old_cr3 = current->cr3;
@@ -551,9 +573,6 @@ int sys_execv(const char* path, char* const argv[])
     }else{
         io_set_intr(intr);
     }
-    uint64_t cr3 = (uint64_t)kmalloc(4096);
-    memset((void*)cr3, 0, 2048);
-    memcpy((void*)(cr3 + 2048), (void*)((uint64_t)vir_ptable4 + 2048), 2048);
     uint64_t phy_cr3 = (uint64_t)easy_linear2phy(cr3);
     
     intr = io_cli();
@@ -599,12 +618,21 @@ int fork_enter(unsigned long rsp)
     if (current->is_ker)
         return -1;
     uint64_t* cr3 = kmalloc(4096);
+    if (!cr3)
+        return -1;
     memset(cr3, 0, 2048);
     memcpy(cr3 + 256, vir_ptable4 + 256, 2048);
 
-    copy_pagetable_and_mem((uint64_t)cr3,current->cr3);
+    if (copy_pagetable_and_mem((uint64_t)cr3, current->cr3) < 0) {
+        free_ptable_and_mem((uint64_t)cr3);
+        return -1;
+    }
 
     pcb_t *child = put_thread(current->name,NULL,current,false,NULL);
+    if (!child) {
+        free_ptable_and_mem((uint64_t)cr3);
+        return -1;
+    }
     child->cr3 = (uint64_t)cr3;
 
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
@@ -617,7 +645,7 @@ int fork_enter(unsigned long rsp)
 
     if (current->fpu.used_fpu){
         if (current->fpu.fpu_dirty){
-            asm volatile ("fxsave %0" : : "m" (current->fpu.fpu_save_area));
+            asm volatile ("fxsave %0" : "=m" (current->fpu.fpu_save_area) :: "memory");
         }
         memcpy(child->fpu.fpu_save_area,current->fpu.fpu_save_area,512);
     }

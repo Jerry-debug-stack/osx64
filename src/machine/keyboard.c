@@ -2,15 +2,12 @@
 #include "mm/mm.h"
 #include "string.h"
 #include "machine/keyboard.h"
+#include "machine/apic.h"
 #include "lib/io.h"
 #include <stdint.h>
 
 kbd_status_t *kbd_status;
 
-void set_handler(uint64_t irq, uint64_t addr);
-void disable_irq(uint16_t irq);
-void enable_irq(uint16_t irq);
-void set_EOI(void);
 
 static void handle_scancode(uint8_t scancode);
 

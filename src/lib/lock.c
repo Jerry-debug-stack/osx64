@@ -48,29 +48,6 @@ int spin_trylock(spinlock_t *lock)
     return 0;
 }
 
-uint8_t spin_lock_irq_save(spinlock_t *lock){
-    uint8_t intr = io_cli();
-    if (multi_core_start)
-        preempt_disable();
-    while (atomic_compare_exchange(&lock->lock,0,1) == 1) {
-        __asm__ __volatile__("pause");
-    }
-    __sync_synchronize();
-    return intr;
-}
-
-void spin_lock_irq_able(spinlock_t *lock){
-    spin_lock(lock);
-    if (multi_core_start)
-        preempt_enable();
-}
-
-void spin_unlock_irq_able(spinlock_t *lock){
-    if (multi_core_start)
-        preempt_disable();
-    spin_unlock(lock);
-}
-
 /* ====================== 互斥锁实现 ====================== */
 
 /* 等待队列节点 */

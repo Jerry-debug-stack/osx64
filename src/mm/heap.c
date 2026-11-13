@@ -119,6 +119,9 @@ void heap_free(uint64_t addr)
                 slab_free(next);
             }
             insert_free_heap(heap);
+            /* Free spans are reused, but mapped pages below mm.he stay in the
+             * shared kernel page table. Returning them needs cross-CPU TLB
+             * invalidation before their physical frames can be recycled. */
             return;
         } else
             heap = heap->next;

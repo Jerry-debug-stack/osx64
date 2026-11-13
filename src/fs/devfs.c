@@ -49,6 +49,8 @@ struct file_operations devfs_root_file_ops = {
 // 超级块操作
 static inode_t *devfs_read_root_inode(struct super_block *sb)
 {
+    if (devfs_sb)
+        return NULL;
     sb->private_data = NULL;
     // 创建根目录 inode
     inode_t *inode = (inode_t *)kmalloc(sizeof(inode_t));
@@ -80,6 +82,8 @@ static int devfs_sync_fs(UNUSED struct super_block *sb)
 
 static void devfs_put_super(struct super_block *sb)
 {
+    if (devfs_sb == sb)
+        devfs_sb = NULL;
     sb->private_data = NULL;
 }
 
@@ -148,10 +152,11 @@ static int devfs_root_readdir(struct file *file, struct dirent __user *dirp, uns
         if (i == pos){
             ud->d_ino = child->inode->ino;
             ud->d_type = (child->flags & DENTRY_CHARACTER_DEV) ? DT_CHR : DT_BLK;
-            uint32_t namelen = strlen((void *)child->name) + 1;
-            ud->d_reclen = sizeof(struct dirent) + (uint16_t)namelen;
-            if (ud->d_reclen > count || ud->d_reclen > 300)
+            size_t namelen = strlen(child->name) + 1;
+            if (namelen > sizeof(buf) - sizeof(*ud) ||
+                sizeof(*ud) + namelen > count)
                 return -1;
+            ud->d_reclen = (uint16_t)(sizeof(*ud) + namelen);
             memcpy(ud->d_name,child->name,namelen);
             if (copy_to_user(dirp,ud,ud->d_reclen) != 0)
                 return -1;

@@ -56,6 +56,6 @@ typedef struct pty_pair {
 
 extern pty_pair_t *pty_pairs;
 
-void pty_init(void);
+int pty_init(void);
 
 #endif

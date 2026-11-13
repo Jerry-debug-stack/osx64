@@ -58,6 +58,8 @@ static const char int64_min[] = "-9223372036854775808";
 
 static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list args)
 {
+    if (size == 0)
+        return 0;
     uint32_t i = 0;
     uint32_t pos = 0;
     uint32_t numpos;
@@ -105,7 +107,7 @@ static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list arg
                     signed_val = (int64_t)va_arg(args, int32_t);
                     goto parse_signed10;
                 } else if (fmt[i] == 'u') {
-                    unsigned_val = (uint64_t)va_arg(args, int32_t);
+                    unsigned_val = va_arg(args, uint32_t);
                     goto parse_unsigned10;
                 } else if (fmt[i] == 'x') {
                     unsigned_val = va_arg(args, uint32_t);

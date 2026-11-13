@@ -80,6 +80,8 @@ static inline void mount_root_ramfs(void)
     root_dentry = dentry_create("/", root_inode);
     if (!root_dentry)
         goto failed;
+    /* The dentry owns the inode; release read_root_inode's initial reference. */
+    inode_put(root_inode);
     root_dentry->in_mnt = sb;
     sb_get(sb);
     dentry_get(root_dentry);
@@ -431,6 +433,9 @@ static int __vfs_mount_locked(partition_t *part, const char *target_path, int fs
     dentry_t *root = NULL;
     int ret = -1;
 
+    if (part && !part->device.fs_dentry)
+        return -1;
+
     mountpoint = __vfs_lookup_locked(NULL, target_path);
     if (!mountpoint) {
         goto out_unlock;
@@ -498,8 +503,11 @@ static int __vfs_mount_locked(partition_t *part, const char *target_path, int fs
     mountpoint->flags |= DENTRY_FLAG_MOUNTPOINT;
     mountpoint->mounted_here = sb;
 
-    if (part)
+    if (part) {
+        /* Every partition mount owns one device dentry reference until umount. */
+        dentry_get(part->device.fs_dentry);
         part->mounted_sb = sb;
+    }
 
     list_add_tail(&sb->mount_list, &vfs_mgr.mount_list.list);
 
@@ -551,8 +559,6 @@ int sys_mount(const char *dev_path,const char *to_path){
         goto out_put_dev;
     /* 这里给其它进程的fs都是disk fs */
     ret = __vfs_mount_locked(part,to_path,0);
-    if (!ret)
-        dentry_get(dev);
 out_put_dev:
     dentry_put(dev);
 out:
@@ -896,7 +902,12 @@ found:
     memset(file, 0, sizeof(struct file));
     file->dentry = dentry;
     file->inode = dentry->inode;
-    file->pos = (flags & O_APPEND) ? dentry->inode->size : 0;
+    file->pos = 0;
+    if (flags & O_APPEND) {
+        read_lock(&dentry->inode->i_meta_lock);
+        file->pos = dentry->inode->size;
+        read_unlock(&dentry->inode->i_meta_lock);
+    }
     file->flags = flags;
     mutex_init(&file->lock);
     atomic_set(&file->refcount, 1);
@@ -941,9 +952,18 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
         return -1;
     mutex_lock(&file->lock);
     mutex_lock(&file->inode->i_data_lock);
-    read_lock(&file->inode->i_meta_lock);
+    /* Regular writes change size and data observed by readers. Device and
+     * pipe I/O must keep the shared lock so their peers can make progress. */
+    bool regular = S_ISREG(file->inode->mode);
+    if (regular)
+        write_lock(&file->inode->i_meta_lock);
+    else
+        read_lock(&file->inode->i_meta_lock);
     ssize_t ret = file->file_ops->write(file, buf, count, (int64_t*)&file->pos);
-    read_unlock(&file->inode->i_meta_lock);
+    if (regular)
+        write_unlock(&file->inode->i_meta_lock);
+    else
+        read_unlock(&file->inode->i_meta_lock);
     mutex_unlock(&file->inode->i_data_lock);
     mutex_unlock(&file->lock);
     return ret;
@@ -1057,13 +1077,12 @@ static void dentry_cache_task(void)
 int devfs_block_register(const char *name,int mode, struct file_operations *fops,block_device_t *bdev,uint64_t flags,bool locked)
 {
     int ret = -1;
-    if (!devfs_sb) {
-        return -1;
-    }
     if (!locked){
         write_lock(&vfs_mgr.mount_lock);
         write_lock(&vfs_mgr.namespace_lock);
     }
+    if (!devfs_sb)
+        goto out;
 
     dentry_t *find = __vfs_lookup_locked(devfs_sb->root,name);
     if (find){
@@ -1099,6 +1118,8 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
     new_dentry->in_mnt = devfs_sb;
     new_dentry->flags |= flags;
     dentry_set_parent(devfs_sb->root,new_dentry);
+    /* A registered node keeps its devfs superblock mounted. */
+    sb_get(devfs_sb);
 
     bdev->fs_dentry = new_dentry;
     
@@ -1114,13 +1135,12 @@ out:
 int devfs_chr_register(const char *name, int mode, struct file_operations *fops, void *private_data, uint64_t flags, bool locked)
 {
     int ret = -1;
-    if (!devfs_sb) {
-        return -1;
-    }
     if (!locked){
         write_lock(&vfs_mgr.mount_lock);
         write_lock(&vfs_mgr.namespace_lock);
     }
+    if (!devfs_sb)
+        goto out;
 
     dentry_t *find = __vfs_lookup_locked(devfs_sb->root, name);
     if (find){
@@ -1156,6 +1176,7 @@ int devfs_chr_register(const char *name, int mode, struct file_operations *fops,
     new_dentry->in_mnt = devfs_sb;
     new_dentry->flags |= flags;
     dentry_set_parent(devfs_sb->root, new_dentry);
+    sb_get(devfs_sb);
 
     ret = 0;
 out:
@@ -1185,8 +1206,10 @@ int __devfs_unregister_locked(const char *name)
     dentry_t *target = devfs_find_child_locked(name);
     if (!target)
         return -1;
+    super_block_t *sb = target->in_mnt;
     list_del(&target->child_list_item);
     dentry_delete(target);
+    sb_put(sb);
     return 0;
 }
 
@@ -1275,6 +1298,7 @@ off_t sys_lseek(int fd, off_t offset, int whence)
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
     off_t new_pos;
+    uint64_t base;
     inode_t *inode;
 
     if (!file)
@@ -1286,21 +1310,32 @@ off_t sys_lseek(int fd, off_t offset, int whence)
     // 根据 whence 计算新位置
     switch (whence) {
     case SEEK_SET:
-        new_pos = offset;
+        base = 0;
         break;
     case SEEK_CUR:
-        new_pos = file->pos + offset;
+        base = file->pos;
         break;
     case SEEK_END:
-        new_pos = inode->size + offset;
+        read_lock(&inode->i_meta_lock);
+        base = inode->size;
+        read_unlock(&inode->i_meta_lock);
         break;
     default:
         goto failed;   
     }
 
-    // 检查新位置是否有效（不能为负）
-    if (new_pos < 0)
-        goto failed;
+    /* The base is unsigned, but the returned position is signed. Check the
+     * full result before arithmetic can wrap or narrow it. */
+    if (offset >= 0) {
+        if (base > INT64_MAX - (uint64_t)offset)
+            goto failed;
+        new_pos = (off_t)(base + (uint64_t)offset);
+    } else {
+        uint64_t backwards = (uint64_t)(-(offset + 1)) + 1;
+        if (base < backwards || base - backwards > INT64_MAX)
+            goto failed;
+        new_pos = (off_t)(base - backwards);
+    }
 
     // 更新文件位置
     file->pos = new_pos;
@@ -1765,6 +1800,13 @@ int sys_rename(const char *oldpath, const char *newpath)
     }
     kfree(old_parent_path);
 
+    /* Lookup crosses mountpoints; the resolved source must still be a child
+     * of the resolved old parent before either filesystem or VFS moves it. */
+    if (old_dentry->parent != old_parent ||
+        old_dentry->in_mnt != old_parent->in_mnt ||
+        (old_dentry->flags & DENTRY_FLAG_MOUNTPOINT))
+        goto out;
+
     // 分割目标路径
     if (split_path(newpath, &new_parent_path, &new_name) < 0)
         goto out;
@@ -2112,8 +2154,11 @@ int kernel_fstat(int fd, stat_t *stat){
     }
 next:
     stat->file_size = 0;
-    if (file->inode)
+    if (file->inode) {
+        read_lock(&file->inode->i_meta_lock);
         stat->file_size = file->inode->size;
+        read_unlock(&file->inode->i_meta_lock);
+    }
     return 0;
 }
 

@@ -132,7 +132,7 @@ static inode_t *pipe_new_inode(pipe_t *pipe){
     new->size = 0;
     new->sb = NULL;
     new->deleting = false;
-    new->mode = DT_FIFO;
+    new->mode = S_IFIFO;
 
     new->default_file_ops = &pipe_file_ops;
     new->inode_ops = &pipe_inode_ops;

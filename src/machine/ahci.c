@@ -125,16 +125,43 @@ void ahci_kernel_thread(void) {
     while (1) {
         for (int i = 0; i < ahci_mgr.count; i++) {
             ahci_device_t *dev = &ahci_mgr.dev[i];
+            void *retired_pages[3] = {0};
 
             spin_lock(&dev->lock);
 
             if (dev->failed) {
+                /* A stop can finish after the bounded recovery poll. Keep
+                 * request buffers pinned until both ST and CR are clear. */
+                if (!(dev->port->cmd & (HBA_PxCMD_ST | HBA_PxCMD_CR))) {
+                    for (int s = 0; s < 32; s++) {
+                        ahci_request_t *req = dev->active[s];
+                        if (!req) continue;
+                        dev->active[s] = NULL;
+                        ahci_finish_request(req, -1);
+                    }
+                    if (dev->command_pages[0]) {
+                        /* The FIS receive engine may still write to page 0. */
+                        dev->port->cmd &= ~HBA_PxCMD_FRE;
+                        if (!(dev->port->cmd & (HBA_PxCMD_FRE | HBA_PxCMD_FR))) {
+                            dev->port->clb = dev->port->clbu = 0;
+                            dev->port->fb = dev->port->fbu = 0;
+                            for (int p = 0; p < 3; p++) {
+                                retired_pages[p] = dev->command_pages[p];
+                                dev->command_pages[p] = NULL;
+                            }
+                        }
+                    }
+                }
                 while (!list_empty(&dev->req_queue)) {
                     list_head_t *first = dev->req_queue.next;
                     list_del_init(first);
                     ahci_finish_request(container_of(first, ahci_request_t, list), -1);
                 }
                 spin_unlock(&dev->lock);
+                for (int p = 0; p < 3; p++) {
+                    if (retired_pages[p])
+                        kfree(retired_pages[p]);
+                }
                 continue;
             }
 
@@ -356,7 +383,7 @@ static int init_command_fis_list(ahci_device_t *dev)
         cmd_list[i + 16].ctbau = (uint32_t)((uint64_t)easy_linear2phy(cmd_table + i) >> 32);
         cmd_list[i + 16].prdtl = 8;
     }
-    __asm__ __volatile__("mfence");
+    __asm__ __volatile__("mfence" ::: "memory");
     return start_cmd(port);
 }
 
@@ -429,14 +456,14 @@ int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, uint8
     cmdfis->lba5 = (uint8_t)(lba48 >> 40);
     cmdfis->countl = count & 0xFF;
     cmdfis->counth = (count >> 8) & 0xFF;
-    __asm__ __volatile__("mfence");
+    __asm__ __volatile__("mfence" ::: "memory");
     /* Only initial IDENTIFY needs the device-ready check. Ordinary commands
        may wait in PxCI while the HBA executes an earlier non-queued command. */
     if (command == COMMAND_IDENTIFY && ahci_wait_ready(port))
         return -1;
     /* PxCI is write-one-to-set: do not rewrite bits the HBA may clear. */
     port->ci = 1U << slot;
-    __asm__ __volatile__("mfence");
+    __asm__ __volatile__("mfence" ::: "memory");
     return 0;
 }
 

@@ -2,6 +2,7 @@
 #include "const.h"
 #include "lib/timer.h"
 #include "machine/cpu.h"
+#include "machine/apic.h"
 #include "mm/mm.h"
 #include "lib/atomic.h"
 #include "lib/io.h"
@@ -9,10 +10,6 @@
 
 extern GLOBAL_CPU *cpus;
 
-extern void set_handler(uint64_t irq, uint64_t addr);
-extern void set_EOI(void);
-extern void disable_irq(uint16_t irq);
-extern void enable_irq(uint16_t irq);
 extern uint32_t get_logic_cpu_id(void);
 extern void schedule(void);
 extern int init_hpet_timer(void);

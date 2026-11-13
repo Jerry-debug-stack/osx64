@@ -12,11 +12,14 @@ void rm_page_4k(uint64_t vir_addr, uint64_t ptable_vir);
 void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint64_t flags);
 
 void free_ptable_and_mem(uint64_t pml4_vir);
-void copy_pagetable_and_mem(uint64_t dest,uint64_t source);
+/* On failure, dest contains a partial copy; caller frees it. */
+int copy_pagetable_and_mem(uint64_t dest,uint64_t source);
 
+/* Caller holds mm.lock, except during the single-CPU init_mm phase. */
 uint64_t alloc_page_4k(void);
+/* Physical pages have a single owner today; the MRT is an allocation map.
+ * Callers of decrease_reference_page_4k hold mm.lock. */
 uint8_t decrease_reference_page_4k(uint64_t addr);
-uint8_t add_reference_page_4k(uint64_t addr);
 
 uint64_t alloc_n_pages_4k(uint32_t n);
 void free_n_pages_4k(uint32_t n, uint64_t addr);

@@ -237,19 +237,6 @@ uint8_t decrease_reference_page_4k(uint64_t addr)
         return _mrt_start[index];
 }
 
-uint8_t add_reference_page_4k(uint64_t addr)
-{
-    uint64_t index = addr >> 12;
-    if (_mrt_start[index] == 0xff || !_mrt_start[index]) {
-        halt();
-    } else if (_mrt_start[index] == 0xfe)
-        return 1;
-    else {
-        _mrt_start[index]++;
-        return 0;
-    }
-}
-
 /// @param type: 0 for kernel 1 for user4k other for out difined
 void __put_page_4k_locked(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint8_t type, uint64_t usr_define)
 {
@@ -429,7 +416,7 @@ void free_ptable_and_mem(uint64_t pml4_vir) {
     kfree((void *)pml4_vir);
 }
 
-static void copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level) {
+static int copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level) {
     // level: 1=PDPT, 2=PD, 3=PT
     for (int i = 0; i < 512; i++) {
         uint64_t src_pte = src_pt[i];
@@ -449,6 +436,8 @@ static void copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level) {
             uint64_t src_phy = src_pte & 0xfffffffffffff000;
             void *src_vir = easy_phy2linear(src_phy);
             void *new_page = kmalloc(4096);
+            if (!new_page)
+                return -1;
             uint64_t new_phy = (uint64_t)easy_linear2phy(new_page);
             memcpy(new_page, src_vir, 4096);
             uint64_t flags = src_pte & 0xfff;          // 保留原权限位
@@ -460,6 +449,8 @@ static void copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level) {
 
             if (!(dst_pt[i] & PAGE_PRESENT)) {
                 void *new_table = kmalloc(4096);
+                if (!new_table)
+                    return -1;
                 uint64_t new_table_phy = (uint64_t)easy_linear2phy(new_table);
                 memset(new_table, 0, 4096);
                 uint64_t flags = src_pte & 0xfff;      // 保留原权限位
@@ -468,12 +459,15 @@ static void copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level) {
 
             uint64_t dst_next_phy = dst_pt[i] & 0xfffffffffffff000;
             void *dst_next_vir = easy_phy2linear(dst_next_phy);
-            copy_user_pagetable((uint64_t*)src_next_vir, (uint64_t*)dst_next_vir, level + 1);
+            if (copy_user_pagetable((uint64_t*)src_next_vir,
+                                    (uint64_t*)dst_next_vir, level + 1) < 0)
+                return -1;
         }
     }
+    return 0;
 }
 
-void copy_pagetable_and_mem(uint64_t dest, uint64_t source) {
+int copy_pagetable_and_mem(uint64_t dest, uint64_t source) {
     // 1. 直接复制内核部分（后256项）
     memcpy((void*)(dest + 256 * 8), (void*)(source + 256 * 8), 256 * 8);
 
@@ -498,6 +492,8 @@ void copy_pagetable_and_mem(uint64_t dest, uint64_t source) {
         // 确保目标PML4项存在
         if (!(dst_pml4[i] & PAGE_PRESENT)) {
             void *new_table = kmalloc(4096);
+            if (!new_table)
+                return -1;
             uint64_t new_table_phy = (uint64_t)easy_linear2phy(new_table);
             memset(new_table, 0, 4096);
             uint64_t flags = src_pte & 0xfff;          // 保留原权限位
@@ -506,13 +502,16 @@ void copy_pagetable_and_mem(uint64_t dest, uint64_t source) {
 
         uint64_t dst_next_phy = dst_pml4[i] & 0xfffffffffffff000;
         void *dst_next_vir = easy_phy2linear(dst_next_phy);
-        copy_user_pagetable((uint64_t*)src_next_vir, (uint64_t*)dst_next_vir, 1);
+        if (copy_user_pagetable((uint64_t*)src_next_vir,
+                                (uint64_t*)dst_next_vir, 1) < 0)
+            return -1;
     }
+    return 0;
 }
 
 static inline void flush_tlb(void)
 {
-    __asm__ __volatile__("movq %%cr3,%%rax;movq %%rax,%%cr3;" ::: "rax");
+    __asm__ __volatile__("movq %%cr3,%%rax;movq %%rax,%%cr3;" ::: "rax", "memory");
 }
 
 static inline void invlpg_tlb(uint64_t addr)

@@ -16,6 +16,7 @@ typedef struct
     uint32_t *gdt_ptr;
     uint32_t *idt_ptr;
     tss_t *tss;
+    volatile uint32_t *local_apic;  // Each CPU owns its xAPIC MMIO base.
     pcb_t* now_running;
     pcb_t* idle;
     uint32_t total_ready_num;  // Runtime accesses hold ready_list.lock.

@@ -9,6 +9,13 @@
 #define MSR_IA32_APIC_BASE 0x1B
 
 uint64_t local_apic_physical_address(void);
+void init_apic_ap(void);
+void init_apic_bsp(void);
+void init_ap(void);
+void set_handler(uint64_t irq, uint64_t addr);
+void disable_irq(uint16_t irq);
+void enable_irq(uint16_t irq);
+void set_EOI(void);
 
 #define LocalAPICId 8
 #define LocalAPICVersion 12
