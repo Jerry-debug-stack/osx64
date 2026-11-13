@@ -4,12 +4,21 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "lib/safelist.h"
+#include "lib/atomic.h"
 
 #define BLOCK_DEV_MAX 32
+
+struct inode;
 
 enum block_device_type{
     BLOCK_DISK,
     BLOCK_PARTITION
+};
+
+enum block_device_state {
+    BLOCK_ONLINE = 0,
+    BLOCK_QUIESCING = 1,
+    BLOCK_OFFLINE = 2,
 };
 
 typedef struct block_device {
@@ -19,6 +28,9 @@ typedef struct block_device {
     void *private_data;
     uint64_t block_size;
     uint64_t total_blocks;
+    uint32_t state;           // 仅通过原子操作访问；0 初始化即为 ONLINE
+    uint32_t in_flight_io;    // I/O 门控内的请求数，含复查 state 前的请求
+    atomic_t refcount;        // 注册所有者、devfs inode、子分区持有的引用
 
     list_head_t global_list;
     struct dentry *fs_dentry;
@@ -58,6 +70,19 @@ typedef struct {
  * locked means the caller already holds the VFS mount and namespace write locks. */
 int block_register(block_device_t* dev,bool locked);
 int block_unregister(block_device_t *dev);
+/* The caller must already own a reference or hold a stable parent/namespace
+ * reference. The last put releases the block object. */
+void block_get(block_device_t *dev);
+void block_put(block_device_t *dev);
+int block_devfs_inode_delete(struct inode *inode);
+/* Quiesce rejects new I/O. Finish succeeds after all admitted driver callbacks
+ * return; it does not unregister or free the disk, partitions, or driver data.
+ * Callers must preserve their lifetime while any VFS user can reach them. */
+int block_disk_quiesce(block_device_t *disk);
+int block_disk_finish_offline(block_device_t *disk);
+/* Remove an OFFLINE disk and its partitions from /dev and the block lists.
+ * Old open or mounted nodes keep their objects alive until final inode put. */
+int block_disk_unpublish(block_device_t *disk);
 int mbr_scan(block_device_t* disk,bool locked);
 
 #define MBR_SIGNATURE 0xAA55

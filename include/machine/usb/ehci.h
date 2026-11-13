@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "machine/usb/config.h"
 #include "lib/wait_queue.h"
 #include "lib/safelist.h"
 #include "lib/atomic.h"
@@ -48,6 +49,8 @@
 #define EHCI_STS_SYSERR      (1 << 4)   // 主机系统错误
 #define EHCI_STS_IAA         (1 << 5)   // 异步列表门控中断
 #define EHCI_STS_HALTED      (1 << 12)  // HC 停止
+#define EHCI_STS_ASS         (1 << 15)  // Asynchronous Schedule Status
+#define EHCI_STS_PSS         (1 << 14)  // Periodic Schedule Status
 #define EHCI_STS_RECLAMATION  (1 << 13) // 异步列表状态
 
 // USBINTR 位（与 USBSTS 对应）
@@ -75,8 +78,8 @@
 #define EHCI_PORTSC_RESERVED9        (1 << 9)   // 保留位（必须写0）
 #define EHCI_PORTSC_LINESTATE_MASK   (3 << 10)  // 线路状态 (位11-10)
 #define EHCI_PORTSC_LINESTATE_SE0    (0 << 10)  // SE0
-#define EHCI_PORTSC_LINESTATE_J      (1 << 10)  // J 状态
-#define EHCI_PORTSC_LINESTATE_K      (2 << 10)  // K 状态
+#define EHCI_PORTSC_LINESTATE_J      (2 << 10)  // 10b: J 状态
+#define EHCI_PORTSC_LINESTATE_K      (1 << 10)  // 01b: K 状态，低速
 #define EHCI_PORTSC_PP               (1 << 12)  // Port Power - 端口电源
 #define EHCI_PORTSC_OWNER            (1 << 13)  // Port Owner - 端口所有者（1=Companion控制器）
 #define EHCI_PORTSC_PIC_MASK         (3 << 14)  // Port Indicator Control (位15-14)
@@ -108,7 +111,7 @@ typedef struct ehci_qtd {
 #define EHCI_QTD_CPAGE_MASK     (7 << 12)    // 当前页索引（位 12-14）
 #define EHCI_QTD_IOC             (1 << 15)   // 中断完成
 #define EHCI_QTD_LENGTH_MASK    (0x7FFF << 16) // 数据长度（位 16-30，最大 16384）
-#define EHCI_QTD_TOGGLE          (1 << 31)   // 数据 toggle（如果使用数据 toggle 同步）
+#define EHCI_QTD_TOGGLE          (1u << 31)  // 数据 toggle（如果使用数据 toggle 同步）
 
 // qTD 状态位（位于 token 的低 8 位）
 #define EHCI_QTD_ACTIVE         (1 << 7)     // 活跃
@@ -120,7 +123,7 @@ typedef struct ehci_qtd {
 #define EHCI_QTD_SPLITXSTATE    (1 << 1)     // 分拆事务状态
 #define EHCI_QTD_PINGSTATE      (1 << 0)     // Ping 状态
 
-// 队列头（QH） - 32 字节
+// QH 的 68 字节硬件布局（见 EHCI 1.0 §3.6）。
 typedef struct ehci_qh {
     uint32_t horiz_link;
     uint32_t ep_char;
@@ -128,6 +131,9 @@ typedef struct ehci_qh {
     uint32_t current_qtd;
     uint32_t next_qtd;
     uint32_t alt_qtd;
+    volatile uint32_t token;
+    uint32_t buffer[5];
+    uint32_t buffer_hi[5];
 } __attribute__((packed)) ehci_qh_t;
 
 // 水平链接指针标志位（低 5 位）
@@ -160,6 +166,25 @@ typedef struct ehci_qh {
 
 // 帧列表项（Periodic Frame List Element） - 32 位
 typedef uint32_t ehci_frame_list_t[1024];  // 默认 1024 项，4KB 对齐
+
+/* One interrupt endpoint QH. The periodic frame list and QH horizontal
+ * links are rebuilt together only while PSS=0. */
+typedef struct ehci_periodic_qh {
+    list_head_t list;
+    struct ehci_controller *hc;
+    struct ehci_qh *qh;
+    uint64_t phy;
+    uint16_t period_frames;          // power of two, 1..1024
+    uint16_t interval_frames;        // requested 1..4096 frames
+    uint16_t max_packet;
+    mutex_t request_lock;            // serializes submit/poll and unlink
+    uint64_t pending_qtd_phy;        // retained until PSS=0 or HCHalted
+    uint64_t pending_data_phy;
+    uint64_t pending_started_ticks;
+    uint16_t pending_length;
+    uint64_t last_service_ticks;     // software gate for >1024-frame interval
+    bool have_service_time;
+} ehci_periodic_qh_t;
 
 // 帧列表项指针标志（同水平链接指针）
 #define EHCI_FRAME_PTR_MASK     0xFFFFFFF0   // 实际地址掩码（16 字节对齐，但 QH 需要 32 字节，所以实际可能是 32 字节）
@@ -201,18 +226,34 @@ typedef struct ehci_controller {
     uintptr_t reg_base;                // 内存映射基址（虚拟地址）
     uint32_t cap_length;                // CAPLENGTH 值
     int port_num;
+    uint8_t companion_count;           // HCSPARAMS.N_CC; 0 means no handoff
 
     // 异步列表
     struct ehci_qh *async_dummy_qh;      // 异步列表头 QH（循环链表）
     uint64_t async_dummy_qh_phy;
 
+    uint32_t *periodic_frame_list;       // 1024 个帧链接指针，4 KiB 对齐
+    uint64_t periodic_frame_list_phy;
+    list_head_t periodic_qhs;            // live interrupt QHs
+    mutex_t periodic_lock;               // serializes PSE transitions/rebuilds
+
     struct ehci_qh *default_control_qh;
     uint64_t default_control_qh_phy;
 
     spinlock_t lock;
+    mutex_t qh_reclaim_lock;           // 串行化 Async Advance 门铃
     struct list_head req_queue;          // 等待处理的请求队列
     struct ehci_request *active_req;     // 当前活动的请求（可扩展为每个端点一个）
-    uint8_t next_addr;
+    struct ehci_request *retiring_req;   // 等待异步调度停下后回收 qTD
+    uint64_t retire_started_ticks;
+    int failed;
+    /* Failed SET_ADDRESS may have taken effect; keep that address reserved
+     * until the same root port is reset or disconnected. */
+    uint8_t address_used[128];
+    uint8_t blocked_addresses[128];
+    uint8_t root_failed_address[16];
+    uint8_t root_retired_addresses[16][16]; /* 128 address bits per port */
+    uint64_t root_retry_after[16];
 
     atomic_t next_tag;
 
@@ -238,6 +279,7 @@ typedef struct ehci_request {
     struct ehci_qtd *qtd_head;       // qTD 链首（虚拟地址）
     struct ehci_qtd *qtd_last;       // 最后一个 qTD
     uint32_t page_num;               // 占用的物理页数
+    uint64_t started_ticks;
     struct ehci_qh *qh;               // 所属端点的 QH（请求提交时需绑定）
     uint64_t qh_phy;
 
@@ -249,6 +291,7 @@ typedef struct ehci_request {
             void *data;
             int data_len;
             int dir;
+            uint32_t actual_length;          // qTD 数据阶段实收字节数
         } control;
         struct {
             int write;                       // 数据方向：0=主机到设备（OUT），1=设备到主机（IN）
@@ -258,6 +301,7 @@ typedef struct ehci_request {
             void *buffer;                       // 数据缓冲区虚拟地址
             uint8_t cbw[31];                    // CBW 包
             uint8_t csw[13];                    // CSW 包
+            uint8_t csw_actual_length;
             uint64_t cr3;                        // 进程页表（用于地址转换）
 
             int phase;                           // 当前阶段：0=CBW, 1=DATA, 2=CSW, 3=已完成
@@ -274,9 +318,26 @@ typedef struct ehci_request {
 typedef struct ehci_device {
     list_head_t node;
     int port;
+    struct ehci_device *parent;
+    uint8_t parent_port; /* 1-based downstream port, or 0 for root */
     uint8_t address;
     uint8_t speed;
     bool is_mass_storage;
+    bool is_hub;
+    uint8_t hub_protocol; /* 1 = single TT, 2 = multiple TTs */
+    uint8_t hub_ports;
+    uint8_t hub_power_good_2ms;
+    uint8_t hub_interrupt_in;
+    uint8_t hub_interrupt_interval;
+    uint8_t hub_interrupt_toggle;
+    bool hub_scan_pending;
+    uint64_t hub_scan_retry_after;
+    uint16_t hub_interrupt_packet;
+    ehci_periodic_qh_t *hub_status_qh;
+    struct ehci_device *children[USB_HUB_MAX_PORTS];
+    uint64_t hub_retry_after[USB_HUB_MAX_PORTS];
+    uint8_t hub_failed_address[USB_HUB_MAX_PORTS];
+    uint8_t hub_retired_addresses[USB_HUB_MAX_PORTS][16];
     struct ehci_controller *hc;
     // 为每个端点保存对应的 QH
     struct ehci_qh *qh_control;      // 端点0 QH
@@ -288,9 +349,41 @@ typedef struct ehci_device {
 
     uint32_t block_count;
     uint32_t block_size;
-    uint16_t max_packet_size;
+    uint16_t max_packet_size;          // 控制端点最大包长
+    uint16_t bulk_in_packet;
+    uint16_t bulk_out_packet;
+    uint8_t bulk_in_ep;
+    uint8_t bulk_out_ep;
+    uint8_t bulk_interface;
+    mutex_t bot_lock;
+    int bot_reset_required;
+    struct block_device *disk;
 
 } ehci_device_t;
+
+/* Quiesce one nonzero address. Active DMA is retired by ehci_kernel_thread. */
+void ehci_cancel_address(ehci_controller_t *hc, uint8_t address);
+int ehci_detach_device(ehci_device_t *dev);
+int ehci_interrupt_interval(uint8_t b_interval, uint16_t *period_frames,
+                            uint8_t *s_mask);
+/* Add returns 0 on success. On a failed HC halt, *out still owns a linked
+ * QH and must be removed after HCHalted; otherwise *out is NULL on error. */
+int ehci_periodic_qh_add(ehci_controller_t *hc,
+                          uint8_t address, uint8_t endpoint,
+                          uint16_t max_packet, uint8_t b_interval,
+                          ehci_periodic_qh_t **out);
+/* Caller quiesces qTD submissions first. Remove returns 0 and frees entry
+ * after the PSS stop barrier, or -1 and leaves it owned by the caller. */
+int ehci_periodic_qh_remove(ehci_controller_t *hc,
+                             ehci_periodic_qh_t *entry);
+/* Start one interrupt IN; poll returns -3 while active, -2 on NAK timeout,
+ * -1 on error, or received bytes. Caller owns entry across calls. */
+int ehci_interrupt_in_start(ehci_periodic_qh_t *entry, uint16_t length,
+                             uint8_t toggle);
+int ehci_interrupt_in_poll(ehci_periodic_qh_t *entry, void *buffer);
+/* Returns received bytes, -2 for a quiet endpoint, or -1 for an error. */
+int ehci_interrupt_in_once(ehci_periodic_qh_t *entry, void *buffer,
+                            uint16_t length, uint8_t toggle);
 
 // 构建水平链接指针（带类型标志）
 #define EHCI_LINK(addr, type)       (((uint32_t)(addr) & 0xFFFFFFE0) | ((type) & 0x1F))
@@ -300,7 +393,7 @@ typedef struct ehci_device {
 #define EHCI_BUILD_TOKEN(length, ioc, toggle, pid, cerr) \
     ((((length) & 0x7FFF) << 16) | \
      ((ioc) ? EHCI_QTD_IOC : 0) | \
-     (((toggle) ? 1 : 0) << 31) | \
+     (((toggle) ? 1u : 0u) << 31) | \
      (((pid) & 3) << 8) | \
      (((cerr) & 3) << 10) | \
      EHCI_QTD_ACTIVE)

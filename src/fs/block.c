@@ -46,6 +46,9 @@ int block_register(block_device_t *dev,bool locked)
 {
     dev->id = alloc_block_id();
     dev->fs_dentry = NULL;
+    __atomic_store_n(&dev->state, BLOCK_ONLINE, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dev->in_flight_io, 0, __ATOMIC_SEQ_CST);
+    atomic_set(&dev->refcount, 1); /* registering owner */
     INIT_LIST_HEAD(&dev->global_list);
     if (dev->type == BLOCK_DISK)
     {
@@ -75,6 +78,11 @@ int block_register(block_device_t *dev,bool locked)
         return ret;
     }
 
+    /* devfs_block_register owns its inode reference; a partition also keeps
+     * its parent disk alive until the partition's last reference ends. */
+    if (dev->type == BLOCK_PARTITION)
+        block_get(((partition_t *)dev)->parent);
+
     uint8_t intr = io_cli();
     spin_list_add_tail(&dev->global_list, &block_mgr.block_list);
     if (dev->type == BLOCK_DISK) {
@@ -103,11 +111,39 @@ int block_unregister(block_device_t *dev){
         real_device_t *parent = (real_device_t *)partition->parent;
         spin_list_del_init(&dev->global_list, &block_mgr.block_list);
         spin_list_del_init(&partition->childs_list_item, &parent->childs);
-        if (partition->uuid)
-            kfree(partition->uuid);
-        kfree(dev);
+        /* The devfs inode may still exist through a lookup, open file or
+         * mount. Its final delete callback drops the other reference. */
+        block_put(dev);
         return 0;
     }
+}
+
+void block_get(block_device_t *dev)
+{
+    atomic_inc(&dev->refcount);
+}
+
+void block_put(block_device_t *dev)
+{
+    if (!atomic_dec_and_test(&dev->refcount))
+        return;
+    if (dev->type == BLOCK_PARTITION) {
+        partition_t *part = (partition_t *)dev;
+        block_device_t *parent = part->parent;
+        if (part->uuid)
+            kfree(part->uuid);
+        kfree(part);
+        block_put(parent);
+    } else {
+        kfree(dev);
+    }
+}
+
+int block_devfs_inode_delete(struct inode *inode)
+{
+    if (inode && inode->private_data)
+        block_put(inode->private_data);
+    return 0;
 }
 
 static inline uint64_t alloc_block_id(void)
@@ -140,34 +176,128 @@ static inline void disk_index_to_name(uint64_t index, char *buf)
     buf[j] = '\0';
 }
 
+static int block_disk_begin_io(block_device_t *disk)
+{
+    /* Use one total order for state and count: if the second state check
+     * admits a callback, finish_offline must observe its count increment. */
+    if (__atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_ONLINE)
+        return -1;
+    __atomic_add_fetch(&disk->in_flight_io, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_ONLINE) {
+        __atomic_sub_fetch(&disk->in_flight_io, 1, __ATOMIC_SEQ_CST);
+        return -1;
+    }
+    return 0;
+}
+
+static void block_disk_end_io(block_device_t *disk)
+{
+    __atomic_sub_fetch(&disk->in_flight_io, 1, __ATOMIC_SEQ_CST);
+}
+
+int block_disk_quiesce(block_device_t *disk)
+{
+    if (!disk || disk->type != BLOCK_DISK)
+        return -1;
+    uint32_t online = BLOCK_ONLINE;
+    __atomic_compare_exchange_n(&disk->state, &online, BLOCK_QUIESCING,
+                                false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+int block_disk_finish_offline(block_device_t *disk)
+{
+    if (!disk || disk->type != BLOCK_DISK)
+        return -1;
+    if (__atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) == BLOCK_OFFLINE)
+        return 0;
+    if (__atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_QUIESCING ||
+        __atomic_load_n(&disk->in_flight_io, __ATOMIC_SEQ_CST) != 0)
+        return -1;
+    __atomic_store_n(&disk->state, BLOCK_OFFLINE, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+int block_disk_unpublish(block_device_t *disk)
+{
+    if (!disk || disk->type != BLOCK_DISK ||
+        __atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_OFFLINE)
+        return -1;
+
+    real_device_t *real = (real_device_t *)disk;
+    write_lock(&vfs_mgr.mount_lock);
+    write_lock(&vfs_mgr.namespace_lock);
+    list_head_t *pos, *next;
+    list_for_each_safe(pos, next, &real->childs.list) {
+        partition_t *part = container_of(pos, partition_t, childs_list_item);
+        if (__devfs_unregister_locked(part->device.name) != 0 ||
+            block_unregister(&part->device) != 0)
+            goto fail;
+    }
+    if (__devfs_unregister_locked(disk->name) != 0)
+        goto fail;
+
+    spin_list_del_init(&disk->global_list, &block_mgr.block_list);
+    spin_list_del_init(&real->device_list_item, &block_mgr.device_list);
+    write_unlock(&vfs_mgr.namespace_lock);
+    write_unlock(&vfs_mgr.mount_lock);
+    block_put(disk); /* registering owner; inode/children may still hold it */
+    return 0;
+
+fail:
+    write_unlock(&vfs_mgr.namespace_lock);
+    write_unlock(&vfs_mgr.mount_lock);
+    return -1;
+}
+
 int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
 {
+    if (!dev)
+        return -1;
     if (lba > dev->total_blocks || cnt > dev->total_blocks - lba)
         return -1;
+    block_device_t *disk = dev;
+    uint64_t disk_lba = lba;
     if (dev->type == BLOCK_PARTITION){
         partition_t *part = (partition_t *)dev;
+        if (!part->parent)
+            return -1;
         if (part->start_lba > part->parent->total_blocks ||
             part->sector_count > part->parent->total_blocks - part->start_lba)
             return -1;
-        return part->parent->read(part->parent,part->start_lba + lba,cnt,buf);
-    }else{
-        return dev->read(dev,lba,cnt,buf);
+        disk = part->parent;
+        disk_lba += part->start_lba;
     }
+    if (!disk->read || block_disk_begin_io(disk) != 0)
+        return -1;
+    int ret = disk->read(disk, disk_lba, cnt, buf);
+    block_disk_end_io(disk);
+    return ret;
 }
 
 int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *buf)
 {
+    if (!dev)
+        return -1;
     if (lba > dev->total_blocks || cnt > dev->total_blocks - lba)
         return -1;
+    block_device_t *disk = dev;
+    uint64_t disk_lba = lba;
     if (dev->type == BLOCK_PARTITION){
         partition_t *part = (partition_t *)dev;
+        if (!part->parent)
+            return -1;
         if (part->start_lba > part->parent->total_blocks ||
             part->sector_count > part->parent->total_blocks - part->start_lba)
             return -1;
-        return part->parent->write(part->parent,part->start_lba + lba,cnt,buf);
-    }else{
-        return dev->write(dev,lba,cnt,buf);
+        disk = part->parent;
+        disk_lba += part->start_lba;
     }
+    if (!disk->write || block_disk_begin_io(disk) != 0)
+        return -1;
+    int ret = disk->write(disk, disk_lba, cnt, buf);
+    block_disk_end_io(disk);
+    return ret;
 }
 
 static int block_file_open(UNUSED struct inode *inode,UNUSED struct file *file){
@@ -332,7 +462,7 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
             wb_printf("[  MBR  ] EBR outside extended partition\n");
             return -1;
         }
-        if (disk->read(disk, current_ebr, 1, buffer) != 0) {
+        if (partition_read(disk, current_ebr, 1, buffer) != 0) {
             wb_printf("[  MBR  ] failed reading EBR\n");
             return -1;
         }
@@ -424,7 +554,7 @@ int mbr_scan(block_device_t* disk,bool locked)
         wb_printf("[  MBR  ] unsupported sector size\n");
         return -1;
     }
-    if (disk->read(disk, 0, 1, buffer) != 0) {
+    if (partition_read(disk, 0, 1, buffer) != 0) {
         wb_printf("[  MBR  ] failed to read LBA0\n");
         return -1;
     }

@@ -1099,7 +1099,7 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
     mutex_init(&new_node->i_data_lock);
     rwlock_init(&new_node->i_meta_lock);
     new_node->ino = 0;
-    new_node->inode_ops = &devfs_root_iops;
+    new_node->inode_ops = &devfs_block_iops;
     INIT_LIST_HEAD(&new_node->lru_node);
     new_node->mode = mode;
     new_node->private_data = bdev;
@@ -1113,6 +1113,7 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
         kfree(new_node);
         goto out;
     }
+    block_get(bdev); /* inode owns this reference until its final delete */
     inode_put(new_node);  // dentry_create now owns the inode reference.
     new_dentry->in_mnt = devfs_sb;
     new_dentry->flags |= flags;

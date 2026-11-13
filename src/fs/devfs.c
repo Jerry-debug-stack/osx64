@@ -1,5 +1,6 @@
 // devfs.c
 #include "fs/fs.h"
+#include "fs/block.h"
 #include "fs/devfs.h"
 #include "fs/fsmod.h"
 #include "mm/mm.h"
@@ -35,6 +36,18 @@ struct inode_operations devfs_root_iops = {
     .rename = devfs_rename,
     .setattr = devfs_setattr,
     .delete = devfs_delete
+};
+
+/* Block nodes release their device only when the final inode reference ends. */
+struct inode_operations devfs_block_iops = {
+    .lookup = devfs_lookup,
+    .create = devfs_create,
+    .unlink = devfs_unlink,
+    .mkdir = devfs_mkdir,
+    .rmdir = devfs_rmdir,
+    .rename = devfs_rename,
+    .setattr = devfs_setattr,
+    .delete = block_devfs_inode_delete,
 };
 
 struct file_operations devfs_root_file_ops = {

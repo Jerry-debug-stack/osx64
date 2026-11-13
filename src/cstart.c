@@ -66,8 +66,10 @@ void display_server(UNUSED void *arg);
 void mount_root(void);
 void uhci_kernel_thread(void);
 void uhci_initial_scan(void);
+void uhci_topology_thread(void);
 void ehci_kernel_thread(void);
 void ehci_initial_scan(void);
+void ehci_topology_thread(void);
 
 void init(void){
     wb_printf("[SYSTEM ] enter init progress!\n");
@@ -88,6 +90,9 @@ void init(void){
         wb_printf("[ ERROR ] PTY initialization failed\n");
         halt();
     }
+
+    kernel_thread_link_init("uhci-topology", uhci_topology_thread, NULL);
+    kernel_thread_link_init("ehci-topology", ehci_topology_thread, NULL);
     
     kernel_thread_link_init("display",display_server,NULL);
 

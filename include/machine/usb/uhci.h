@@ -5,7 +5,10 @@
 #include "lib/safelist.h"
 #include "lib/wait_queue.h"
 #include "lib/atomic.h"
+#include "machine/usb/config.h"
 #include <stdbool.h>
+
+struct block_device;
 
 // 帧列表 (1024 项，必须 4KB 对齐)
 #define UHCI_FRAMES 1024
@@ -37,7 +40,7 @@
 
 #define COMBINE_EP_PID(ep, pid)  ((((ep) & 0xF) << 15) | ((pid) & 0xFF))
 #define TD_PH(length, toggle, ep, pid, device) \
-    ( ((((length) - 1) & 0x7FF) << 21) | \
+    ( (((uint32_t)((length) - 1) & 0x7FFu) << 21) | \
       (((toggle) & 1) << 19) | \
       (((ep) & 0xF) << 15) | \
       ((pid) & 0xFF) | \
@@ -74,6 +77,8 @@
 #define PORT_PEC         0x0008  // 端口使能改变
 #define PORT_LS          0x0100  // 低速设备
 #define PORT_PR          0x0200  // 端口复位
+
+#define UHCI_ADDRESS_BITMAP_BYTES 16
 
 #define UHCI_PORTSC(base, port) ((base) + 0x10 + (port) * 2)
 #define uhci_port_read(base, port) io_inword(UHCI_PORTSC(base, port))
@@ -141,6 +146,9 @@ typedef struct uhci_controller {
     struct uhci_frame_list *frame_list;
     int port_num;
     struct usb_device *ports[2];
+    uint64_t root_retry_after[2];
+    uint8_t root_failed_address[2];
+    uint8_t root_retired_addresses[2][UHCI_ADDRESS_BITMAP_BYTES];
     
     struct uhci_qh *global_qh;
     struct uhci_td *idle_td;
@@ -149,7 +157,12 @@ typedef struct uhci_controller {
     spinlock_t lock;                 // 保护请求队列和活动请求
     struct list_head req_queue;      // 等待处理的请求队列
     struct uhci_request *active_req; // 当前正在处理的请求
-    uint8_t next_addr;
+    struct uhci_request *retiring_req; // 已摘链，等待帧推进后回收
+    uint16_t retire_frame;
+    uint64_t retire_started_ticks;
+    int failed;
+    uint8_t address_used[128];
+    uint8_t blocked_addresses[128]; /* cancelled generations cannot requeue */
 
     atomic_t next_tag;
 } uhci_controller_t;
@@ -167,11 +180,29 @@ typedef struct usb_device {
     uint8_t config_value;             // 激活的配置值
 
     bool is_mass_storage;
+    bool is_hub;
+    struct usb_device *parent;
+    struct usb_device *children[USB_HUB_MAX_PORTS];
+    uint8_t hub_ports;
+    uint8_t hub_power_good_2ms;
+    uint8_t hub_interrupt_in;
+    uint8_t hub_interrupt_interval;
+    uint16_t hub_interrupt_packet;
+    uint8_t hub_interrupt_toggle;
+    uint64_t hub_retry_after[USB_HUB_MAX_PORTS];
+    uint8_t hub_failed_address[USB_HUB_MAX_PORTS];
+    uint8_t hub_retired_addresses[USB_HUB_MAX_PORTS][UHCI_ADDRESS_BITMAP_BYTES];
 
     // 批量端点信息 (用于 U 盘)
     uint8_t bulk_in_ep;               // 批量输入端点地址 (含方向)
     uint8_t bulk_out_ep;              // 批量输出端点地址
-    uint16_t max_packet_size;         // 端点最大包长 (通常 64)
+    uint8_t bulk_interface;           // BOT 所属接口号，用于类复位
+    mutex_t bot_lock;                  // 同一接口命令串行
+    int bot_reset_required;            // 恢复失败后阻止后续 CBW
+    uint16_t max_packet_size;         // 控制端点最大包长
+    uint16_t bulk_in_packet;
+    uint16_t bulk_out_packet;
+    struct block_device *disk;         // 已发布的 BOT 整盘；离线撤销后清空
 
     // 存储设备容量 (简化)
     uint32_t block_count;
@@ -180,7 +211,8 @@ typedef struct usb_device {
 
 typedef enum {
     UHCI_REQ_CONTROL,   // 控制传输
-    UHCI_REQ_BULK       // 批量传输（用于 U 盘读写）
+    UHCI_REQ_BULK,      // 批量传输（用于 U 盘读写）
+    UHCI_REQ_INTERRUPT_IN
 } uhci_req_type_t;
 
 typedef struct uhci_request {
@@ -194,6 +226,8 @@ typedef struct uhci_request {
     struct uhci_td *td_head;         // TD 链首(同时也是第一个物理页对应的vir_addr)
     struct uhci_td *last_td;         // 最后一个 TD（用于快速检查完成）
     uint32_t page_num;               // td占用几个物理页
+    uint32_t td_count;                // 本次请求实际初始化的 TD 数
+    uint64_t started_ticks;
 
     // 针对不同请求类型的私有数据
     union {
@@ -203,6 +237,11 @@ typedef struct uhci_request {
             void *data;              // 数据缓冲区（可选）
             int data_len;            // 数据长度
             int dir;                 // 0 OUT, 1 IN（数据阶段方向）
+            uint8_t max_packet;      // EP0 的 bMaxPacketSize0
+            uint8_t short_seen;      // SPD 短包后转入状态阶段
+            uint32_t actual_length;  // 已接收的数据字节数
+            uint64_t dma_phy;        // setup + data 的连续物理暂存区
+            uint32_t dma_pages;
         } control;
         struct {
             int write;                // 1 写，0 读
@@ -212,10 +251,25 @@ typedef struct uhci_request {
             void *buffer;             // 数据缓冲区
             uint8_t cbw[31];          // CBW 包
             uint8_t csw[13];          // CSW 包（接收状态）
+            uint8_t csw_actual_length;
             uint64_t cr3;
         } bulk;
+        struct {
+            uint8_t *data;
+            uint8_t length;
+            uint8_t toggle;
+            uint8_t actual_length;
+            uint64_t dma_phy;
+        } interrupt;
     };
 } uhci_request_t;
+
+/* One Hub status poll: byte count on success, -2 after a quiet poll, -1 on
+ * error. Caller must serialize polls for this Hub. */
+int uhci_hub_status_once(usb_device_t *hub, uint8_t *buffer, uint8_t length);
+/* Reject future requests for an address and cancel its queued/active work.
+ * Active DMA remains owned by the HCD until its normal frame barrier. */
+void uhci_cancel_address(uhci_controller_t *hc, uint8_t address);
 
 // 设备描述符结构（仅需部分字段）
 typedef struct {
