@@ -17,7 +17,7 @@ extern uint32_t get_logic_cpu_id(void);
 extern void schedule(void);
 extern int init_hpet_timer(void);
 
-static volatile uint64_t ticks;
+static atomic_64_t ticks;
 #define LOAD_BALANCE_TICKS 64
 extern atomic_64_t wall_clock_ticks;
 extern uint64_t hpet_base;
@@ -29,7 +29,7 @@ static void load_balance(uint32_t id);
 
 void init_time(void)
 {
-    ticks = 0;
+    atomic_64_set(&ticks, 0);
     if (!hpet_base){
         wb_printf("[ ERROR ] hpet not found!!\n");
         halt();
@@ -75,17 +75,12 @@ void timer_intr_soft(void){
     /* step 1 处理本地时钟 */ 
     UNUSED uint32_t signal = local_timer_timeout(cpu);
     /* step 2 分析负载均衡 */
-    if (cpus->total_num > 1 && ((ticks + id) % LOAD_BALANCE_TICKS) == 0){
+    if (cpus->total_num > 1 && ((atomic_64_read(&ticks) + id) % LOAD_BALANCE_TICKS) == 0){
         load_balance(id);
     }
     /* step 3 考虑是否需要调度 */
     if (current->ticks > 0)
         need_schedule = false;
-    /* 这里保留作以后处理 */
-    __asm__ __volatile__("sti");
-    /* 下半段 */
-    __asm__ __volatile__("cli");
-    /* 结束段 */
     cpu->time_intr_reenter--;
     if (need_schedule){
         current->ticks = DEFUALT_TICKS;
@@ -104,7 +99,7 @@ void timer_intr_soft(void){
 }
 
 void timer_intr_soft_bsp(void){
-    ticks++;
+    atomic_64_inc(&ticks);
     atomic_64_inc(&wall_clock_ticks);
     timer_intr_soft();
 }
@@ -123,7 +118,7 @@ static inline uint32_t local_timer_timeout(CPU_ITEM *cpu){
     {
         list_head_t *next_list_item = cpu->timer_list.list.next;
         timer_t *timer = container_of(next_list_item,timer_t,list_item);
-        if (timer->ticks > ticks){
+        if (timer->ticks > atomic_64_read(&ticks)){
             break;
         }
         list_del_init(next_list_item);
@@ -190,7 +185,7 @@ UNUSED static void add_timer(enum timer_type_enum timer_type,uint64_t first_tick
     INIT_LIST_HEAD(&timer->list_item);
     INIT_LIST_HEAD(&timer->in_task_item);
     timer->timer_type = timer_type;
-    timer->ticks = first_ticks + ticks;
+    timer->ticks = first_ticks + atomic_64_read(&ticks);
     timer->delta_ticks = delta_ticks;
     timer->task = task;
     timer->signal = signal;
@@ -331,9 +326,9 @@ int sys_clock_gettime(void *addr){
 }
 
 void mdelay(uint64_t ms){
-    uint64_t start_ticks = ticks;
+    uint64_t start_ticks = atomic_64_read(&ticks);
     uint64_t delta = ms * CLOCK_FREQ / 1000;
-    while (ticks - start_ticks < delta)
+    while (atomic_64_read(&ticks) - start_ticks < delta)
     {
         sys_yield();
     }

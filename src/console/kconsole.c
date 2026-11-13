@@ -141,8 +141,8 @@ static void sh_start(char *std_name){
         sys_close(fd);
     }
     char *argv[] = {NULL,NULL};
-    sys_execv("/root/os/bash",argv);
-    wb_printf("open /root/os/bash failed!!\n");
-    while (1){}
-    sys_exit(-1);
+    int ret = sys_execv("/root/os/bash",argv);
+    wb_printf("sys_execv /root/os/bash failed: %d\n", ret);
+    // Let sh_runner reap this child and retry after a transient load failure.
+    sys_exit(ret);
 }

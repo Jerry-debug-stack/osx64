@@ -8,20 +8,55 @@
 #include "view/view.h"
 #include "mm/mm.h"
 #include "lib/string.h"
+#include "lib/timer.h"
 
 static int check_type(hba_port_t *port);
-void start_cmd(hba_port_t *port);
-void stop_cmd(hba_port_t *port);
-static void init_command_fis_list(hba_mem_t *hbamem, int i);
-int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, char command, int slot, uint64_t pml4_vir);
+static int start_cmd(hba_port_t *port);
+static int stop_cmd(hba_port_t *port);
+static int init_command_fis_list(ahci_device_t *dev);
+static int ahci_wait_identify(hba_port_t *port);
+static void ahci_discard_device(ahci_device_t *dev);
+int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, uint8_t command, int slot, uint64_t pml4_vir);
 int find_cmdslot(hba_port_t *port);
 uint64_t ahci_device_uid(ahci_identify_t *data);
-static void ahci_register_block_device(ahci_device_t *adev);
+static int ahci_register_block_device(ahci_device_t *adev);
 static ahci_manager_t ahci_mgr;
 extern uint64_t *vir_ptable4;
 
 #define AHCI_PRDT_ENTRIES 8
 #define AHCI_PRDT_BYTES (AHCI_PRDT_ENTRIES * 4096)
+#define AHCI_PORT_FATAL_IS (HBA_PxIS_TFES | HBA_PxIS_HBFS | HBA_PxIS_HBDS | HBA_PxIS_IFS)
+#define AHCI_RECOVERY_POLL_US 100
+#define AHCI_RECOVERY_POLLS 10000
+#define AHCI_IDENTIFY_POLLS 100000
+
+static void ahci_finish_request(ahci_request_t *req, int status)
+{
+    req->status = status;
+    req->finished = 1;
+    wake_up_all(&req->wq);
+}
+
+/* -2 means DMA could still be active; callers must retain its buffers. */
+static int ahci_restart_port(hba_port_t *port)
+{
+    port->cmd &= ~HBA_PxCMD_ST;
+    int poll = 0;
+    while ((port->cmd & HBA_PxCMD_CR) && poll++ < AHCI_RECOVERY_POLLS)
+        hpet_udelay(AHCI_RECOVERY_POLL_US);
+    if (port->cmd & HBA_PxCMD_CR)
+        return -2;
+
+    port->serr = UINT32_MAX;
+    port->is = UINT32_MAX;
+    /* A busy device needs COMRESET, which is not yet supported here. */
+    if (port->tfd & (ATA_DEV_BUSY | ATA_DEV_DRQ))
+        return -1;
+    if ((port->ssts & 0xf) != HBA_PORT_DET_PRESENT)
+        return -1;
+    port->cmd |= HBA_PxCMD_ST;
+    return 0;
+}
 
 static void ahci_register_device(hba_mem_t *hba, int port_no)
 {
@@ -39,15 +74,25 @@ static void ahci_register_device(hba_mem_t *hba, int port_no)
         d->active[i] = NULL;
     }
 
-    ahci_mgr.count++;
-    init_command_fis_list(hba,port_no);
-    ahci_send(&hba->ports[port_no], 0, 1, &d->identify, COMMAND_IDENTIFY, 0, (uint64_t)vir_ptable4);
-    while (1) {
-        if ((hba->ports[port_no].ci & 1) == 0)
-            break;
+    if (init_command_fis_list(d)) {
+        wb_printf("[ AHCI  ] port %d command engine initialization failed\n", port_no);
+        ahci_discard_device(d);
+        return;
     }
+    hba->ports[port_no].serr = UINT32_MAX;
+    hba->ports[port_no].is = UINT32_MAX;
+    if (ahci_send(d->port, 0, 1, &d->identify, COMMAND_IDENTIFY, 0,
+                  (uint64_t)vir_ptable4) || ahci_wait_identify(d->port)) {
+        wb_printf("[ AHCI  ] port %d IDENTIFY failed\n", port_no);
+        ahci_discard_device(d);
+        return;
+    }
+    if (ahci_register_block_device(d)) {
+        ahci_discard_device(d);
+        return;
+    }
+    ahci_mgr.count++;
     wb_printf("[ AHCI  ] registered device at port %d\n", port_no);
-    ahci_register_block_device(d);
 }
 
 void *init_ahci_disk(int pcie_addr)
@@ -83,15 +128,53 @@ void ahci_kernel_thread(void) {
 
             spin_lock(&dev->lock);
 
+            if (dev->failed) {
+                while (!list_empty(&dev->req_queue)) {
+                    list_head_t *first = dev->req_queue.next;
+                    list_del_init(first);
+                    ahci_finish_request(container_of(first, ahci_request_t, list), -1);
+                }
+                spin_unlock(&dev->lock);
+                continue;
+            }
+
+            uint32_t port_status = dev->port->is;
+            uint32_t issued = dev->port->ci;
+            if (port_status & AHCI_PORT_FATAL_IS) {
+                uint32_t error_slot = (dev->port->cmd >> 8) & 31;
+                spin_unlock(&dev->lock);
+                wb_printf("[ AHCI  ] port %d error (is=%#x ci=%#x slot=%d)\n",
+                          dev->port_no, port_status, issued, error_slot);
+
+                /* Stop DMA before waking callers that own the transfer buffers. */
+                int restarted = ahci_restart_port(dev->port);
+                spin_lock(&dev->lock);
+                dev->failed = restarted != 0;
+                for (int s = 0; s < 32; s++) {
+                    ahci_request_t *req = dev->active[s];
+                    if (!req) continue;
+                    if (restarted == -2)
+                        continue;
+                    dev->active[s] = NULL;
+                    ahci_finish_request(req,
+                        (issued & (1U << s)) || (uint32_t)s == error_slot ? -1 : 0);
+                }
+                spin_unlock(&dev->lock);
+                if (restarted)
+                    wb_printf("[ AHCI  ] port %d recovery failed (is=%#x tfd=%#x)\n",
+                              dev->port_no, port_status, dev->port->tfd);
+                continue;
+            }
+            if (port_status)
+                dev->port->is = port_status;
+
             // 检查完成
             for (int s = 0; s < 32; s++) {
                 ahci_request_t *req = dev->active[s];
                 if (!req) continue;
-                if (!(dev->port->ci & (1 << s))) {
-                    req->finished = 1;
-                    req->status = 0;
+                if (!(issued & (1U << s))) {
                     dev->active[s] = NULL;
-                    wake_up_all(&req->wq);
+                    ahci_finish_request(req, 0);
                 }
             }
 
@@ -110,10 +193,8 @@ void ahci_kernel_thread(void) {
                     req->write ? COMMAND_WRITE_LBA48 : COMMAND_READ_LBA48,
                     s, req->cr3
                 ) != 0) {
-                    req->status = -1;
-                    req->finished = 1;
                     dev->active[s] = NULL;
-                    wake_up_all(&req->wq);
+                    ahci_finish_request(req, -1);
                 }
             }
             spin_unlock(&dev->lock);
@@ -139,6 +220,11 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count, void *buf, int
 
     // 将请求加入设备队列（受设备锁保护）
     spin_lock(&dev->lock);
+    if (dev->failed) {
+        spin_unlock(&dev->lock);
+        kfree(req);
+        return -1;
+    }
     spin_lock(&req->wq.lock);
     list_add_tail(&req->list, &dev->req_queue);
     spin_unlock(&dev->lock);
@@ -175,16 +261,72 @@ static int check_type(hba_port_t *port)
     }
 }
 
-static void init_command_fis_list(hba_mem_t *hbamem, int i)
+static int ahci_wait_cmd_clear(hba_port_t *port, uint32_t mask)
+{
+    for (int poll = 0; poll < AHCI_RECOVERY_POLLS; poll++) {
+        if (!(port->cmd & mask))
+            return 0;
+        hpet_udelay(AHCI_RECOVERY_POLL_US);
+    }
+    return (port->cmd & mask) ? -1 : 0;
+}
+
+static int ahci_wait_ready(hba_port_t *port)
+{
+    for (int poll = 0; poll < AHCI_IDENTIFY_POLLS; poll++) {
+        if (!(port->tfd & (ATA_DEV_BUSY | ATA_DEV_DRQ)))
+            return 0;
+        hpet_udelay(AHCI_RECOVERY_POLL_US);
+    }
+    return (port->tfd & (ATA_DEV_BUSY | ATA_DEV_DRQ)) ? -1 : 0;
+}
+
+static int ahci_wait_identify(hba_port_t *port)
+{
+    for (int poll = 0; poll < AHCI_IDENTIFY_POLLS; poll++) {
+        if (port->is & AHCI_PORT_FATAL_IS)
+            return -1;
+        if (!(port->ci & 1U))
+            return (port->tfd & ATA_DEV_ERR) ? -1 : 0;
+        hpet_udelay(AHCI_RECOVERY_POLL_US);
+    }
+    return -1;
+}
+
+static void ahci_discard_device(ahci_device_t *dev)
+{
+    if (dev->command_pages[0]) {
+        if (stop_cmd(dev->port)) {
+            /* The HBA may still DMA into these pages or identify. Keep this slot. */
+            dev->failed = 1;
+            ahci_mgr.count++;
+            wb_printf("[ AHCI  ] port %d could not stop; DMA memory retained\n",
+                      dev->port_no);
+            return;
+        }
+        dev->port->clb = dev->port->clbu = 0;
+        dev->port->fb = dev->port->fbu = 0;
+        for (int i = 0; i < 3; i++) {
+            if (dev->command_pages[i])
+                kfree(dev->command_pages[i]);
+        }
+    }
+    memset(dev, 0, sizeof(*dev));
+}
+
+static int init_command_fis_list(ahci_device_t *dev)
 {
     /*
     内存消耗：cmd_list :32*32=1024---|->4k
             received_fis:256-------|
             cmd_table:32*256=8192(2个4k)
     */
-    hba_port_t *port = &hbamem->ports[i];
-    stop_cmd(port);
-    char *addr = kmalloc(4096);
+    hba_port_t *port = dev->port;
+    if (stop_cmd(port))
+        return -1;
+    char *addr = dev->command_pages[0] = kmalloc(4096);
+    if (!addr)
+        return -1;
     memset(addr, 0, 4096);
     // cmd_list
     hba_cmd_header_t *cmd_list = (void *)addr;
@@ -194,14 +336,20 @@ static void init_command_fis_list(hba_mem_t *hbamem, int i)
     port->fb = (uint32_t)(uint64_t)(easy_linear2phy(addr) + 1024);
     port->fbu = (uint32_t)(((uint64_t)easy_linear2phy(addr) + 1024) >> 32);
     // cmd_table and prdt
-    hba_cmd_tbl_t *cmd_table = kmalloc(4096);
+    hba_cmd_tbl_t *cmd_table = dev->command_pages[1] = kmalloc(4096);
+    if (!cmd_table)
+        return -1;
+    memset(cmd_table, 0, 4096);
     for (int i = 0; i < 16; i++)
     {
         cmd_list[i].ctba = (uint32_t)(uint64_t)easy_linear2phy(cmd_table + i);
         cmd_list[i].ctbau = (uint32_t)((uint64_t)easy_linear2phy(cmd_table + i) >> 32);
         cmd_list[i].prdtl = 8;
     }
-    cmd_table = kmalloc(4096);
+    cmd_table = dev->command_pages[2] = kmalloc(4096);
+    if (!cmd_table)
+        return -1;
+    memset(cmd_table, 0, 4096);
     for (int i = 0; i < 16; i++)
     {
         cmd_list[i + 16].ctba = (uint32_t)(uint64_t)easy_linear2phy(cmd_table + i);
@@ -209,48 +357,40 @@ static void init_command_fis_list(hba_mem_t *hbamem, int i)
         cmd_list[i + 16].prdtl = 8;
     }
     __asm__ __volatile__("mfence");
-    start_cmd(port);
+    return start_cmd(port);
 }
 
-// Start command engine
-void start_cmd(hba_port_t *port)
+/* FRE must precede ST; ST requires CR=0 and a ready device. */
+static int start_cmd(hba_port_t *port)
 {
-    // Wait until CR (bit15) is cleared
-    while (port->cmd & HBA_PxCMD_CR)
-        ;
-    // Set FRE (bit4) and ST (bit0)
+    if (ahci_wait_cmd_clear(port, HBA_PxCMD_CR))
+        return -1;
     port->cmd |= HBA_PxCMD_FRE;
+    if (ahci_wait_ready(port))
+        return -1;
+    if ((port->ssts & 0xf) != HBA_PORT_DET_PRESENT)
+        return -1;
     port->cmd |= HBA_PxCMD_ST;
+    return 0;
 }
 
-// Stop command engine
-void stop_cmd(hba_port_t *port)
+/* Stop command DMA before disabling FIS reception or moving its memory. */
+static int stop_cmd(hba_port_t *port)
 {
-    // Clear ST (bit0)
     port->cmd &= ~HBA_PxCMD_ST;
-    // Clear FRE (bit4)
+    if (ahci_wait_cmd_clear(port, HBA_PxCMD_CR))
+        return -1;
     port->cmd &= ~HBA_PxCMD_FRE;
-    // Wait until FR (bit14), CR (bit15) are cleared
-    while (1)
-    {
-        if (port->cmd & HBA_PxCMD_FR)
-            continue;
-        if (port->cmd & HBA_PxCMD_CR)
-            continue;
-        break;
-    }
+    return ahci_wait_cmd_clear(port, HBA_PxCMD_FR);
 }
 
-int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, char command, int slot, uint64_t pml4_vir)
+int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, uint8_t command, int slot, uint64_t pml4_vir)
 {
     uint64_t remaining = (uint64_t)count * 512;
     uint64_t addr = (uint64_t)buf;
     if (slot < 0 || slot >= 32 || !count ||
         remaining + (addr & 0xfff) > AHCI_PRDT_BYTES)
         return -1;
-    port->is = (uint32_t)-1; // Clear pending interrupt bits
-    int spin = 0;            // Spin lock timeout counter
-
     hba_cmd_header_t *cmdheader = easy_phy2linear(port->clb | ((uint64_t)port->clbu << 32));
     cmdheader += slot;
     cmdheader->cfl = sizeof(fis_reg_h2d_t) / sizeof(uint32_t); // Command FIS size
@@ -290,12 +430,12 @@ int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, char 
     cmdfis->countl = count & 0xFF;
     cmdfis->counth = (count >> 8) & 0xFF;
     __asm__ __volatile__("mfence");
-    // The below loop waits until the port is no longer busy before issuing a new command
-    while ((port->tfd & (ATA_DEV_BUSY | ATA_DEV_DRQ)) && spin < 1000000)
-        spin++;
-    if (spin == 1000000)
+    /* Only initial IDENTIFY needs the device-ready check. Ordinary commands
+       may wait in PxCI while the HBA executes an earlier non-queued command. */
+    if (command == COMMAND_IDENTIFY && ahci_wait_ready(port))
         return -1;
-    port->ci |= 1 << slot; // Issue command
+    /* PxCI is write-one-to-set: do not rewrite bits the HBA may clear. */
+    port->ci = 1U << slot;
     __asm__ __volatile__("mfence");
     return 0;
 }
@@ -407,9 +547,13 @@ static int ahci_block_write(block_device_t *bdev,uint64_t lba,uint32_t count,con
     return ahci_block_transfer(bdev, lba, count, (void *)buffer, 1);
 }
 
-static void ahci_register_block_device(ahci_device_t *adev)
+static int ahci_register_block_device(ahci_device_t *adev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
+    if (!bdev) {
+        wb_printf("[ AHCI  ] failed to allocate block device\n");
+        return -1;
+    }
     bdev->total_blocks = adev->identify.lba_sectors_48;
     bdev->block_size = 512;
     bdev->private_data = adev;
@@ -418,5 +562,10 @@ static void ahci_register_block_device(ahci_device_t *adev)
     bdev->read  = ahci_block_read;
     bdev->write = ahci_block_write;
 
-    block_register(bdev,false);
+    if (block_register(bdev,false)) {
+        wb_printf("[ AHCI  ] failed to register block device\n");
+        kfree(bdev);
+        return -1;
+    }
+    return 0;
 }

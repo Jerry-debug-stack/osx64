@@ -237,7 +237,12 @@ static bool alloc_logic_cpu_id(void) {
 }
 
 uint32_t get_logic_cpu_id(void){
-    uint32_t apic_id = get_apic_id();
+    /* MADT type-0 entries contain 8-bit xAPIC IDs. Read the processor's
+     * initial ID from CPUID, independent of the local APIC MMIO mapping. */
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx),
+                         "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    uint32_t apic_id = ebx >> 24;
     for (uint32_t i = 0; i < cpus->total_num; i++)
     {
         if(cpus->physic_apic_id[i] == apic_id)

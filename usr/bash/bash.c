@@ -80,6 +80,10 @@ int main(UNUSED char* argv[])
     name[0] = 0;
     char* buffer = malloc(1024);
     char* path = malloc(256);
+    if (!buffer || !path) {
+        printf("shell: out of memory\n");
+        exit(1);
+    }
     buffer[1023] = 0;
     struct command_line cmd;
     int ret;
@@ -91,6 +95,7 @@ int main(UNUSED char* argv[])
         {
             ret = read(0,buffer,1023);
         }
+        buffer[ret] = '\0';
         ret = parse_command(buffer, &cmd);
         if (ret == -1)
             printf("syntax error!\n");
@@ -99,6 +104,7 @@ int main(UNUSED char* argv[])
             if (ret != 0)
                 __asm__ __volatile__("nop" :::);
         }
+        free_command(&cmd);
     }
     exit(0);
 }
@@ -186,6 +192,10 @@ static int bash_ls(UNUSED char* argv[], int length)
             return -1;
         }
         dirent_t *dir = malloc(4096); 
+        if (!dir) {
+            close(fd);
+            return -1;
+        }
 
         while (1) {
             int ret = getdent(fd,dir,4096);
@@ -199,6 +209,7 @@ static int bash_ls(UNUSED char* argv[], int length)
             }
         }
         printf("\n");
+        free(dir);
         close(fd);
         return 0;
     } else {
@@ -289,14 +300,16 @@ static int bash_cat(char* argv[], int length)
             printf("Open failed\n");
             return -1;
         } else {
-            char buffer[128];
+            char buffer[129];
             int size = read(fd, &buffer[0], 128);
             if (size < 0) {
                 printf("read failed\n");
-            } else if (size > 0)
+            } else if (size > 0) {
+                buffer[size] = '\0';
                 printf("content:\n%s\n", &buffer[0]);
-            else
+            } else {
                 printf("\n");
+            }
             close(fd);
             return 0;
         }
@@ -364,7 +377,7 @@ static int copy_file(const char *src, const char *dst) {
         ssize_t remaining = bytes_read;
         while (remaining > 0) {
             bytes_written = write(dst_fd, p, remaining);
-            if (bytes_written < 0) {
+            if (bytes_written <= 0) {
                 printf("cp: write error\n");
                 close(src_fd);
                 close(dst_fd);
@@ -641,6 +654,7 @@ static int bash_file_info(char* argv[], int length){
             printf("type:unknown\n");
             break;
         }
+        close(fd);
         return 0;
     }
 }
@@ -737,6 +751,10 @@ static int parse_command(const char* input, struct command_line* cmd)
             arg_index++;
 
         } else {
+            if (*p == '>' || *p == '<' || *p == '&') {
+                free_command(cmd);
+                return -1;
+            }
             // 处理普通参数
             const char* start = p;
             while (*p && !is_whitespace(*p) && *p != '>' && *p != '<' && *p != '&') {
@@ -768,7 +786,7 @@ static int parse_command(const char* input, struct command_line* cmd)
     }
 
     // 设置参数列表的结束标记
-    if (arg_index < MAX_ARGS) {
+    if (arg_index > 0 && arg_index < MAX_ARGS) {
         cmd->args[arg_index - 1] = NULL;
     }
 

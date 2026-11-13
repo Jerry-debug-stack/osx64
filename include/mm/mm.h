@@ -9,7 +9,7 @@ void put_page_4k(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint
 void __put_page_4k_locked(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint8_t type, uint64_t usr_define);
 int exist_page_4k(uint64_t vir_addr, uint64_t ptable_vir);
 void rm_page_4k(uint64_t vir_addr, uint64_t ptable_vir);
-void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir);
+void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint64_t flags);
 
 void free_ptable_and_mem(uint64_t pml4_vir);
 void copy_pagetable_and_mem(uint64_t dest,uint64_t source);

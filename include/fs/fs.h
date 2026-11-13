@@ -116,6 +116,7 @@ typedef struct super_operations {
 
 typedef struct inode_operations {
     /* 目录操作 */
+    /* lookup: 0 找到，1 不存在，-1 读取或分配失败。 */
     int (*lookup)(struct inode *dir, struct dentry *dentry);
     int (*create)(struct inode *dir, struct dentry *dentry, int mode);
     int (*unlink)(struct inode *dir, struct dentry *dentry);
@@ -126,6 +127,10 @@ typedef struct inode_operations {
     /* 属性修改 */
     int (*setattr)(struct inode *inode, struct iattr *attr);
 } inode_operations_t;
+
+#define VFS_LOOKUP_FOUND    0
+#define VFS_LOOKUP_MISSING  1
+#define VFS_LOOKUP_ERROR   -1
 
 typedef struct file_operations {
     int     (*open)(struct inode *inode, struct file *file);
@@ -178,8 +183,10 @@ static inline void getin_cwd(dentry_t *dentry){
     dentry_get(dentry);
 }
 static inline void exit_cwd(dentry_t *dentry){
+    /* Keep the mount busy through dentry_put, which may free dentry. */
+    super_block_t *sb = dentry->in_mnt;
     dentry_put(dentry);
-    sb_put(dentry->in_mnt);
+    sb_put(sb);
 }
 dentry_t *dentry_create(const char *name,inode_t *inode);
 

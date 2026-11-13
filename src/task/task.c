@@ -427,8 +427,7 @@ static void free_task(pcb_t *task){
     }
     // close cwd
     if (task->cwd) {
-        sb_put(task->cwd->in_mnt);
-        dentry_put(task->cwd);
+        exit_cwd(task->cwd);
     }
 
     if (task->name)

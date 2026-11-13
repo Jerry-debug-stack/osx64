@@ -2,6 +2,7 @@
 #include "lib/string.h"
 #include "mm/page_pool.h"
 #include "multiboot.h"
+#include "machine/apic.h"
 
 /// @brief memory reference table：定义在加载部分的尾部
 extern uint8_t _mrt_start[];
@@ -117,9 +118,15 @@ static void set_mrt_table(void)
 static void set_kernel_area(void)
 {
     uint64_t max = (mm.hpa + 0x1fffff) >> TABLE_LEVEL_3_BITS;
+    uint64_t lapic_page = local_apic_physical_address() & ~UINT64_C(0x1fffff);
+    uint64_t ioapic_page = PHYSIC_ADDR_IO_APIC & ~UINT64_C(0x1fffff);
     for (uint64_t i = 0; i < max; i++) {
         uint64_t addr = i << TABLE_LEVEL_3_BITS;
-        put_page_2M(addr, (uint64_t)easy_phy2linear(addr), (uint64_t)vir_ptable4);
+        uint64_t flags = PAGE_KERNEL_2M;
+        /* These MMIO pages must not acquire a cacheable direct-map alias. */
+        if (addr == lapic_page || addr == ioapic_page)
+            flags |= PAGE_LEVEL_CACHE_DISABLE | PAGE_WRITE_THROUGH;
+        put_page_2M(addr, (uint64_t)easy_phy2linear(addr), (uint64_t)vir_ptable4, flags);
     }
     for (uint32_t i = SLAB_START_ID_IN_PML4; i < SLAB_START_ID_IN_PML4 + NUMBER_OF_OTHER_IN_PML4; i++) {
         uint64_t phy = alloc_page_4k();
@@ -357,7 +364,7 @@ void rm_page_4k(uint64_t vir_addr, uint64_t ptable_vir)
     invlpg_tlb(vir_addr);
 }
 
-void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir)
+void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint64_t flags)
 {
     if ((vir_addr & 0x1fffff) || (phy_addr & 0x1fffff)) {
         halt();
@@ -383,7 +390,7 @@ void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir)
             ptable = easy_phy2linear(temp);
         }
     }
-    ptable[layer[2]] = phy_addr | PAGE_KERNEL_2M;
+    ptable[layer[2]] = phy_addr | flags;
     invlpg_tlb(vir_addr);
 }
 

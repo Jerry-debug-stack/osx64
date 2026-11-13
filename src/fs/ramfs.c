@@ -149,7 +149,7 @@ static int ramfs_lookup(inode_t *dir, dentry_t *dentry) {
         }
     }
     spin_unlock(&dir_node->lock);
-    return -1;
+    return VFS_LOOKUP_MISSING;
 }
 
 static int ramfs_create(inode_t *dir, dentry_t *dentry, int mode) {

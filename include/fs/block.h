@@ -54,6 +54,8 @@ typedef struct {
     spin_list_head_t device_list;
 } block_manager_t;
 
+/* On failure the device is unpublished and remains owned by the caller.
+ * locked means the caller already holds the VFS mount and namespace write locks. */
 int block_register(block_device_t* dev,bool locked);
 int block_unregister(block_device_t *dev);
 int mbr_scan(block_device_t* disk,bool locked);

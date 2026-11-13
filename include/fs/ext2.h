@@ -183,6 +183,7 @@ typedef struct ext2_group_desc_cache {
     uint8_t *inode_bitmap;           // inode位图缓存（可选）
     mutex_t block_lock;    // 保护块位图及块分配
     mutex_t inode_lock;    // 保护 inode 位图及 inode 分配
+    mutex_t inode_table_lock; // 保护 inode 表块的读改写事务
 } ext2_group_desc_cache_t;
 
 typedef struct ext2_fs_info {
@@ -191,6 +192,8 @@ typedef struct ext2_fs_info {
     uint32_t inode_size;
     uint32_t group_count;
     ext2_group_desc_cache_t *group_descs;
+    mutex_t free_count_lock; // 块组锁之后取得；保护跨组空闲计数的读改写
+    rwlock_t sync_gate; // 位图更新持读锁；同步元数据持写锁
 } ext2_fs_info_t;
 
 /*

@@ -99,7 +99,7 @@ void *slab_alloc(uint32_t size)
     }
     for (uint32_t i = 0; i < 2; i++)
     {
-        SLAB_INFO *info = (SLAB_INFO *)&slab_info[5 + i];
+        const SLAB_INFO *info = &slab_info[5 + i];
         if (size <= info->size)
         {
             SLAB_MIDDLE *slab = mm.mnfslab[i];
@@ -135,7 +135,8 @@ void *slab_alloc(uint32_t size)
                         current = current->next;
                     }
                 }
-                mm.mnfslab[i] = current = kmalloc(sizeof(SLAB_MIDDLE));
+                /* slab_alloc runs under mm.lock; kmalloc would lock it again. */
+                mm.mnfslab[i] = current = slab_alloc(sizeof(SLAB_MIDDLE));
                 memset(current, 0, sizeof(SLAB_MIDDLE));
                 current->past = last;
                 last->next = current;
@@ -201,7 +202,7 @@ uint8_t slab_free(void *vir_addr){
         }
         for (uint64_t i = 0; i < 2; i++)
         {
-            SLAB_INFO *info = (SLAB_INFO *)&slab_info[i + 5];
+            const SLAB_INFO *info = &slab_info[i + 5];
             if (addr < info->area_start_addr + (1UL << 39))
             {
                 if ((addr - info->area_start_addr) % info->size)
@@ -286,7 +287,10 @@ uint64_t mem_linear2phy_get(uint64_t addr, uint64_t cr3)
             goto reget;
         return (ptable[level4] & 0xFFFFFFFFFFFFF000) + offset;
     reget:
-        uint64_t phy = (uint64_t)easy_linear2phy(kmalloc(4096));
+        void *page = kmalloc(4096);
+        /* DMA may touch only part of this newly exposed user page. */
+        memset(page, 0, 4096);
+        uint64_t phy = (uint64_t)easy_linear2phy(page);
         put_page_4k(phy,addr & 0xFFFFFFFFFFFFF000,cr3,1);
         return phy + offset;
     }

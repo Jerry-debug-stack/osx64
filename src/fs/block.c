@@ -10,6 +10,7 @@
 #include "const.h"
 
 static block_manager_t block_mgr;
+extern vfs_manager_t vfs_mgr;
 
 static int block_file_open(UNUSED struct inode *inode,UNUSED struct file *file);
 static int block_file_release(UNUSED struct inode *inode,UNUSED struct file *file);
@@ -30,7 +31,7 @@ struct file_operations block_file_ops = {
 static inline void disk_index_to_name(uint64_t index, char *buf);
 static inline uint64_t alloc_block_id(void);
 static inline uint64_t alloc_device_id(void);
-static void load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int index,bool locked);
+static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int index,bool locked);
 static bool valid_partition_range(block_device_t *disk,uint64_t start,uint64_t count);
 
 void init_block(void)
@@ -44,30 +45,53 @@ void init_block(void)
 int block_register(block_device_t *dev,bool locked)
 {
     dev->id = alloc_block_id();
+    dev->fs_dentry = NULL;
     INIT_LIST_HEAD(&dev->global_list);
-    uint8_t intr = io_cli();
-    spin_list_add_tail(&dev->global_list, &block_mgr.block_list);
     if (dev->type == BLOCK_DISK)
     {
         real_device_t *real_device = (real_device_t *)dev;
         spin_list_init(&real_device->childs);
         INIT_LIST_HEAD(&real_device->device_list_item);
-        spin_list_add_tail(&real_device->device_list_item, &block_mgr.device_list);
         char buf[18];
         disk_index_to_name(alloc_device_id(), &buf[0]);
         sprintf(&dev->name[0], "sd%s", 18, &buf[0]);
-        io_set_intr(intr);
-        wb_printf("[ BLOCK ] block device %lu named %s registered (%lu blocks)\n", dev->id, &dev->name[0], dev->total_blocks);
     }
     else
     {
         partition_t *partition = (partition_t *)dev;
-        real_device_t *real_device = (real_device_t *)partition->parent;
         INIT_LIST_HEAD(&partition->childs_list_item);
-        spin_list_add_tail(&partition->childs_list_item, &real_device->childs);
-        io_set_intr(intr);
     }
-    devfs_block_register(dev->name,O_RDWR,&block_file_ops,dev,DENTRY_BLOCK_DEV,locked);
+
+    if (!locked) {
+        write_lock(&vfs_mgr.mount_lock);
+        write_lock(&vfs_mgr.namespace_lock);
+    }
+    int ret = devfs_block_register(dev->name,O_RDWR,&block_file_ops,dev,DENTRY_BLOCK_DEV,true);
+    if (ret) {
+        if (!locked) {
+            write_unlock(&vfs_mgr.namespace_lock);
+            write_unlock(&vfs_mgr.mount_lock);
+        }
+        return ret;
+    }
+
+    uint8_t intr = io_cli();
+    spin_list_add_tail(&dev->global_list, &block_mgr.block_list);
+    if (dev->type == BLOCK_DISK) {
+        real_device_t *real_device = (real_device_t *)dev;
+        spin_list_add_tail(&real_device->device_list_item, &block_mgr.device_list);
+    } else {
+        partition_t *partition = (partition_t *)dev;
+        real_device_t *real_device = (real_device_t *)partition->parent;
+        spin_list_add_tail(&partition->childs_list_item, &real_device->childs);
+    }
+    io_set_intr(intr);
+    if (!locked) {
+        write_unlock(&vfs_mgr.namespace_lock);
+        write_unlock(&vfs_mgr.mount_lock);
+    }
+    if (dev->type == BLOCK_DISK)
+        wb_printf("[ BLOCK ] block device %lu named %s registered (%lu blocks)\n", dev->id, &dev->name[0], dev->total_blocks);
     return 0;
 }
 
@@ -76,7 +100,11 @@ int block_unregister(block_device_t *dev){
         return -1;
     }else{
         partition_t *partition = (partition_t *)dev;
-        list_del(&partition->childs_list_item);
+        real_device_t *parent = (real_device_t *)partition->parent;
+        spin_list_del_init(&dev->global_list, &block_mgr.block_list);
+        spin_list_del_init(&partition->childs_list_item, &parent->childs);
+        if (partition->uuid)
+            kfree(partition->uuid);
         kfree(dev);
         return 0;
     }
@@ -210,7 +238,7 @@ int write_uuid(partition_t *part, char uuid[37]){
     switch (part->part_type)
     {
     case PARTITION_LINUX:
-        int ret = ext2_write_uuid(part, (void *)uuid);
+        int ret = ext2_write_uuid(part, new_uuid);
         if (!ret){
             if (part->uuid)
                 kfree(part->uuid);
@@ -226,16 +254,18 @@ int write_uuid(partition_t *part, char uuid[37]){
     }
 }
 
-static void load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int index,bool locked)
+static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int index,bool locked)
 {
     if (ent->sector_count == 0)
-        return;
+        return 0;
     if (!valid_partition_range(disk, ent->start_lba, ent->sector_count)) {
         wb_printf("[  MBR  ] ignoring invalid primary partition %d\n", index + 1);
-        return;
+        return 0;
     }
 
     partition_t* part = kmalloc(sizeof(partition_t));
+    if (!part)
+        return -1;
     memset(part, 0, sizeof(partition_t));
 
     part->parent       = disk;
@@ -255,7 +285,11 @@ static void load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int ind
 
     sprintf(&part->device.name[0],"%s%d",18,&part->parent->name[0],index + 1);
 
-    block_register(&part->device,locked);
+    if (block_register(&part->device,locked)) {
+        wb_printf("[  MBR  ] failed to register primary partition %d\n", index + 1);
+        kfree(part);
+        return -1;
+    }
 
     read_uuid(part);
 
@@ -266,6 +300,7 @@ static void load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int ind
         ent->type,
         part->uuid ? part->uuid : "unknown"
     );
+    return 0;
 }
 
 static int is_extended_type(uint8_t type)
@@ -280,7 +315,7 @@ static bool valid_partition_range(block_device_t *disk,uint64_t start,uint64_t c
         count <= disk->total_blocks - start;
 }
 
-static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext_sectors,bool locked)
+static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext_sectors,bool locked)
 {
     _Alignas(2) uint8_t buffer[512];
     uint64_t current_ebr = ext_base_lba;
@@ -291,20 +326,20 @@ static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ex
     {
         if (safety++ > 32) {
             wb_printf("[  MBR  ] extended chain too long, abort\n");
-            return;
+            return -1;
         }
         if (current_ebr >= ext_end) {
             wb_printf("[  MBR  ] EBR outside extended partition\n");
-            return;
+            return -1;
         }
         if (disk->read(disk, current_ebr, 1, buffer) != 0) {
             wb_printf("[  MBR  ] failed reading EBR\n");
-            return;
+            return -1;
         }
         mbr_t* ebr = (mbr_t*)buffer;
         if (ebr->signature != MBR_SIGNATURE) {
             wb_printf("[  MBR  ] invalid EBR signature\n");
-            return;
+            return -1;
         }
         mbr_entry_t* part_entry = &ebr->entry[0];
         mbr_entry_t* next_entry = &ebr->entry[1];
@@ -321,6 +356,8 @@ static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ex
             }
 
             partition_t* part = kmalloc(sizeof(partition_t));
+            if (!part)
+                return -1;
             memset(part, 0, sizeof(partition_t));
 
             part->parent       = disk;
@@ -338,7 +375,11 @@ static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ex
             part->device.write        = partition_write;
             part->device.private_data = part;
             sprintf(part->device.name,"%s%d",(uint32_t)sizeof(part->device.name),disk->name,partition_number);
-            block_register(&part->device,locked);
+            if (block_register(&part->device,locked)) {
+                wb_printf("[  MBR  ] failed to register logical partition %d\n", partition_number);
+                kfree(part);
+                return -1;
+            }
 
             read_uuid(part);
 
@@ -361,10 +402,11 @@ static void scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ex
             next_entry->start_lba >= ext_sectors ||
             next_entry->sector_count > ext_sectors - next_entry->start_lba) {
             wb_printf("[  MBR  ] invalid next EBR link\n");
-            return;
+            return -1;
         }
         current_ebr = (uint64_t)ext_base_lba + next_entry->start_lba;
     }
+    return 0;
 }
 
 void read_partitions(void){
@@ -397,6 +439,15 @@ int mbr_scan(block_device_t* disk,bool locked)
             return -1;
         }
     }
+    /* Partition registration publishes devfs nodes as it scans. Keep VFS
+     * readers out until the scan either succeeds or removes its new nodes. */
+    if (!locked) {
+        write_lock(&vfs_mgr.mount_lock);
+        write_lock(&vfs_mgr.namespace_lock);
+    }
+    real_device_t *real = (real_device_t *)disk;
+    list_head_t *old_tail = real->childs.list.prev;
+    int ret = 0;
     for (int i = 0; i < MBR_PART_COUNT; i++) {
         mbr_entry_t* ent = &mbr->entry[i];
         if (ent->type == 0)
@@ -407,13 +458,37 @@ int mbr_scan(block_device_t* disk,bool locked)
                 continue;
             }
             wb_printf("[  MBR  ] extended found at %u\n",ent->start_lba);
-            scan_extended(disk, ent->start_lba, ent->sector_count, locked);
+            if (scan_extended(disk, ent->start_lba, ent->sector_count, true)) {
+                ret = -1;
+                break;
+            }
         }
         else {
-            load_primary_partition(disk, ent, i,locked);
+            if (load_primary_partition(disk, ent, i, true)) {
+                ret = -1;
+                break;
+            }
         }
     }
-    return 0;
+    if (ret) {
+        /* Existing children precede old_tail; only this scan's additions
+         * belong to the rollback. block_unregister also releases the UUID. */
+        list_head_t *pos = old_tail->next;
+        while (pos != &real->childs.list) {
+            list_head_t *next = pos->next;
+            partition_t *part = container_of(pos, partition_t, childs_list_item);
+            if (__devfs_unregister_locked(part->device.name) != 0 ||
+                block_unregister(&part->device) != 0)
+                wb_printf("[  MBR  ] failed to roll back partition %s\n",
+                          part->device.name);
+            pos = next;
+        }
+    }
+    if (!locked) {
+        write_unlock(&vfs_mgr.namespace_lock);
+        write_unlock(&vfs_mgr.mount_lock);
+    }
+    return ret;
 }
 
 extern char rootuuid[37];

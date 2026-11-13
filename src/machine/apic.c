@@ -22,7 +22,7 @@ static uint64_t read_io_apic(uint64_t Register);
 
 uint64_t intr_handler[IO_APIC_IRQ_COUNT];
 
-static uint32_t* get_local_apic_address(void) {
+uint64_t local_apic_physical_address(void) {
     uint64_t msr_value;
     uint64_t phys_addr;
     uint32_t low, high;
@@ -34,11 +34,11 @@ static uint32_t* get_local_apic_address(void) {
     } else {
         phys_addr = msr_value & APIC_BASE_MASK;
     }
-    return (uint32_t*)easy_phy2linear(phys_addr);
+    return phys_addr;
 }
 
 void init_apic_ap(){
-    LocalAPIC = get_local_apic_address();
+    LocalAPIC = (volatile uint32_t*)easy_phy2linear(local_apic_physical_address());
     uint32_t a, b, c, d;
     /* Local APIC */
     __asm__ __volatile__("cpuid;" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "0"(0), "2"(1));

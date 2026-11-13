@@ -331,6 +331,12 @@ typedef struct {
 
 #define ATA_DEV_BUSY 0x80
 #define ATA_DEV_DRQ 0x08
+#define ATA_DEV_ERR 0x01
+
+#define HBA_PxIS_TFES (1U << 30)
+#define HBA_PxIS_HBFS (1U << 29)
+#define HBA_PxIS_HBDS (1U << 28)
+#define HBA_PxIS_IFS  (1U << 27)
 
 #define HBA_PORT_IPM_ACTIVE 1
 #define HBA_PORT_DET_PRESENT 3
@@ -370,6 +376,8 @@ typedef struct {
     hba_mem_t* hba;
     hba_port_t* port;
     uint8_t port_no;
+    uint8_t failed;                 // Port could not be restarted after an error
+    void *command_pages[3];         // Command list/FIS page and two table pages
     list_head_t req_queue;            // 等待处理的请求队列（链表头）
     ahci_request_t* active[32];       // 每个 slot 当前正在执行的请求
     spinlock_t lock;                  // 保护设备所有数据

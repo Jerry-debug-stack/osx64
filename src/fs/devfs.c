@@ -92,7 +92,7 @@ struct super_operations devfs_super_ops = {
 
 static int devfs_lookup(UNUSED struct inode *dir, UNUSED struct dentry *dentry)
 {
-    return -1;
+    return VFS_LOOKUP_MISSING;
 }
 
 static int devfs_create(UNUSED struct inode *dir, UNUSED struct dentry *dentry, UNUSED int mode)

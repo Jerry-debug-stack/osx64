@@ -4,6 +4,11 @@
 #include "mm/mm.h"
 #include "lib/string.h"
 
+static bool ext2_uuid_super_valid(const uint8_t *buf) {
+    return buf[EXT2_MAGIC_OFFSET] == (EXT2_SUPER_MAGIC & 0xff) &&
+           buf[EXT2_MAGIC_OFFSET + 1] == (EXT2_SUPER_MAGIC >> 8);
+}
+
 static void uuid_to_string(uint8_t *uuid, char *out) {
     // 十六进制字符表
     const char hex[] = "0123456789abcdef";
@@ -33,14 +38,17 @@ void ext2_read_uuid(partition_t *part){
         return;
     if (partition_read(&part->device,2,2,buf))
         goto end;
-    uint16_t magic = *(uint16_t *)(buf + EXT2_MAGIC_OFFSET);
-    if (magic != EXT2_SUPER_MAGIC)
+    if (!ext2_uuid_super_valid(buf))
         goto end;
     uint8_t *uuid = buf + EXT2_UUID_OFFSET;
-    part->uuid = kmalloc(37);
-    if (!part->uuid)
+    char *new_uuid = kmalloc(37);
+    if (!new_uuid)
         goto end;
-    uuid_to_string(uuid,part->uuid);
+    uuid_to_string(uuid,new_uuid);
+    char *old_uuid = part->uuid;
+    part->uuid = new_uuid;
+    if (old_uuid)
+        kfree(old_uuid);
 end:
     kfree(buf);
     return;
@@ -54,7 +62,13 @@ static int uuid_hex_digit(char c) {
 }
 
 static int uuid_from_string(const char *str, uint8_t *uuid) {
-    if (!str || str[36] != '\0')
+    if (!str)
+        return -1;
+    for (int pos = 0; pos < 36; pos++) {
+        if (str[pos] == '\0')
+            return -1;
+    }
+    if (str[36] != '\0')
         return -1;
     int i = 0;
     for (int j = 0; j < 16; j++) {
@@ -82,8 +96,7 @@ int ext2_write_uuid(partition_t *part, const char *uuid_str) {
     }
 
     // 验证是否为 ext2 超级块
-    uint16_t magic = *(uint16_t *)(buf + EXT2_MAGIC_OFFSET);
-    if (magic != EXT2_SUPER_MAGIC) {
+    if (!ext2_uuid_super_valid(buf)) {
         kfree(buf);
         return -1;
     }

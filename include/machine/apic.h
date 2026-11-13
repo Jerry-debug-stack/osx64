@@ -8,6 +8,8 @@
 #define APIC_BASE_MASK 0xFFFFFF000ULL
 #define MSR_IA32_APIC_BASE 0x1B
 
+uint64_t local_apic_physical_address(void);
+
 #define LocalAPICId 8
 #define LocalAPICVersion 12
 #define TPR 32
