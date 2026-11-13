@@ -189,6 +189,10 @@ typedef struct usb_device {
     uint8_t hub_interrupt_interval;
     uint16_t hub_interrupt_packet;
     uint8_t hub_interrupt_toggle;
+    uint8_t hub_status_uncertain; /* lost power, over-current or failed status */
+    uint64_t hub_status_retry_after;
+    uint8_t hub_status_polling; /* interrupt endpoint failed; poll via control */
+    uint64_t hub_status_poll_after;
     uint64_t hub_retry_after[USB_HUB_MAX_PORTS];
     uint8_t hub_failed_address[USB_HUB_MAX_PORTS];
     uint8_t hub_retired_addresses[USB_HUB_MAX_PORTS][UHCI_ADDRESS_BITMAP_BYTES];

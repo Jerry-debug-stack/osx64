@@ -684,6 +684,32 @@ static int uhci_hub_port_status(struct usb_device *hub, uint8_t port,
     return 0;
 }
 
+static int uhci_hub_local_status(struct usb_device *hub,
+                                 uint16_t *status, uint16_t *change)
+{
+    uint8_t setup[8] = {0xa0, USB_HUB_REQ_GET_STATUS, 0, 0,
+                        0, 0, 4, 0};
+    uint8_t data[4] = {0};
+    if (!status || !change ||
+        uhci_submit_control_request(hub->hc, hub->address,
+                                    hub->max_packet_size, setup,
+                                    data, 4, 1) != 4)
+        return -1;
+    *status = (uint16_t)data[0] | ((uint16_t)data[1] << 8);
+    *change = (uint16_t)data[2] | ((uint16_t)data[3] << 8);
+    return 0;
+}
+
+static int uhci_hub_clear_local_change(struct usb_device *hub,
+                                       uint16_t feature)
+{
+    uint8_t setup[8] = {0x20, USB_HUB_REQ_CLEAR_FEATURE,
+                        feature & 0xff, feature >> 8, 0, 0, 0, 0};
+    return uhci_submit_control_request(hub->hc, hub->address,
+                                       hub->max_packet_size, setup,
+                                       NULL, 0, 0);
+}
+
 static void uhci_attach_device(struct usb_device *dev, unsigned depth,
                                bool runtime);
 
@@ -721,9 +747,17 @@ static void uhci_scan_hub(struct usb_device *hub, unsigned depth,
             continue;
         }
 
+        hub->hub_retry_after[port - 1] =
+            atomic_64_read(&wall_clock_ticks) + CLOCK_FREQ;
+        if (!(status & USB_HUB_PORT_POWER) ||
+            (status & USB_HUB_PORT_OVER_CURRENT))
+            continue;
+
         mdelay(100); /* Debounce a port that was connected at startup. */
         if (uhci_hub_port_status(hub, port, &status, &change) != 0 ||
-            !(status & USB_HUB_PORT_CONNECTION))
+            !(status & USB_HUB_PORT_CONNECTION) ||
+            !(status & USB_HUB_PORT_POWER) ||
+            (status & USB_HUB_PORT_OVER_CURRENT))
             continue;
         if (uhci_hub_feature(hub, port, USB_HUB_REQ_SET_FEATURE,
                              USB_HUB_FEAT_PORT_RESET) != 0)
@@ -737,8 +771,11 @@ static void uhci_scan_hub(struct usb_device *hub, unsigned depth,
             if ((change & USB_HUB_PORT_RESET) &&
                 !(status & USB_HUB_PORT_RESET)) {
                 ready = (status & (USB_HUB_PORT_CONNECTION |
-                                   USB_HUB_PORT_ENABLE)) ==
-                        (USB_HUB_PORT_CONNECTION | USB_HUB_PORT_ENABLE);
+                                   USB_HUB_PORT_ENABLE |
+                                   USB_HUB_PORT_POWER)) ==
+                        (USB_HUB_PORT_CONNECTION | USB_HUB_PORT_ENABLE |
+                         USB_HUB_PORT_POWER) &&
+                        !(status & USB_HUB_PORT_OVER_CURRENT);
                 break;
             }
         }
@@ -881,28 +918,95 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
 {
     if (depth >= 4)
         return;
+    uint64_t now = atomic_64_read(&wall_clock_ticks);
+    if (hub->hub_status_uncertain && now < hub->hub_status_retry_after)
+        return;
+    bool fallback_due = hub->hub_status_polling &&
+                        now >= hub->hub_status_poll_after;
+    bool was_polling = hub->hub_status_polling;
     uint8_t bitmap[USB_HUB_BITMAP_BYTES] = {0};
     uint8_t length = (hub->hub_ports + 1 + 7) / 8;
-    int changed = uhci_hub_status_once(hub, bitmap, length);
-    if (changed < 0 && changed != -2)
-        return;
+    int changed = (hub->hub_status_uncertain ||
+                   (was_polling && !fallback_due)) ? -2 :
+                  uhci_hub_status_once(hub, bitmap, length);
+    if (changed < 0 && changed != -2) {
+        hub->hub_status_polling = 1;
+        fallback_due = true;
+        if (!was_polling)
+            wb_printf("[ UHCI  ] hub %d status interrupt failed; polling ports\n",
+                      hub->address);
+    } else if (changed > 0) {
+        hub->hub_status_polling = 0;
+        if (was_polling)
+            wb_printf("[ UHCI  ] hub %d status interrupt restored\n",
+                      hub->address);
+    }
+    if (fallback_due)
+        hub->hub_status_poll_after = now + CLOCK_FREQ;
+
+    bool force_scan = fallback_due || (was_polling && changed > 0);
+    if (hub->hub_status_uncertain ||
+        force_scan || (changed > 0 && (bitmap[0] & 1u))) {
+        uint16_t status = 0, change = 0;
+        hub->hub_status_retry_after = now + CLOCK_FREQ;
+        bool good = uhci_hub_local_status(hub, &status, &change) == 0 &&
+                    !((status | change) &
+                      ~(USB_HUB_STATUS_LOCAL_POWER |
+                        USB_HUB_STATUS_OVER_CURRENT));
+        if (good && (change & USB_HUB_STATUS_LOCAL_POWER))
+            good = uhci_hub_clear_local_change(
+                       hub, USB_HUB_FEAT_C_HUB_LOCAL_POWER) == 0;
+        if (good && (change & USB_HUB_STATUS_OVER_CURRENT))
+            good = uhci_hub_clear_local_change(
+                       hub, USB_HUB_FEAT_C_HUB_OVER_CURRENT) == 0;
+        good = good && !(status & (USB_HUB_STATUS_LOCAL_POWER |
+                                  USB_HUB_STATUS_OVER_CURRENT));
+        if (!good) hub->hub_status_uncertain = 1;
+        if (hub->hub_status_uncertain) {
+            bool detached = true;
+            for (uint8_t port = 1; port <= hub->hub_ports; port++) {
+                struct usb_device *child = hub->children[port - 1];
+                if (!child) continue;
+                if (uhci_detach_device(child,
+                         hub->hub_retired_addresses[port - 1]) != 0) {
+                    detached = false;
+                    continue;
+                }
+                hub->children[port - 1] = NULL;
+            }
+            if (!good || !detached) return;
+            hub->hub_status_uncertain = 0;
+        }
+        force_scan = true;
+        wb_printf("[ UHCI  ] hub %d local status %#x change %#x\n",
+                  hub->address, status, change);
+    }
 
     for (uint8_t port = 1; port <= hub->hub_ports; port++) {
         uint8_t index = port - 1;
-        uint64_t now = atomic_64_read(&wall_clock_ticks);
-        bool event = changed > 0 &&
-                     (bitmap[port / 8] & (1u << (port % 8)));
+        bool event = force_scan ||
+                     (changed > 0 &&
+                      (bitmap[port / 8] & (1u << (port % 8))));
+        if (event) hub->hub_retry_after[index] = now + CLOCK_FREQ;
         if (!event && (!hub->hub_retry_after[index] ||
                        now < hub->hub_retry_after[index]))
             continue;
 
         uint16_t status, change;
-        if (uhci_hub_port_status(hub, port, &status, &change) != 0)
+        if (uhci_hub_port_status(hub, port, &status, &change) != 0) {
+            hub->hub_retry_after[index] = now + CLOCK_FREQ;
+            struct usb_device *old = hub->children[index];
+            if (old && uhci_detach_device(old,
+                         hub->hub_retired_addresses[index]) == 0)
+                hub->children[index] = NULL;
             continue;
+        }
         struct usb_device *old = hub->children[index];
         if (old && ((change & USB_HUB_PORT_CONNECTION) ||
                     !(status & USB_HUB_PORT_CONNECTION) ||
-                    !(status & USB_HUB_PORT_ENABLE))) {
+                    !(status & USB_HUB_PORT_ENABLE) ||
+                    !(status & USB_HUB_PORT_POWER) ||
+                    (status & USB_HUB_PORT_OVER_CURRENT))) {
             if (uhci_detach_device(old,
                                    hub->hub_retired_addresses[index]) != 0)
                 continue; /* Leave C_CONNECTION set until detach succeeds. */
@@ -922,12 +1026,21 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
             uhci_hub_feature(hub, port, USB_HUB_REQ_CLEAR_FEATURE,
                              USB_HUB_FEAT_C_RESET) != 0)
             continue;
+        if (change & USB_HUB_PORT_OVER_CURRENT &&
+            uhci_hub_feature(hub, port, USB_HUB_REQ_CLEAR_FEATURE,
+                             USB_HUB_FEAT_C_OVER_CURRENT) != 0)
+            continue;
         if (!(status & USB_HUB_PORT_CONNECTION)) {
             uhci_release_failed_address(hub->hc,
                                          &hub->hub_failed_address[index]);
             uhci_release_retired_addresses(hub->hc,
                                             hub->hub_retired_addresses[index]);
             hub->hub_retry_after[index] = 0;
+            continue;
+        }
+        if (!(status & USB_HUB_PORT_POWER) ||
+            (status & USB_HUB_PORT_OVER_CURRENT)) {
+            hub->hub_retry_after[index] = now + CLOCK_FREQ;
             continue;
         }
         if (hub->children[index]) {
@@ -946,6 +1059,8 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
         mdelay(100);
         if (uhci_hub_port_status(hub, port, &status, &change) != 0 ||
             !(status & USB_HUB_PORT_CONNECTION) ||
+            !(status & USB_HUB_PORT_POWER) ||
+            (status & USB_HUB_PORT_OVER_CURRENT) ||
             uhci_hub_feature(hub, port, USB_HUB_REQ_SET_FEATURE,
                              USB_HUB_FEAT_PORT_RESET) != 0)
             continue;
@@ -958,8 +1073,11 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
             if ((change & USB_HUB_PORT_RESET) &&
                 !(status & USB_HUB_PORT_RESET)) {
                 ready = (status & (USB_HUB_PORT_CONNECTION |
-                                   USB_HUB_PORT_ENABLE)) ==
-                        (USB_HUB_PORT_CONNECTION | USB_HUB_PORT_ENABLE);
+                                   USB_HUB_PORT_ENABLE |
+                                   USB_HUB_PORT_POWER)) ==
+                        (USB_HUB_PORT_CONNECTION | USB_HUB_PORT_ENABLE |
+                         USB_HUB_PORT_POWER) &&
+                        !(status & USB_HUB_PORT_OVER_CURRENT);
                 break;
             }
         }
@@ -995,11 +1113,47 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
     }
 }
 
+static void uhci_quiesce_tree(struct usb_device *dev)
+{
+    if (!dev) return;
+    for (uint8_t port = 0; port < dev->hub_ports; port++)
+        uhci_quiesce_tree(dev->children[port]);
+    if (dev->disk) block_disk_quiesce(dev->disk);
+}
+
+/* A failed HC may still own TD pages. Keep the topology objects and DMA until
+ * HCHalted and request retirement have both been observed by the worker. */
+static bool uhci_retire_failed_controller(struct uhci_controller *hc)
+{
+    spin_lock(&hc->lock);
+    bool failed = hc->failed;
+    bool safe = failed && !hc->active_req && !hc->retiring_req &&
+                list_empty(&hc->req_queue) &&
+                (io_inword(hc->io_base + UHCI_USBSTS) & STS_HCHALTED);
+    spin_unlock(&hc->lock);
+    if (!failed) return false;
+
+    for (int port = 0; port < hc->port_num; port++)
+        uhci_quiesce_tree(hc->ports[port]);
+    if (!safe) return true;
+
+    for (int port = 0; port < hc->port_num; port++) {
+        struct usb_device *dev = hc->ports[port];
+        if (!dev) continue;
+        if (uhci_detach_device(dev, hc->root_retired_addresses[port]) != 0)
+            continue;
+        hc->ports[port] = NULL;
+        wb_printf("[ UHCI  ] failed controller root port %d offline\n", port);
+    }
+    return true;
+}
+
 void uhci_topology_thread(void)
 {
     while (1) {
         struct uhci_controller *hc;
         list_for_each_entry(hc, &uhci_controllers, uhci_controller_list) {
+            if (uhci_retire_failed_controller(hc)) continue;
             uhci_poll_root_ports(hc);
             for (int port = 0; port < hc->port_num; port++) {
                 struct usb_device *dev = hc->ports[port];

@@ -70,6 +70,7 @@ void uhci_topology_thread(void);
 void ehci_kernel_thread(void);
 void ehci_initial_scan(void);
 void ehci_topology_thread(void);
+void xhci_topology_thread(void);
 
 void init(void){
     wb_printf("[SYSTEM ] enter init progress!\n");
@@ -93,6 +94,7 @@ void init(void){
 
     kernel_thread_link_init("uhci-topology", uhci_topology_thread, NULL);
     kernel_thread_link_init("ehci-topology", ehci_topology_thread, NULL);
+    kernel_thread_link_init("xhci-topology", xhci_topology_thread, NULL);
     
     kernel_thread_link_init("display",display_server,NULL);
 
