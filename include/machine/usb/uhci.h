@@ -60,11 +60,11 @@
 #define CMD_CF           0x0040  // 配置标志 (设置为 1)
 
 // USBSTS 状态寄存器位
-#define STS_IOC         (1 << 0)   // Interrupt on Completion
-#define STS_HCPE        (1 << 1)   // Host Controller Process Error
-#define STS_HSE         (1 << 2)   // Host System Error
-#define STS_RD          (1 << 3)   // Resume Detect
-#define STS_USBERR      (1 << 4)   // USB Error Interrupt (Error Interrupt)
+#define STS_IOC         (1 << 0)   // USB Interrupt (completed TD)
+#define STS_USBERR      (1 << 1)   // USB Error Interrupt
+#define STS_RD          (1 << 2)   // Resume Detect
+#define STS_HSE         (1 << 3)   // Host System Error
+#define STS_HCPE        (1 << 4)   // Host Controller Process Error
 #define STS_HCHALTED    (1 << 5)   // 主机控制器停止
 
 // PORTSC 端口寄存器位
@@ -121,7 +121,7 @@ typedef struct uhci_frame_list {
 
 typedef struct uhci_td {
     uint32_t link;
-    uint32_t ctrl_status;
+    volatile uint32_t ctrl_status; // 控制器异步更新状态；每次轮询都须重读
     uint32_t packed_header;
     uint32_t buffer;
     volatile uint32_t rsvd[4];
@@ -185,6 +185,7 @@ typedef enum {
 
 typedef struct uhci_request {
     struct list_head list;           // 挂入控制器的请求队列
+    struct list_head bounce_list;    // 跨页 TD 的页内暂存缓冲
     uhci_req_type_t type;            // 请求类型
     struct usb_device *dev;          // 所属设备（控制传输时可能为 NULL 或默认地址）
     volatile int finished;           // 完成标志

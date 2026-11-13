@@ -190,13 +190,13 @@ static void broadcast_ipi_startup(void)
 
 extern uint8_t ap_code_data_start[];
 volatile uint32_t ap_startup_lock;
-volatile uint32_t ap_ready_num;
+uint32_t ap_ready_num;
 extern uint64_t *vir_ptable4;
 
 #include "lib/timer.h"
 
 void init_ap(void){
-    ap_ready_num = 0;
+    __atomic_store_n(&ap_ready_num, 0, __ATOMIC_RELAXED);
     // 两次 SIPI 之间不能重置此锁：首个 AP 可能仍在共用启动栈上。
     ap_startup_lock = 0;
     memcpy(easy_phy2linear(PHYSIC_ADDR_AP_CODE_DATA),ap_code_data_start,512);
@@ -207,7 +207,9 @@ void init_ap(void){
     broadcast_ipi_startup();
     hpet_udelay(200);
     broadcast_ipi_startup();
-    while(cpus->total_num > ap_ready_num + 1) __asm__ __volatile__("pause");
+    while (cpus->total_num >
+           __atomic_load_n(&ap_ready_num, __ATOMIC_ACQUIRE) + 1)
+        __asm__ __volatile__("pause");
     wb_printf("[BspCore] All AP start up finished!\n");
     vir_ptable4[0] = 0;
     uint64_t tmp;

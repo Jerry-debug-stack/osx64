@@ -8,6 +8,9 @@
 
 #define DENTRY_CACHE_SIZE   1024
 #define MAX_NAME 128
+/* Current readdir callbacks return one record per call. The largest record
+ * is bounded by the devfs scratch buffer; ext2 names need at most 272 bytes. */
+#define VFS_DIRENT_MAX_BYTES 300
 #define __user
 typedef int64_t ssize_t;
 typedef int64_t loff_t; 
@@ -140,7 +143,8 @@ typedef struct file_operations {
     ssize_t (*write)(struct file *file, const char __user *buf,
                      size_t len, int64_t *ppos);
     int     (*fsync)(struct file *file);
-    int     (*readdir)(struct file *file, struct dirent __user *dirp, unsigned int count);
+    /* Write one record into a kernel buffer, at most count bytes. */
+    int     (*readdir)(struct file *file, struct dirent *dirp, unsigned int count);
 } file_operations_t;
 
 typedef struct vfs_manager {

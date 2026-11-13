@@ -15,7 +15,7 @@
 
 void init_block(void);
 
-extern int init_cwd_for_started_tasks(struct dentry *root);
+extern void init_cwd_for_started_tasks(struct dentry *root);
 
 static inline void init_vfs_mgr(void);
 static inline void mount_root_ramfs(void);
@@ -57,9 +57,7 @@ static inline void init_vfs_mgr(void){
     sys_mkdir("/mnt",0755);
     sys_mkdir("/root",0755);
 
-    int total_ref = init_cwd_for_started_tasks(vfs_mgr.root);
-    atomic_add(total_ref,&vfs_mgr.root->refcount);
-    atomic_add(total_ref,&vfs_mgr.root->in_mnt->fs_ref);
+    init_cwd_for_started_tasks(vfs_mgr.root);
 }
 
 static inline void mount_root_ramfs(void)
@@ -86,7 +84,8 @@ static inline void mount_root_ramfs(void)
     sb_get(sb);
     dentry_get(root_dentry);
     vfs_mgr.root = root_dentry;
-    wb_printf("[  VFS  ] Ramfs mounted as root (root ino=%d)\n", root_inode->ino);
+    wb_printf("[  VFS  ] Ramfs mounted as root (root ino=%d)\n",
+              root_dentry->inode->ino);
     return;
 failed:
     wb_printf("[  KERNEL PANIC  ] mount_root_ramfs: failed \n");
@@ -1954,12 +1953,14 @@ int sys_getcwd(char *buf, size_t size)
     pcb_t *current = get_current();
     dentry_t *cur;
     dentry_t *names[256];  // 存储路径上的 dentry（从当前到根，但不包括根）
+    char short_path[256];
+    char *path = short_path;
     int depth = 0;
     int total_len = 0;
     int i;
     int ret = -1;
 
-    // rename 会替换并释放 dentry 名称；遍历和复制期间保持命名空间稳定。
+    // rename 会替换并释放 dentry 名称；遍历和生成快照期间保持命名空间稳定。
     read_lock(&vfs_mgr.namespace_lock);
     cur = current->cwd;
 
@@ -2008,27 +2009,39 @@ int sys_getcwd(char *buf, size_t size)
     if (!user_buffer_accessible(current->cr3, buf, total_len + 1, true))
         goto out;
 
-    // 构建路径
+    if ((size_t)total_len + 1 > sizeof(short_path)) {
+        path = kmalloc(total_len + 1);
+        if (!path)
+            goto out;
+    }
+
+    // 在 namespace 锁内构建稳定快照；用户页可能缺失，放锁后再复制。
     int pos = 0;
     // 先处理根
     if (cur == vfs_mgr.root) {
-        buf[pos++] = '/';
+        path[pos++] = '/';
     }
     // 从根向下遍历 names（逆序）
     for (i = depth - 1; i >= 0; i--) {
         const char *name = names[i]->name;
         // 如果当前不是第一个组件，且上一个字符不是 '/', 则添加 '/'
-        if (pos > 0 && buf[pos-1] != '/') {
-            buf[pos++] = '/';
+        if (pos > 0 && path[pos-1] != '/') {
+            path[pos++] = '/';
         }
-        strcpy(buf + pos, (char*)name);
+        strcpy(path + pos, (char*)name);
         pos += strlen(name);
     }
-    buf[pos] = '\0';
+    path[pos] = '\0';
+    if (pos != total_len)
+        goto out;
 
     ret = 0;
 out:
     read_unlock(&vfs_mgr.namespace_lock);
+    if (ret == 0)
+        ret = copy_to_user(buf, path, total_len + 1);
+    if (path && path != short_path)
+        kfree(path);
     return ret;
 }
 
@@ -2098,14 +2111,23 @@ int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count)
     if (!file->file_ops || !file->file_ops->readdir)
         return -1;
 
+    /* Backends emit one bounded record. Stage it while the namespace and
+     * inode are locked, then touch the potentially lazy user page afterward. */
+    _Alignas(struct dirent) char record[VFS_DIRENT_MAX_BYTES] = {0};
+    unsigned int capacity = count < sizeof(record) ? count : sizeof(record);
     read_lock(&vfs_mgr.namespace_lock);
     mutex_lock(&file->lock);
     read_lock(&file->inode->i_meta_lock);
-    int ret = file->file_ops->readdir(file, dirp, count);
+    int ret = file->file_ops->readdir(file, (struct dirent *)record, capacity);
     read_unlock(&file->inode->i_meta_lock);
     mutex_unlock(&file->lock);
     read_unlock(&vfs_mgr.namespace_lock);
-    return ret;
+    if (ret != 0)
+        return ret;
+    struct dirent *entry = (struct dirent *)record;
+    if (entry->d_reclen < sizeof(*entry) || entry->d_reclen > capacity)
+        return -1;
+    return copy_to_user(dirp, entry, entry->d_reclen);
 }
 
 int sys_sync(void){
@@ -2128,6 +2150,7 @@ int sys_sync(void){
 int kernel_fstat(int fd, stat_t *stat){
     pcb_t *current = get_current();
     file_t *file = fd_get(current, fd);
+    uint64_t file_size = 0;
     if (!file)
         return -1;
     stat->block_size = 1;
@@ -2153,12 +2176,14 @@ int kernel_fstat(int fd, stat_t *stat){
         stat->mode = S_IFREG;
     }
 next:
-    stat->file_size = 0;
     if (file->inode) {
         read_lock(&file->inode->i_meta_lock);
-        stat->file_size = file->inode->size;
+        file_size = file->inode->size;
         read_unlock(&file->inode->i_meta_lock);
     }
+    /* A user stat buffer may fault in a lazy heap page. Do that after the
+     * inode lock is released. */
+    stat->file_size = file_size;
     return 0;
 }
 
@@ -2174,6 +2199,9 @@ int sys_uuid_config(char *path, char uuid[37], bool read){
         return -1;
     if (!user_buffer_accessible(get_current()->cr3, uuid, 37, read))
         return -1;
+    char uuid_snapshot[37];
+    if (!read)
+        memcpy(uuid_snapshot, uuid, sizeof(uuid_snapshot));
     int ret = -1;
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
@@ -2190,16 +2218,18 @@ int sys_uuid_config(char *path, char uuid[37], bool read){
         goto out_put_dev;
     if (read){
         if (part->uuid){
-            strcpy(uuid, part->uuid);
+            memcpy(uuid_snapshot, part->uuid, sizeof(uuid_snapshot));
             ret = 0;
         }
     } else{
-        ret = write_uuid(part, uuid);
+        ret = write_uuid(part, uuid_snapshot);
     }
 out_put_dev:
     dentry_put(dev);
 out:
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
+    if (read && ret == 0)
+        ret = copy_to_user(uuid, uuid_snapshot, sizeof(uuid_snapshot));
     return ret;
 }

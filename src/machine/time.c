@@ -59,12 +59,13 @@ void timer_intr_soft(void){
         return;
     }
     cpu->time_intr_reenter++;
-    if (current->preempt_count > 0){
+    int preempt_count = __atomic_load_n(&current->preempt_count, __ATOMIC_RELAXED);
+    if (preempt_count > 0){
         cpu->time_intr_reenter--;
         return;
-    }else if (current->preempt_count < 0 )
+    }else if (preempt_count < 0 )
     {
-        current->preempt_count = 0;
+        __atomic_store_n(&current->preempt_count, 0, __ATOMIC_RELAXED);
     }
 
     /* 调度请求标志 */
@@ -109,6 +110,8 @@ static void append_to_cpu_timer_list(spin_list_head_t *timer_list,timer_t *timer
  */
 static inline uint32_t local_timer_timeout(CPU_ITEM *cpu){
     uint32_t flags = 0;
+    list_head_t retired;
+    INIT_LIST_HEAD(&retired);
     spin_lock(&cpu->ready_list.lock);
     spin_lock(&cpu->timer_list.lock);
     while (!list_empty(&cpu->timer_list.list))
@@ -130,11 +133,11 @@ static inline uint32_t local_timer_timeout(CPU_ITEM *cpu){
         }else if (timer->timer_type == TIMER_TASK_SING)
         {
             timer->task->signal |= timer->signal;
-            kfree(timer);
+            list_add_tail(&timer->list_item, &retired);
         }else if (timer->timer_type == TIMER_SYS_SING)
         {
             flags |= timer->signal;
-            kfree(timer);
+            list_add_tail(&timer->list_item, &retired);
         }else{
             flags |= timer->signal;
             timer->ticks += timer->delta_ticks;
@@ -143,6 +146,11 @@ static inline uint32_t local_timer_timeout(CPU_ITEM *cpu){
     }
     spin_unlock(&cpu->timer_list.lock);
     spin_unlock(&cpu->ready_list.lock);
+    list_head_t *pos, *next;
+    list_for_each_safe(pos, next, &retired) {
+        list_del_init(pos);
+        kfree(container_of(pos, timer_t, list_item));
+    }
     return flags;
 }
 

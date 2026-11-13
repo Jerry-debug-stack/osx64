@@ -3,7 +3,12 @@
 #include "fs/fcntl.h"
 #include "const.h"
 #include "mm/mm.h"
+#include "lib/string.h"
 #include "task.h"
+
+/* A user page may fault during a copy.  Stage it outside the pipe spinlock;
+ * VFS still serializes readers by file.lock and writers by i_data_lock. */
+#define PIPE_IO_STAGE_BYTES 1024
 
 int fd_alloc(pcb_t *proc);
 
@@ -17,59 +22,74 @@ ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_
 {
     pipe_t *pipe = file->inode->private_data;
     size_t count = 0;
-    uint32_t newly_read = 0;
+    char staged[PIPE_IO_STAGE_BYTES];
 
-    spin_lock(&pipe->lock);
     while (count < len) {
-        if (pipe->buf_head == pipe->buf_tail) {
-            if (pipe->single)
-                break;
-            if (newly_read)
-                wake_up_all(&pipe->write_wq);
-            newly_read = 0;
-            spin_lock(&pipe->read_wq.lock);
+        size_t chunk = len - count;
+        if (chunk > sizeof(staged))
+            chunk = sizeof(staged);
+        size_t copied = 0;
+        spin_lock(&pipe->lock);
+        while (copied < chunk && pipe->buf_head != pipe->buf_tail) {
+            staged[copied++] = pipe->buf[pipe->buf_tail];
+            pipe->buf_tail = (pipe->buf_tail + 1) % PIPE_BUFSIZE;
+        }
+        if (copied) {
+            wake_up_all(&pipe->write_wq);
             spin_unlock(&pipe->lock);
-            sleep_on_locked(&pipe->read_wq);
-            spin_lock(&pipe->lock);
+            memcpy(buf + count, staged, copied);
+            count += copied;
             continue;
         }
-        buf[count++] = pipe->buf[pipe->buf_tail];
-        pipe->buf_tail = (pipe->buf_tail + 1) % PIPE_BUFSIZE;
-        newly_read++;
+        if (pipe->single) {
+            spin_unlock(&pipe->lock);
+            break;
+        }
+        spin_lock(&pipe->read_wq.lock);
+        spin_unlock(&pipe->lock);
+        sleep_on_locked(&pipe->read_wq);
     }
-    if (newly_read)
-        wake_up_all(&pipe->write_wq);
-    spin_unlock(&pipe->lock);
     return count;
 }
 
 ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED int64_t *ppos){
     pipe_t *pipe = file->inode->private_data;
     size_t count = 0;
-    uint32_t newly_write = 0;
+    char staged[PIPE_IO_STAGE_BYTES];
 
-    spin_lock(&pipe->lock);
     while (count < len) {
-        uint32_t next = (pipe->buf_head + 1) % PIPE_BUFSIZE;
-        if (next == pipe->buf_tail) {
-            if (pipe->single)
-                break;
-            if (newly_write)
-                wake_up_all(&pipe->read_wq);
-            newly_write = 0;
-            spin_lock(&pipe->write_wq.lock);
-            spin_unlock(&pipe->lock);
-            sleep_on_locked(&pipe->write_wq);
-            spin_lock(&pipe->lock);
-            continue;
+        size_t chunk = len - count;
+        if (chunk > sizeof(staged))
+            chunk = sizeof(staged);
+        memcpy(staged, buf + count, chunk);
+        size_t copied = 0;
+        uint32_t newly_written = 0;
+        spin_lock(&pipe->lock);
+        while (copied < chunk) {
+            uint32_t next = (pipe->buf_head + 1) % PIPE_BUFSIZE;
+            if (next == pipe->buf_tail) {
+                if (pipe->single)
+                    break;
+                if (newly_written)
+                    wake_up_all(&pipe->read_wq);
+                newly_written = 0;
+                spin_lock(&pipe->write_wq.lock);
+                spin_unlock(&pipe->lock);
+                sleep_on_locked(&pipe->write_wq);
+                spin_lock(&pipe->lock);
+                continue;
+            }
+            pipe->buf[pipe->buf_head] = staged[copied++];
+            pipe->buf_head = next;
+            newly_written++;
         }
-        pipe->buf[pipe->buf_head] = buf[count++];
-        pipe->buf_head = next;
-        newly_write++;
+        if (newly_written)
+            wake_up_all(&pipe->read_wq);
+        spin_unlock(&pipe->lock);
+        count += copied;
+        if (copied < chunk)
+            break;
     }
-    if (newly_write)
-        wake_up_all(&pipe->read_wq);
-    spin_unlock(&pipe->lock);
     return count;
 }
 

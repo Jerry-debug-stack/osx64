@@ -58,6 +58,8 @@ typedef struct pcb
     
     enum task_state state;
     int exit_status;
+    /* Published under parent's childs.lock; waitpid never reads state. */
+    bool exit_complete;
     
     struct {
         bool used_fpu;
@@ -99,11 +101,11 @@ void __schedule_other_locked(spinlock_t *wq_lock);
 void sys_yield(void);
 static inline void preempt_disable(void) {
     pcb_t *current = get_current();
-    current->preempt_count++;
+    __atomic_fetch_add(&current->preempt_count, 1, __ATOMIC_RELAXED);
 }
 static inline void preempt_enable(void) {
     pcb_t *current = get_current();
-    current->preempt_count--;
+    __atomic_fetch_sub(&current->preempt_count, 1, __ATOMIC_RELAXED);
 }
 
 int sys_execv(const char* path, char* const argv[]);

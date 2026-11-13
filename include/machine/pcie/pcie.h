@@ -6,12 +6,13 @@
 #define PCIE_CONFIG_ADDRESS 0xcf8
 #define PCIE_CONFIG_DATA 0xcfc
 
-#define PCIE_CONFIG_ENABLE 1 << 31
+#define PCIE_CONFIG_ENABLE (1U << 31)
 #define PCIE_CONFIG_BUS_NUM_SHIFT 16
 #define PCIE_CONFIG_DEVICE_NUM_SHIFT 11
 #define PCIE_CONFIG_FUCTION_NUM_SHIFT 8
 
 void write_pcie(uint32_t addr, uint32_t num);
+void write_pcie_byte(uint32_t addr, uint8_t value);
 uint32_t read_pcie(uint32_t addr);
 
 /// PCI_HEADER

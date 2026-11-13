@@ -246,18 +246,26 @@ static int ramfs_unlink(inode_t *dir, dentry_t *dentry) {
     ramfs_node_t *dir_node = (ramfs_node_t *)dir->private_data;
     ramfs_node_t *child_node = (ramfs_node_t *)dentry->inode->private_data;
     ramfs_dirent_t *de;
+    ramfs_dirent_t *removed = NULL;
 
     spin_lock(&dir_node->lock);
     list_for_each_entry(de, &dir_node->dir_entries, list) {
         if (strcmp(de->name, dentry->name) == 0) {
-            list_del(&de->list);
-            kfree(de->name);
-            kfree(de);
+            if (de->ino == child_node->ino) {
+                list_del_init(&de->list);
+                removed = de;
+            }
             break;
         }
     }
     spin_unlock(&dir_node->lock);
 
+    if (!removed)
+        return -1;
+
+    /* The namespace writer has detached this entry; release memory unlocked. */
+    kfree(removed->name);
+    kfree(removed);
     atomic_dec(&child_node->link_count);
     // VFS inode 的 link_count 由 VFS 在 unlink 后减少
     return 0;
@@ -268,7 +276,7 @@ static int ramfs_rmdir(inode_t *dir, dentry_t *dentry)
     ramfs_node_t *dir_node = (ramfs_node_t *)dir->private_data;
     ramfs_node_t *child_node = (ramfs_node_t *)dentry->inode->private_data;
     ramfs_dirent_t *de;
-    int found = 0;
+    ramfs_dirent_t *removed = NULL;
 
     spin_lock(&child_node->lock);
     if (!list_empty(&child_node->dir_entries)) {
@@ -281,18 +289,20 @@ static int ramfs_rmdir(inode_t *dir, dentry_t *dentry)
     spin_lock(&dir_node->lock);
     list_for_each_entry(de, &dir_node->dir_entries, list) {
         if (strcmp(de->name, dentry->name) == 0) {
-            list_del(&de->list);
-            kfree(de->name);
-            kfree(de);
-            found = 1;
+            if (de->ino == child_node->ino) {
+                list_del_init(&de->list);
+                removed = de;
+            }
             break;
         }
     }
     spin_unlock(&dir_node->lock);
 
-    if (!found)
+    if (!removed)
         return -1;  // 理论上不应发生
 
+    kfree(removed->name);
+    kfree(removed);
     // VFS 销毁最后一个 inode 引用时，由 ramfs_delete 释放内部节点。
     atomic_dec(&child_node->link_count);
 
@@ -397,12 +407,14 @@ static int ramfs_rename(inode_t *old_dir, dentry_t *old_dentry,
 {
     if (strlen(new_name) > MAX_NAME)
         return -1;
-    if (old_dir == new_dir && strcmp(old_dentry->name, new_name) == 0)
-        return 0;
+    if (!old_dentry->inode || !old_dentry->inode->private_data)
+        return -1;
     ramfs_node_t *old_dir_node = (ramfs_node_t *)old_dir->private_data;
     ramfs_node_t *new_dir_node = (ramfs_node_t *)new_dir->private_data;
-    char *replacement = kstrdup(new_name);
-    if (!replacement)
+    ramfs_node_t *source_node = (ramfs_node_t *)old_dentry->inode->private_data;
+    int same_name = old_dir == new_dir && strcmp(old_dentry->name, new_name) == 0;
+    char *replacement = same_name ? NULL : kstrdup(new_name);
+    if (!same_name && !replacement)
         return -1;
 
     ramfs_node_t *first = old_dir_node;
@@ -417,7 +429,13 @@ static int ramfs_rename(inode_t *old_dir, dentry_t *old_dentry,
 
     ramfs_dirent_t *de;
     list_for_each_entry(de, &old_dir_node->dir_entries, list) {
-        if (strcmp(de->name, old_dentry->name) == 0) {
+        if (strcmp(de->name, old_dentry->name) == 0 && de->ino == source_node->ino) {
+            if (same_name) {
+                if (second != first)
+                    spin_unlock(&second->lock);
+                spin_unlock(&first->lock);
+                return 0;
+            }
             char *old_name = de->name;
             de->name = replacement;
             list_move_tail(&de->list, &new_dir_node->dir_entries);
@@ -431,7 +449,8 @@ static int ramfs_rename(inode_t *old_dir, dentry_t *old_dentry,
     if (second != first)
         spin_unlock(&second->lock);
     spin_unlock(&first->lock);
-    kfree(replacement);
+    if (replacement)
+        kfree(replacement);
     return -1;
 }
 
@@ -506,12 +525,12 @@ static int ramfs_fsync(UNUSED struct file *file){
     return 0;
 }
 
-static int ramfs_readdir(struct file *file, struct dirent __user *dirp, unsigned int count)
+static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int count)
 {
     inode_t *inode = file->inode;
     unsigned int reclen;
 
-    char buf[sizeof(struct dirent) + MAX_NAME + 1] = {0};
+    _Alignas(struct dirent) char buf[sizeof(struct dirent) + MAX_NAME + 1] = {0};
     struct dirent *ud = (void *)buf;
     ramfs_node_t *dir_node = (ramfs_node_t *)inode->private_data;
     super_block_t *sb = inode->sb;
@@ -560,8 +579,7 @@ static int ramfs_readdir(struct file *file, struct dirent __user *dirp, unsigned
         ud->d_type = DT_UNKNOWN;
 
     ud->d_reclen = reclen;
-    if (copy_to_user(dirp, ud, reclen) != 0)
-        return -1;
+    memcpy(dirp, ud, reclen);
 
     file->pos++;
     return 0;

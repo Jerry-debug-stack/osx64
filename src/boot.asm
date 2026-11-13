@@ -451,8 +451,9 @@ section .text64high
     asm_task_start:
         ;AP 已不再使用共用启动栈后，才允许下一个 AP 取得它。
         mov rsp, rdi
-        inc dword[rel ap_ready_num]
-        mov [rel ap_startup_lock],0
+        ; Publish the AP's initialized state before the BSP observes this count.
+        lock inc dword[rel ap_ready_num]
+        mov dword[rel ap_startup_lock],0
         pop rbx
         pop rbp
         pop r12

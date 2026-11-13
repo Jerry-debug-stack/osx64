@@ -44,9 +44,9 @@
 #define EHCI_STS_USBERRINT   (1 << 1)   // USB 错误中断
 #define EHCI_STS_PORT_CHG    (1 << 2)   // 端口改变
 #define EHCI_STS_FRI         (1 << 3)   // 帧列表滚动
-#define EHCI_STS_AA          (1 << 4)   // 异步列表门控中断
-#define EHCI_STS_SYSERR      (1 << 5)   // 系统错误
-#define EHCI_STS_IAA         (1 << 5)   // 门控中断（相同位，不同命名）
+#define EHCI_STS_AA          (1 << 5)   // 异步列表门控中断
+#define EHCI_STS_SYSERR      (1 << 4)   // 主机系统错误
+#define EHCI_STS_IAA         (1 << 5)   // 异步列表门控中断
 #define EHCI_STS_HALTED      (1 << 12)  // HC 停止
 #define EHCI_STS_RECLAMATION  (1 << 13) // 异步列表状态
 
@@ -93,7 +93,7 @@
 typedef struct ehci_qtd {
     uint32_t next_qtd;          // 下一 qTD 指针（物理地址，低 5 位保留，必须为 0）
     uint32_t alt_next_qtd;      // 交替下一 qTD 指针（用于错误重试）
-    uint32_t token;             // 令牌（包含状态、数据长度、PID、端点等）
+    volatile uint32_t token;    // 控制器异步更新状态；每次轮询都须重读
     uint32_t buffer[5];         // 缓冲区指针数组（每个指针指向一个物理页，最多 5 页）
 } __attribute__((packed)) ehci_qtd_t;
 

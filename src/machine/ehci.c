@@ -18,6 +18,23 @@ static int ehci_submit_control_request(struct ehci_controller *hc, struct ehci_d
 static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int cdb_len,void *data, int data_len, int dir,ehci_request_t **tmp);
 static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t lba, uint32_t count, void *buffer);
 
+static uint32_t ehci_map_data_packet(struct ehci_qtd *qtd, uint64_t va,
+                                     uint32_t length, uint64_t cr3,
+                                     uint64_t *first_pa, uint64_t *next_pa)
+{
+    *first_pa = mem_linear2phy_get(va, cr3);
+    uint32_t first_len = 4096 - (*first_pa & 0xfff);
+    if (first_len > length) first_len = length;
+    qtd->buffer[0] = (uint32_t)*first_pa;
+    qtd->buffer[1] = 0;
+    *next_pa = 0;
+    if (first_len < length) {
+        *next_pa = mem_linear2phy_get(va + first_len, cr3);
+        qtd->buffer[1] = (uint32_t)(*next_pa & ~0xfffULL);
+    }
+    return first_len;
+}
+
 static inline uint32_t ehci_read32(struct ehci_controller *hc, uint32_t reg) {
     return *(volatile uint32_t*)(hc->reg_base + reg);
 }
@@ -103,28 +120,62 @@ static struct ehci_controller *ehci_alloc_controller(uint8_t bus, uint8_t dev, u
 
 #define USBLEGSUP_BIOS_OWNED   (1 << 16)   // BIOS 拥有信号量
 #define USBLEGSUP_HC_OWNED      (1 << 24)   // 主机控制器拥有信号量
+#define EHCI_LEGACY_CAP_ID       1
+#define EHCI_BIOS_HANDOFF_MS     1000
+#define EHCI_START_TIMEOUT_MS    100
 
-static int ehci_take_control_from_bios(uint8_t bus, uint8_t device, uint8_t func) {
-    uint32_t legsup;
+static int ehci_take_control_from_bios(struct ehci_controller *hc) {
+    uint8_t cap = (ehci_read32(hc, EHCI_HCCPARAMS) >> 8) & 0xff;
+    uint32_t pci_base = MAKE_PCIE_ADDR(hc->bus, hc->dev, hc->func, 0);
 
-    legsup = read_pcie(MAKE_PCIE_ADDR(bus, device, func, 0x80));
+    /* EECP is a PCI configuration offset, not a fixed 0x80 register. */
+    for (int i = 0; cap && i < 48; i++) {
+        if (cap < 0x40 || cap > 0xf8 || (cap & 3)) return -1;
+        uint32_t addr = pci_base | cap;
+        uint32_t legsup = read_pcie(addr);
+        uint8_t next = (legsup >> 8) & 0xff;
 
-    if ((legsup & USBLEGSUP_HC_OWNED) && !(legsup & USBLEGSUP_BIOS_OWNED)) {
-    out:
-        write_pcie(MAKE_PCIE_ADDR(bus, device, func, 0x84), 0xFFFFFFFF);
-        write_pcie(MAKE_PCIE_ADDR(bus, device, func, 0x84), 0);
-        return 0;
-    }
-
-    legsup |= USBLEGSUP_HC_OWNED;
-    write_pcie(MAKE_PCIE_ADDR(bus, device, func, 0x80), legsup);
-
-    while (1) {
-        legsup = read_pcie(MAKE_PCIE_ADDR(bus, device, func, 0x80));
-        if (!(legsup & USBLEGSUP_BIOS_OWNED)) {
-            goto out;
+        if ((legsup & 0xff) == EHCI_LEGACY_CAP_ID) {
+            if (!(legsup & USBLEGSUP_HC_OWNED)) {
+                write_pcie_byte(addr + 3, 1);
+            }
+            for (int ms = 0; ms < EHCI_BIOS_HANDOFF_MS; ms++) {
+                legsup = read_pcie(addr);
+                if ((legsup & USBLEGSUP_HC_OWNED) &&
+                    !(legsup & USBLEGSUP_BIOS_OWNED)) {
+                    /* Disable SMI enables and clear the writable event status bits. */
+                    write_pcie(addr + 4, 0xe0000000);
+                    return 0;
+                }
+                mdelay(1);
+            }
+            return -1;
         }
+        cap = next;
     }
+    return cap ? -1 : 0;
+}
+
+static int ehci_wait_running(struct ehci_controller *hc, uint32_t op_base) {
+    for (int ms = 0; ms < EHCI_START_TIMEOUT_MS; ms++) {
+        uint32_t status = ehci_read32(hc, op_base + EHCI_USBSTS);
+        if (status & EHCI_STS_SYSERR) return -1;
+        if (!(status & EHCI_STS_HALTED)) return 0;
+        mdelay(1);
+    }
+    return -1;
+}
+
+static int ehci_stop_after_failed_start(struct ehci_controller *hc, uint32_t op_base) {
+    uint32_t cmd = ehci_read32(hc, op_base + EHCI_USBCMD);
+    ehci_write32(hc, op_base + EHCI_USBCMD,
+                 cmd & ~(EHCI_CMD_RUN | EHCI_CMD_ASE));
+    for (int ms = 0; ms < EHCI_START_TIMEOUT_MS; ms++) {
+        if (ehci_read32(hc, op_base + EHCI_USBSTS) & EHCI_STS_HALTED)
+            return 0;
+        mdelay(1);
+    }
+    return -1;
 }
 
 static int ehci_hw_init(struct ehci_controller *hc) {
@@ -132,10 +183,10 @@ static int ehci_hw_init(struct ehci_controller *hc) {
     uint32_t cmd;
     int timeout;
 
-    ehci_take_control_from_bios(hc->bus,hc->dev,hc->func);
+    if (ehci_take_control_from_bios(hc) != 0) return -1;
     /* 关中断 */
     ehci_write32(hc, op_base + EHCI_USBINTR, 0);
-    ehci_write32(hc, op_base + EHCI_USBSTS, 0xFFFFFFFF);
+    ehci_write32(hc, op_base + EHCI_USBSTS, 0x3f);
 
     ehci_write32(hc, op_base + EHCI_CONFIGFLAG, 0);
     mdelay(1);
@@ -175,18 +226,8 @@ static int ehci_hw_init(struct ehci_controller *hc) {
     cmd &= ~EHCI_CMD_INT_THRESH_MASK;
     ehci_write32(hc,op_base + EHCI_USBCMD,cmd);
 
-    timeout = 10000;
-    while ((ehci_read32(hc,op_base + EHCI_USBSTS) & (EHCI_STS_HALTED | EHCI_STS_SYSERR)) && timeout--) {
-        uint32_t status = ehci_read32(hc,op_base + EHCI_USBSTS);
-        if (status & (EHCI_STS_HALTED | EHCI_STS_SYSERR)){
-            halt();
-        }
-        mdelay(1);
-    }
-    if (timeout <= 0) {
-        // 启动失败
-        return -1;
-    }
+    if (ehci_wait_running(hc, op_base) != 0)
+        return ehci_stop_after_failed_start(hc, op_base) == 0 ? -1 : -2;
 
     ehci_write32(hc,op_base + EHCI_CONFIGFLAG,EHCI_CFG_FLAG);
     for (int i = 0; i < hc->port_num; i++) {
@@ -204,7 +245,15 @@ int init_ehci_controller(uint8_t bus, uint8_t dev, uint8_t func) {
     struct ehci_controller *hc = ehci_alloc_controller(bus, dev, func);
     if (!hc) return -1;
 
-    if (ehci_hw_init(hc) != 0) {
+    int ret = ehci_hw_init(hc);
+    if (ret != 0) {
+        if (ret == -2) {
+            /* The controller may still DMA from its QH; keep that page mapped. */
+            wb_printf("[ EHCI  ] failed to stop controller; retaining DMA page\n");
+            return -1;
+        }
+        kfree(hc->async_dummy_qh);
+        io_unmap(hc->reg_base, 0x1000);
         kfree(hc);
         return -1;
     }
@@ -543,9 +592,10 @@ static int ehci_block_write(struct block_device* dev,uint64_t lba,uint32_t count
     return ehci_submit_rw_request(edev,1,lba,count,(void *)buffer);
 }
 
-static void ehci_register_block_device(struct ehci_device *dev)
+static int ehci_register_block_device(struct ehci_device *dev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
+    if (!bdev) return -1;
     bdev->total_blocks = (uint64_t)dev->block_count;
     bdev->block_size = 512;
     bdev->private_data = dev;
@@ -554,7 +604,11 @@ static void ehci_register_block_device(struct ehci_device *dev)
     bdev->read  = ehci_block_read;
     bdev->write = ehci_block_write;
 
-    block_register(bdev,false);
+    if (block_register(bdev,false)) {
+        kfree(bdev);
+        return -1;
+    }
+    return 0;
 }
 
 void ehci_initial_scan(void) {
@@ -604,7 +658,8 @@ void ehci_initial_scan(void) {
                 if (dev) {
                     hc->ports[port] = dev;
                     if (dev->is_mass_storage) {
-                        ehci_register_block_device(dev);
+                        if (ehci_register_block_device(dev))
+                            wb_printf("[ EHCI  ] failed to register USB disk\n");
                     }
                 }
             }
@@ -929,10 +984,16 @@ static int ehci_build_request(ehci_request_t *req) {
             struct ehci_qtd *qtd_data = (struct ehci_qtd*)(vir_mem + offset);
             memset(qtd_data, 0, sizeof(struct ehci_qtd));
             qtd_data->token = EHCI_BUILD_TOKEN(chunk, 0, toggle, pid, 3);
-            // 当前数据块的物理地址（假设缓冲区在一个物理页内，若跨页需扩展 buffer[1..4]）
-            uint64_t data_pa = mem_linear2phy_get(data_va, req->bulk.cr3);
-            clflush_range(easy_phy2linear(data_pa), chunk);
-            qtd_data->buffer[0] = (uint32_t)data_pa;
+            // 一个 USB 包也可能从物理页尾跨到下一页；qTD 的第二个
+            // buffer 指针必须指向下一页的实际物理地址。
+            uint64_t data_pa, next_pa;
+            uint32_t first_len = ehci_map_data_packet(qtd_data, data_va,
+                                                       chunk, req->bulk.cr3,
+                                                       &data_pa, &next_pa);
+            clflush_range(easy_phy2linear(data_pa), first_len);
+            if (first_len < (uint32_t)chunk) {
+                clflush_range(easy_phy2linear(next_pa), chunk - first_len);
+            }
             qtd_data->next_qtd = qtd_data->alt_next_qtd = EHCI_PTR_TERM;                    // 先设终止，后续链接
 
             if (!first_data) first_data = qtd_data;
@@ -1015,8 +1076,9 @@ void ehci_kernel_thread(void) {
                 if (req->type == EHCI_REQ_CONTROL) {
                     // 控制传输：检查最后一个 qTD
                     struct ehci_qtd *last = req->qtd_last;
-                    if (!(last->token & EHCI_QTD_ACTIVE)) {
-                        if (last->token & (EHCI_QTD_HALTED | EHCI_QTD_DATABUFFERERR | EHCI_QTD_BABBLE | EHCI_QTD_XACTERR))
+                    uint32_t token = last->token;
+                    if (!(token & EHCI_QTD_ACTIVE)) {
+                        if (token & (EHCI_QTD_HALTED | EHCI_QTD_DATABUFFERERR | EHCI_QTD_BABBLE | EHCI_QTD_XACTERR))
                             req->status = -1;
                         else
                             req->status = 0;
@@ -1026,9 +1088,10 @@ void ehci_kernel_thread(void) {
                     int phase = req->bulk.phase;
                     if (phase < 3) {
                         struct ehci_qtd *last = req->bulk.phase_info[phase].last;
-                        if (!(last->token & EHCI_QTD_ACTIVE)) {
+                        uint32_t token = last->token;
+                        if (!(token & EHCI_QTD_ACTIVE)) {
                             // 当前阶段完成
-                            if (last->token & (EHCI_QTD_HALTED | EHCI_QTD_DATABUFFERERR | EHCI_QTD_BABBLE | EHCI_QTD_XACTERR)) {
+                            if (token & (EHCI_QTD_HALTED | EHCI_QTD_DATABUFFERERR | EHCI_QTD_BABBLE | EHCI_QTD_XACTERR)) {
                                 req->status = -1;
                                 complete = 1; // 错误，终止整个请求
                             } else {

@@ -20,9 +20,10 @@ typedef struct {
 
 /* 读写锁（读多写少场景） */
 typedef struct {
-    volatile int readers;
-    volatile int writer;
+    int readers;
+    int writer;
     spinlock_t lock;
+    list_head_t wait_queue;
 } rwlock_t;
 
 

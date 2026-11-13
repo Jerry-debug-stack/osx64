@@ -97,7 +97,7 @@ void init_view(MULTIBOOT_INFO* info)
         scr->disp_position = 0;
         spin_lock_init(&scr->lock);
     }
-    current_tty = 0;
+    __atomic_store_n(&current_tty, 0, __ATOMIC_RELAXED);
 }
 
 static void print_rect(screen_t *scr, uint32_t position, uint16_t x_size, uint16_t y_size, uint32_t color)
@@ -222,12 +222,12 @@ static void screen_copy(screen_t *dst, const screen_t *src)
 void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t color_fore)
 {
     if (scr == &system_screen)
-        scr = &tty_screens[current_tty];
+        scr = &tty_screens[__atomic_load_n(&current_tty, __ATOMIC_ACQUIRE)];
     spin_lock(&scr->lock);
     // All terminal output is kept in RAM. Serialize the active TTY with
     // switching so the hardware framebuffer is only ever written, not read.
     spin_lock(&system_screen.lock);
-    bool visible = scr == &tty_screens[current_tty];
+    bool visible = scr == &tty_screens[__atomic_load_n(&current_tty, __ATOMIC_ACQUIRE)];
     bool needs_refresh = false;
     uint32_t i = 0;
     while (str[i] != 0) {
@@ -245,7 +245,8 @@ void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t 
 
 void color_print(const char* str, uint32_t color_back, uint32_t color_fore)
 {
-    screen_print(&tty_screens[current_tty], str, color_back, color_fore);
+    screen_print(&tty_screens[__atomic_load_n(&current_tty, __ATOMIC_ACQUIRE)],
+                 str, color_back, color_fore);
 }
 
 void screen_switch(int idx)
@@ -261,7 +262,8 @@ void screen_switch(int idx)
 
     screen_copy(dst, src);
 
-    current_tty = idx;
+    /* Readers choose a TTY before taking its lock, so the index is atomic. */
+    __atomic_store_n(&current_tty, idx, __ATOMIC_RELEASE);
 
     spin_unlock(&dst->lock);
     spin_unlock(&src->lock);

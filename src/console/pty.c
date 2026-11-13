@@ -18,19 +18,22 @@ static void ldisc_init(struct line_discipline *ld)
     ld->termios.c_cc[VERASE] = 0x7f;
 }
 
-/* pair->lock held; no open endpoint can still consume these queued lines. */
-static void pty_release_if_unused(pty_pair_t *pair)
+/* pair->lock held; detach lines before publishing the pair as reusable. */
+static size_t pty_release_if_unused(pty_pair_t *pair,
+                                    char *retired[LINE_QUEUE_SIZE])
 {
     if (pair->master_ref || pair->slave_ref)
-        return;
+        return 0;
     struct line_discipline *ld = &pair->ldisc;
+    size_t count = 0;
     while (ld->completed_tail != ld->completed_head) {
-        kfree(ld->completed_lines[ld->completed_tail]);
+        retired[count++] = ld->completed_lines[ld->completed_tail];
         ld->completed_lines[ld->completed_tail] = NULL;
         ld->completed_tail = (ld->completed_tail + 1) % LINE_QUEUE_SIZE;
     }
     ld->completed_head = ld->completed_tail = 0;
     pair->allocated = false;
+    return count;
 }
 
 static void ldisc_echo(struct pty_pair *pair, const char *data, size_t len)
@@ -55,23 +58,32 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
     for (size_t i = 0; i < len; i++) {
         char c = data[i];
         if (c == '\n') {
-            // 回车：提交当前行
-            char *line = kmalloc(ld->line_pos + 1);
-            if (line) {
-                new_lines = true;
-                memcpy(line, ld->line_buf, ld->line_pos);
-                line[ld->line_pos] = '\0';
-                int next = (ld->completed_head + 1) % LINE_QUEUE_SIZE;
-                if (next != ld->completed_tail) {
-                    ld->completed_lines[ld->completed_head] = line;
-                    ld->completed_head = next;
-                } else {
-                    kfree(line); // 队列满，丢弃
-                }
-            }
+            /* VFS serializes master writes through i_data_lock.  A slave
+             * reader may drain queued lines while we drop this lock, but
+             * cannot change the line currently being edited. */
+            char completed[LINE_MAX];
+            size_t line_len = ld->line_pos;
+            memcpy(completed, ld->line_buf, line_len);
             ld->line_pos = 0;
             if (ld->termios.c_lflag){
                 ldisc_echo(pair, "\n", 1);
+            }
+            int next = (ld->completed_head + 1) % LINE_QUEUE_SIZE;
+            if (next != ld->completed_tail) {
+                spin_unlock(&ld->lock);
+                char *line = kmalloc(line_len + 1);
+                if (line) {
+                    memcpy(line, completed, line_len);
+                    line[line_len] = '\0';
+                }
+                spin_lock(&ld->lock);
+                if (line) {
+                    /* The live master file prevents final release.  Only
+                     * the slave can alter this queue, by making more room. */
+                    ld->completed_lines[ld->completed_head] = line;
+                    ld->completed_head = (ld->completed_head + 1) % LINE_QUEUE_SIZE;
+                    new_lines = true;
+                }
             }
         } else if (c == '\b' || (unsigned char)c == ld->termios.c_cc[VERASE]) {
             // 退格
@@ -129,16 +141,39 @@ static ssize_t pty_master_read(struct file *file, char *buf, size_t len, UNUSED 
 {
     pty_pair_t *pair = file->private_data;
     size_t count = 0;
+    char small[256];
+    char *staged = small;
+
+    if (!len)
+        return 0;
+    if (len > sizeof(small)) {
+        /* At most PTY_BUFSIZE - 1 bytes can be queued.  Keep the normal
+         * display-server read (255 bytes) on the stack. */
+        size_t capacity = len < PTY_BUFSIZE ? len : PTY_BUFSIZE - 1;
+        spin_lock(&pair->lock);
+        bool empty = pair->s2m_head == pair->s2m_tail;
+        spin_unlock(&pair->lock);
+        if (empty)
+            return 0;
+        staged = kmalloc(capacity);
+        if (!staged)
+            return -1;
+    }
 
     spin_lock(&pair->lock);
     while (count < len && pair->s2m_head != pair->s2m_tail) {
-        buf[count++] = pair->s2m_buf[pair->s2m_tail];
+        staged[count++] = pair->s2m_buf[pair->s2m_tail];
         pair->s2m_tail = (pair->s2m_tail + 1) % PTY_BUFSIZE;
     }
     if (count){
         wake_up_all(&pair->wq_s_w);
     }
     spin_unlock(&pair->lock);
+
+    if (count)
+        memcpy(buf, staged, count);
+    if (staged != small)
+        kfree(staged);
 
     // 如果没有数据可读，返回0（非阻塞）
     return count;
@@ -147,26 +182,41 @@ static ssize_t pty_master_read(struct file *file, char *buf, size_t len, UNUSED 
 static ssize_t pty_master_write(struct file *file, const char *buf, size_t len, UNUSED loff_t *off)
 {
     struct pty_pair *pair = file->private_data;
-    ldisc_input(pair, buf, len);
+    char staged[1024];
+    size_t count = 0;
+
+    /* VFS serializes writes to this inode.  Copy user bytes before taking
+     * the line lock, and bound each line-lock hold on long writes. */
+    while (count < len) {
+        size_t chunk = len - count;
+        if (chunk > sizeof(staged))
+            chunk = sizeof(staged);
+        memcpy(staged, buf + count, chunk);
+        ldisc_input(pair, staged, chunk);
+        count += chunk;
+    }
     return len;
 }
 
 static int pty_master_release(UNUSED struct inode *inode, struct file *file)
 {
     pty_pair_t *pair = file->private_data;
+    char *retired[LINE_QUEUE_SIZE];
 
     /* Serialize EOF publication with the reader's empty-queue check. */
     spin_lock(&pair->ldisc.lock);
     spin_lock(&pair->lock);
     pair->master_ref--;
     bool last_master = pair->master_ref == 0 && pair->slave_ref > 0;
-    pty_release_if_unused(pair);
+    size_t retired_count = pty_release_if_unused(pair, retired);
     spin_unlock(&pair->ldisc.lock);
     if (last_master) {
         wake_up_all(&pair->wq_s_r);
         wake_up_all(&pair->wq_s_w);
     }
     spin_unlock(&pair->lock);
+    for (size_t i = 0; i < retired_count; i++)
+        kfree(retired[i]);
     return 0;
 }
 
@@ -225,17 +275,25 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
 
     char *line = ld->completed_lines[ld->completed_tail];
     int line_len = strlen(line) + 1;
+    char staged[LINE_MAX];
+    char *retired = NULL;
     if ((unsigned long)line_len > len) {
-        memcpy(buf, line, len);
+        memcpy(staged, line, len);
         memmove(line, line + len, line_len - len);
         count = len;
     } else {
-        memcpy(buf, line, line_len);
-        kfree(line);
+        memcpy(staged, line, line_len);
+        ld->completed_lines[ld->completed_tail] = NULL;
+        retired = line;
         ld->completed_tail = (ld->completed_tail + 1) % LINE_QUEUE_SIZE;
         count = line_len;
     }
     spin_unlock(&ld->lock);
+    if (retired)
+        kfree(retired);
+    /* The completed line is bounded by LINE_MAX.  Touch the user page only
+     * after releasing the line lock, including on a partial line read. */
+    memcpy(buf, staged, count);
     return count;
 }
 
@@ -243,34 +301,50 @@ static ssize_t pty_slave_write(struct file *file, const char *buf, size_t len, U
 {
     pty_pair_t *pair = file->private_data;
     size_t count = 0;
+    char staged[1024];
 
-    spin_lock(&pair->lock);
+    /* VFS holds the slave inode's i_data_lock across this call, so staged
+     * chunks from different writers cannot interleave. */
     while (count < len) {
-        uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
-        if (next == pair->s2m_tail) {
-            if (pair->master_ref == 0)
-                break;
-            spin_lock(&pair->wq_s_w.lock);
-            spin_unlock(&pair->lock);
-            sleep_on_locked(&pair->wq_s_w);
-            spin_lock(&pair->lock);
-            continue;
+        size_t chunk = len - count;
+        if (chunk > sizeof(staged))
+            chunk = sizeof(staged);
+        memcpy(staged, buf + count, chunk);
+        size_t copied = 0;
+        spin_lock(&pair->lock);
+        while (copied < chunk) {
+            uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
+            if (next == pair->s2m_tail) {
+                if (pair->master_ref == 0)
+                    break;
+                spin_lock(&pair->wq_s_w.lock);
+                spin_unlock(&pair->lock);
+                sleep_on_locked(&pair->wq_s_w);
+                spin_lock(&pair->lock);
+                continue;
+            }
+            pair->s2m_buf[pair->s2m_head] = staged[copied++];
+            pair->s2m_head = next;
         }
-        pair->s2m_buf[pair->s2m_head] = buf[count++];
-        pair->s2m_head = next;
+        spin_unlock(&pair->lock);
+        count += copied;
+        if (copied < chunk)
+            break;
     }
-    spin_unlock(&pair->lock);
     return count;
 }
 
 static int pty_slave_release(UNUSED struct inode *inode, struct file *file)
 {
     pty_pair_t *pair = file->private_data;
+    char *retired[LINE_QUEUE_SIZE];
 
     spin_lock(&pair->lock);
     pair->slave_ref--;
-    pty_release_if_unused(pair);
+    size_t retired_count = pty_release_if_unused(pair, retired);
     spin_unlock(&pair->lock);
+    for (size_t i = 0; i < retired_count; i++)
+        kfree(retired[i]);
     return 0;
 }
 

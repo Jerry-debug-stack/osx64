@@ -23,7 +23,7 @@ static int devfs_setattr(UNUSED struct inode *inode, UNUSED struct iattr *attr);
 static int devfs_delete(UNUSED struct inode *inode);
 
 static int devfs_root_open(UNUSED inode_t *inode,UNUSED file_t *file);
-static int devfs_root_readdir(struct file *file, struct dirent __user *dirp, unsigned int count);
+static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned int count);
 
 // 根 inode 的 inode_operations
 struct inode_operations devfs_root_iops = {
@@ -139,11 +139,11 @@ static int devfs_root_open(UNUSED inode_t *inode,UNUSED file_t *file) {
     return 0;
 }
 
-static int devfs_root_readdir(struct file *file, struct dirent __user *dirp, unsigned int count){
+static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned int count){
     dentry_t *dentry = file->dentry;
     int pos = (int)file->pos;
 
-    char buf[300];
+    _Alignas(struct dirent) char buf[VFS_DIRENT_MAX_BYTES] = {0};
     struct dirent *ud = (void *)buf;
 
     dentry_t *child;
@@ -158,8 +158,7 @@ static int devfs_root_readdir(struct file *file, struct dirent __user *dirp, uns
                 return -1;
             ud->d_reclen = (uint16_t)(sizeof(*ud) + namelen);
             memcpy(ud->d_name,child->name,namelen);
-            if (copy_to_user(dirp,ud,ud->d_reclen) != 0)
-                return -1;
+            memcpy(dirp, ud, ud->d_reclen);
             file->pos++;
             return 0;
         }

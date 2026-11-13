@@ -73,7 +73,6 @@ static void cmos_decode_rtc(rtc_time_t *time, uint8_t second, uint8_t minute,
 }
 
 static void cmos_read_rtc(rtc_time_t *time) {
-    uint8_t intr = io_cli();
     uint8_t second, minute, hour, day, month, year, weekday;
     uint8_t last_second, last_minute, last_hour, last_day, last_month, last_year;
     uint8_t registerB;
@@ -113,7 +112,6 @@ static void cmos_read_rtc(rtc_time_t *time) {
 
     cmos_decode_rtc(time, second, minute, hour, day, month, year, weekday,
                     registerB);
-    io_set_intr(intr);
 }
 
 static int is_leap_year(uint16_t year) {
@@ -148,7 +146,10 @@ static uint64_t rtc_time_to_timestamp(const rtc_time_t *tm) {
 }
 
 void real_time_init(void){
+    /* Keep BSP timer ticks out until the RTC baseline is published. */
+    uint8_t intr = io_cli();
     cmos_read_rtc(&time);
     atomic_64_set(&wall_clock_ticks,
                   rtc_time_to_timestamp(&time) * CLOCK_FREQ);
+    io_set_intr(intr);
 }

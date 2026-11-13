@@ -1,5 +1,6 @@
 #include "machine/uart.h"
 #include "lib/io.h"
+#include "lib/safelist.h"
 #include <stdbool.h>
 
 #define COM1 0x3f8
@@ -8,10 +9,12 @@
 #define UART_POLL_LIMIT 100000
 
 static bool uart_ready;
+static spinlock_t uart_tx_lock;
 
 void uart_init(void)
 {
     uart_ready = false;
+    spin_lock_init(&uart_tx_lock);
     io_outbyte(COM1 + 1, 0x00); // Disable UART interrupts.
     io_outbyte(COM1 + 3, 0x80); // Access the baud rate divisor.
     io_outbyte(COM1 + 0, 0x01); // 115200 baud.
@@ -32,7 +35,7 @@ static void uart_putc(char ch)
     }
 }
 
-void uart_write(const char *buf, size_t len)
+static void uart_write_unlocked(const char *buf, size_t len)
 {
     if (!uart_ready || !buf)
         return;
@@ -42,6 +45,21 @@ void uart_write(const char *buf, size_t len)
             uart_putc('\r');
         uart_putc(buf[i]);
     }
+}
+
+void uart_write(const char *buf, size_t len)
+{
+    if (!uart_ready || !buf)
+        return;
+    spin_lock(&uart_tx_lock);
+    uart_write_unlocked(buf, len);
+    spin_unlock(&uart_tx_lock);
+}
+
+void uart_write_emergency(const char *buf, size_t len)
+{
+    /* A fatal exception may have interrupted a task holding uart_tx_lock. */
+    uart_write_unlocked(buf, len);
 }
 
 size_t uart_read(char *buf, size_t len)

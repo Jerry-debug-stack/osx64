@@ -1,6 +1,7 @@
 #include "task.h"
 #include "const.h"
 #include "exec_args.h"
+#include "uconst.h"
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "machine/cpu.h"
@@ -135,6 +136,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->magic = TASK_MAGIC;
     new_task->signal = 0;
     new_task->state = TASK_STATE_READY;
+    new_task->exit_complete = false;
     new_task->ticks = DEFUALT_TICKS;
     /* start up 栈空间 */
     registers_t *reg = (void *)((uint64_t)new_task + DEFAULT_PCB_SIZE - sizeof(registers_t));
@@ -327,6 +329,7 @@ void task_switch_complete_exit(pcb_t *old)
         halt();
     spin_lock(&parent->childs.lock);
     old->state = TASK_ZOMBIE;
+    old->exit_complete = true;
     spin_unlock(&parent->childs.lock);
     /* No further access to old: waitpid may now reclaim its PCB. */
     wake_up_all(&parent->wait_queue);
@@ -339,23 +342,32 @@ _Noreturn void cpu_task_start(void){
     asm_task_start(cpus->items[id].idle->rsp);
 }
 
+static void discard_task_timers(CPU_ITEM *cpu, pcb_t *task)
+{
+    list_head_t retired;
+    INIT_LIST_HEAD(&retired);
+    spin_lock(&cpu->timer_list.lock);
+    list_head_t *pos, *next;
+    list_for_each_safe(pos, next, &task->timers.list) {
+        timer_t *timer = container_of(pos, timer_t, in_task_item);
+        list_del_init(&timer->in_task_item);
+        list_del_init(&timer->list_item);
+        list_add_tail(&timer->list_item, &retired);
+    }
+    spin_unlock(&cpu->timer_list.lock);
+    list_for_each_safe(pos, next, &retired) {
+        list_del_init(pos);
+        kfree(container_of(pos, timer_t, list_item));
+    }
+}
+
 _Noreturn void sys_exit(int exit_status){
     /* 关中断,获取锁,去掉所有时钟 */
     uint8_t intr = io_cli();
     uint32_t cpu_id = get_logic_cpu_id();
     CPU_ITEM *this_cpu = &cpus->items[cpu_id];
     pcb_t *task = this_cpu->now_running;
-    list_head_t *pos;
-    list_head_t *n;
-
-    spin_lock(&this_cpu->timer_list.lock);
-    list_for_each_safe(pos,n,&task->timers.list){
-        timer_t *task_timer = container_of(pos,timer_t,in_task_item);
-        list_del_init(&task_timer->in_task_item);
-        list_del_init(&task_timer->list_item);
-        kfree(task_timer);
-    }
-    spin_unlock(&this_cpu->timer_list.lock);
+    discard_task_timers(this_cpu, task);
     io_set_intr(intr);
     
     reparent_children(task);
@@ -379,7 +391,9 @@ int sys_waitpid(int pid, int *status)
             pcb_t *child = container_of(entry, pcb_t, child_list_item);
             if (pid == -1 || child->pid == pid) {
                 has_match = true;
-                if (child->state == TASK_ZOMBIE) {
+                /* Scheduler states change under other locks; exit_complete
+                 * is published under this child's parent list lock. */
+                if (child->exit_complete) {
                     int exit_code = child->exit_status;
                     int child_pid = child->pid;
                     list_del_init(&child->child_list_item);
@@ -459,17 +473,20 @@ void sys_yield(void){
     __schedule_locked(intr);
 }
 
-int init_cwd_for_started_tasks(struct dentry *root){
+void init_cwd_for_started_tasks(struct dentry *root){
     list_head_t *pos;
-    int ret = 0;
+    int total_ref = 0;
     spin_lock(&task_manager.all_list.lock);
+    list_for_each(pos,&task_manager.all_list.list)
+        total_ref++;
+    /* A task may use or release cwd as soon as its pointer is published. */
+    atomic_add(total_ref,&root->refcount);
+    atomic_add(total_ref,&root->in_mnt->fs_ref);
     list_for_each(pos,&task_manager.all_list.list){
         pcb_t *item = container_of(pos,pcb_t,all_list);
         item->cwd = root;
-        ret++;
     }
     spin_unlock(&task_manager.all_list.lock);
-    return ret;
 }
 
 int kernel_thread_default(char *name, void *addr,void *arg){
@@ -526,6 +543,26 @@ static int prepare_exec_args(char *page, char *const argv[], char ***argv_page)
     return 0;
 }
 
+static int exec_open_path(const char *path)
+{
+    size_t length = 0;
+    while (length < USER_PATH_MAX_BYTES && path[length])
+        length++;
+    if (length == USER_PATH_MAX_BYTES)
+        return -4;
+    char *snapshot = kmalloc(length + 1);
+    if (!snapshot)
+        return -2;
+    memcpy(snapshot, path, length + 1);
+    if (snapshot[length] != '\0') {
+        kfree(snapshot);
+        return -4;
+    }
+    int fd = sys_open(snapshot, O_RDONLY, 0);
+    kfree(snapshot);
+    return fd < 0 ? -4 : fd;
+}
+
 int sys_execv(const char* path, char* const argv[])
 {
     if (!path || !argv)
@@ -539,10 +576,10 @@ int sys_execv(const char* path, char* const argv[])
         return -5;
     }
     pcb_t *current = get_current();
-    int fd = sys_open(path,O_RDONLY,0);
+    int fd = exec_open_path(path);
     if (fd < 0){
         kfree(temp);
-        return -4;
+        return fd;
     }
     elf_image_t* image = elf_file_executable(fd);
     if (!image) {
@@ -592,7 +629,7 @@ int sys_execv(const char* path, char* const argv[])
     for (uint32_t i = 3; i < NR_OPEN_DEFAULT; i++){
         sys_close(i);
     }
-    __asm__ __volatile__("cli");
+    (void)io_cli();
     current->is_ker = false;
 
     current->fpu.used_fpu = false;

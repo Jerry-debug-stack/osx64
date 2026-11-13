@@ -5,6 +5,7 @@
 #include "lib/string.h"
 #include "view/view.h"
 #include "machine/cpu.h"
+#include "machine/uart.h"
 #include "lib/io.h"
 
 extern GLOBAL_CPU *cpus;
@@ -197,7 +198,7 @@ void exception_handler(
     unsigned long rsp, unsigned long ss)
 {
     __asm__ __volatile__("cli" ::: "memory");
-    if (multi_core_start){
+    if (__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)){
         pcb_t *current = get_current();
         if (current->is_ker)
             goto fail;
@@ -231,6 +232,11 @@ void exception_handler(
         default:
             break;
         }
+        /* A user task can fault while executing a syscall in CPL 0. If that
+         * fault was not recovered above, exiting the task could abandon a
+         * kernel lock it held at the fault site. */
+        if ((cs & 3) != 3)
+            goto fail;
         color_printf("[ ERROR ] task named %s exit because of interrupt %d\n[ ERROR ] rip 0x%lx cs 0x%x rflags 0x%lx rsp:0x%lx ss:0x%x\n",
             VIEW_COLOR_RED,VIEW_COLOR_WHITE,
             current->name,interrupt_num,rip,cs,rflags,rsp,ss
@@ -238,14 +244,22 @@ void exception_handler(
         sys_exit(-1);
     }
 fail:
+    /* Fatal faults may interrupt a task while it owns the console file or
+     * screen lock. Avoid color_printf -> kernel_write/screen_print here. */
+    char diagnostic[256];
+    uint32_t written;
     if (interrupt_num == 14) {
         uint64_t fault_address;
         __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
-        color_printf("[ ERROR ] page fault address: %#lx\n",
-            VIEW_COLOR_RED, VIEW_COLOR_WHITE, fault_address);
+        written = sprintf(diagnostic, "[ ERROR ] page fault address: %#lx\n",
+                          sizeof(diagnostic), fault_address);
+        uart_write_emergency(diagnostic, written);
     }
-    color_printf("ERROR HAPPENDED\nIntr:%d err_no:%#lx\ncs:%#lx rip:%#lx\nss:%#lx rsp:%#lx\nrflags:%#lx",
-        VIEW_COLOR_RED, VIEW_COLOR_WHITE, interrupt_num, error_no, cs, rip, ss, rsp, rflags);
+    written = sprintf(diagnostic,
+                      "ERROR HAPPENDED\nIntr:%d err_no:%#lx\ncs:%#lx rip:%#lx\nss:%#lx rsp:%#lx\nrflags:%#lx\n",
+                      sizeof(diagnostic), interrupt_num, error_no,
+                      cs, rip, ss, rsp, rflags);
+    uart_write_emergency(diagnostic, written);
     while (1) {
         __asm__ __volatile__("cli;hlt;");
     }

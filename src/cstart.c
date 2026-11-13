@@ -53,7 +53,8 @@ _Noreturn void cstart(MULTIBOOT_INFO* info)
     init_keyboard();
     wb_printf("[SYSTEM ] task ready\n");
     init_fpu_sse();
-    multi_core_start = true;
+    /* Publish initialized per-CPU idle tasks before APs may take locks. */
+    __atomic_store_n(&multi_core_start, true, __ATOMIC_RELEASE);
     init_ap();
     real_time_init();
     cpu_task_start();

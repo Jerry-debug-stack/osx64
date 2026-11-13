@@ -94,6 +94,17 @@ void write_pcie(uint32_t addr, uint32_t num)
     __asm__ __volatile__("outl %%eax,%%dx;" ::"d"(PCIE_CONFIG_DATA), "a"(num) : "memory");
 }
 
+/* The EHCI OS-owned semaphore occupies a byte adjacent to BIOS-owned. */
+void write_pcie_byte(uint32_t addr, uint8_t value)
+{
+    __asm__ __volatile__("outl %%eax,%%dx" ::
+                         "d"(PCIE_CONFIG_ADDRESS),
+                         "a"(PCIE_CONFIG_ENABLE | (addr & ~3U)) : "memory");
+    __asm__ __volatile__("outb %%al,%%dx" ::
+                         "d"(PCIE_CONFIG_DATA + (addr & 3U)),
+                         "a"(value) : "memory");
+}
+
 uint32_t read_pcie(uint32_t addr)
 {
     uint32_t ret;

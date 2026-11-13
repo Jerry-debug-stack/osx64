@@ -18,6 +18,75 @@ static int uhci_submit_control_request(struct uhci_controller *hc, uint8_t dev_a
 static int uhci_submit_scsi_command(struct usb_device *dev, uint8_t *cdb, int cdb_len,void *data, int data_len, int dir,uhci_request_t **tmp);
 static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lba, uint32_t count, void *buffer);
 
+#define UHCI_BOUNCE_PACKET_MAX 64
+
+typedef struct uhci_bounce {
+    list_head_t list;
+    uint64_t user_va;
+    uint32_t length;
+    uint8_t data[UHCI_BOUNCE_PACKET_MAX] __attribute__((aligned(64)));
+} uhci_bounce_t;
+
+/* kmalloc(128) uses 128-byte slab slots, so this packet stays in one page. */
+_Static_assert(sizeof(uhci_bounce_t) == 128, "UHCI bounce packet layout");
+
+static void uhci_copy_user_packet(uint64_t va, uint64_t cr3, void *data,
+                                  uint32_t length, bool to_user)
+{
+    uint8_t *bytes = data;
+    while (length) {
+        uint64_t pa = mem_linear2phy_get(va, cr3);
+        uint32_t part = 4096 - (pa & 0xfff);
+        if (part > length) part = length;
+        void *mapped = easy_phy2linear(pa);
+        if (to_user) memcpy(mapped, bytes, part);
+        else memcpy(bytes, mapped, part);
+        va += part;
+        bytes += part;
+        length -= part;
+    }
+}
+
+static void uhci_release_bounces(uhci_request_t *req, bool copy_back)
+{
+    while (!list_empty(&req->bounce_list)) {
+        uhci_bounce_t *bounce = container_of(req->bounce_list.next,
+                                             uhci_bounce_t, list);
+        list_del_init(&bounce->list);
+        if (copy_back && !req->bulk.write) {
+            clflush_range(bounce->data, bounce->length);
+            uhci_copy_user_packet(bounce->user_va, req->bulk.cr3,
+                                  bounce->data, bounce->length, true);
+        }
+        kfree(bounce);
+    }
+}
+
+static int uhci_prepare_data_td(uhci_request_t *req, struct uhci_td *td,
+                                uint64_t data_va, uint32_t chunk)
+{
+    uint64_t data_pa = mem_linear2phy_get(data_va, req->bulk.cr3);
+    if ((data_pa & 0xfff) + chunk <= 4096) {
+        td->buffer = (uint32_t)data_pa;
+        clflush_range(easy_phy2linear(data_pa), chunk);
+        return 0;
+    }
+
+    /* UHCI has only one TD buffer pointer: bounce a crossing packet. */
+    uhci_bounce_t *bounce = kmalloc(sizeof(*bounce));
+    if (!bounce) return -1;
+    bounce->user_va = data_va;
+    bounce->length = chunk;
+    if (req->bulk.write)
+        uhci_copy_user_packet(data_va, req->bulk.cr3,
+                              bounce->data, chunk, false);
+    clflush_range(bounce->data, chunk);
+    td->buffer = (uint32_t)mem_linear2phy_get(
+        (uint64_t)bounce->data, (uint64_t)vir_ptable4);
+    list_add_tail(&bounce->list, &req->bounce_list);
+    return 0;
+}
+
 static int uhci_port_has_device(struct uhci_controller *hc, int port) {
     if (port < 0 || port >= hc->port_num)
         return -1;
@@ -35,6 +104,7 @@ static struct uhci_controller *uhci_alloc_controller(uint8_t bus, uint8_t dev, u
     hc->func = func;
     hc->active_req = NULL;
     hc->next_addr = 1;
+    spin_lock_init(&hc->lock);
     INIT_LIST_HEAD(&hc->uhci_controller_list);
     INIT_LIST_HEAD(&hc->req_queue);
     atomic_set(&hc->next_tag,0);
@@ -72,6 +142,30 @@ static void uhci_port_init(uint16_t io_base, int port)
 
     v = uhci_port_read(io_base, port);
     uhci_port_write(io_base, port, v | PORT_CSC | PORT_PEC);
+}
+
+#define UHCI_START_TIMEOUT_MS 100
+
+static int uhci_wait_running(uint16_t io)
+{
+    for (int ms = 0; ms < UHCI_START_TIMEOUT_MS; ms++) {
+        uint16_t status = io_inword(io + UHCI_USBSTS);
+        if (status & (STS_HSE | STS_HCPE)) return -1;
+        if (!(status & STS_HCHALTED)) return 0;
+        mdelay(1);
+    }
+    return -1;
+}
+
+static int uhci_stop_after_failed_start(uint16_t io)
+{
+    uint16_t cmd = io_inword(io + UHCI_USBCMD);
+    io_outword(io + UHCI_USBCMD, cmd & ~CMD_RUN);
+    for (int ms = 0; ms < UHCI_START_TIMEOUT_MS; ms++) {
+        if (io_inword(io + UHCI_USBSTS) & STS_HCHALTED) return 0;
+        mdelay(1);
+    }
+    return -1;
 }
 
 static int uhci_hw_init(struct uhci_controller *hc) {
@@ -129,13 +223,9 @@ static int uhci_hw_init(struct uhci_controller *hc) {
 
     io_outword(io + UHCI_USBCMD, CMD_MAX64 | CMD_CF | CMD_RUN);
     
-    // 等待运行
-    timeout = 10000;
-    while ((io_inword(io + UHCI_USBSTS) & STS_HCHALTED) && timeout--) {
-        for (int i = 0; i < 100; i++) io_delay();
-    }
-    if (timeout <= 0) {
-        // 失败时释放新增资源
+    if (uhci_wait_running(io) != 0) {
+        if (uhci_stop_after_failed_start(io) != 0)
+            return -2; // 可能仍在 DMA，不能释放帧列表和 TD/QH
         kfree(hc->idle_td);
         kfree(hc->global_qh);
         kfree(hc->frame_list);
@@ -353,7 +443,12 @@ int init_uhci_controller(uint8_t bus, uint8_t dev, uint8_t func) {
     struct uhci_controller *hc = uhci_alloc_controller(bus, dev, func);
     if (!hc) return -1;
 
-    if (uhci_hw_init(hc) != 0) {
+    int ret = uhci_hw_init(hc);
+    if (ret != 0) {
+        if (ret == -2) {
+            wb_printf("[ UHCI  ] failed to stop controller; retaining DMA pages\n");
+            return -1;
+        }
         kfree(hc);
         return -1;
     }
@@ -371,9 +466,10 @@ static int uhci_block_write(struct block_device* dev,uint64_t lba,uint32_t count
     return uhci_submit_rw_request(udev,1,lba,count,(void *)buffer);
 }
 
-static void uhci_register_block_device(struct usb_device *udev)
+static int uhci_register_block_device(struct usb_device *udev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
+    if (!bdev) return -1;
     bdev->total_blocks = (uint64_t)udev->block_count;
     bdev->block_size = 512;
     bdev->private_data = udev;
@@ -382,7 +478,11 @@ static void uhci_register_block_device(struct usb_device *udev)
     bdev->read  = uhci_block_read;
     bdev->write = uhci_block_write;
 
-    block_register(bdev,false);
+    if (block_register(bdev,false)) {
+        kfree(bdev);
+        return -1;
+    }
+    return 0;
 }
 
 void uhci_initial_scan(void) {
@@ -398,7 +498,8 @@ void uhci_initial_scan(void) {
                     hc->ports[port] = dev;
                     // 如果设备是 Mass Storage，可以进一步调用 block 层注册
                     if (dev->is_mass_storage) {
-                        uhci_register_block_device(dev);
+                        if (uhci_register_block_device(dev))
+                            wb_printf("[ UHCI  ] failed to register USB disk\n");
                     }
                 }
             }
@@ -578,6 +679,7 @@ static int uhci_submit_scsi_command(struct usb_device *dev, uint8_t *cdb, int cd
 }
 
 static int uhci_build_request(uhci_request_t *req) {
+    INIT_LIST_HEAD(&req->bounce_list);
     if (req->type == UHCI_REQ_CONTROL) {
         // 构建控制传输 TD 链
         struct usb_device *dev = req->dev; // 可能为 NULL（地址0）
@@ -653,6 +755,8 @@ static int uhci_build_request(uhci_request_t *req) {
         }
         int dir = req->bulk.write ? 0 : 1;
         int max_packet = dev->max_packet_size;
+        if (max_packet <= 0 || max_packet > UHCI_BOUNCE_PACKET_MAX)
+            return -1;
         int remaining = data_len;
         struct uhci_td *td_cbw, *td_csw, *prev_td = NULL;
         uint8_t dev_addr = dev->address;
@@ -685,8 +789,11 @@ static int uhci_build_request(uhci_request_t *req) {
             td_data->ctrl_status = TD_CTL_NORMAL_BULK_USE;
             td_data->packed_header = TD_PH(chunk,toggle,bulk_ep,pid,dev_addr);
             uint64_t data_va = (uint64_t)req->bulk.buffer + (data_len - remaining);
-            td_data->buffer = (uint32_t)mem_linear2phy_get(data_va, req->bulk.cr3);
-            clflush_range(easy_phy2linear(td_data->buffer),chunk);
+            if (uhci_prepare_data_td(req, td_data, data_va, chunk) != 0) {
+                uhci_release_bounces(req, false);
+                free_n_pages_4k(req->page_num, phy_mem);
+                return -1;
+            }
             prev_td->link = (uint32_t)(uintptr_t)easy_linear2phy(td_data);
             
             prev_td = td_data;
@@ -740,10 +847,11 @@ void uhci_kernel_thread(void) {
                 struct uhci_td *last = req->last_td;  // 最后一个 TD
 
                 // 如果最后一个 TD 的 Active 位已清零，表示传输完成
-                if (!(last->ctrl_status & TD_CTL_ACTIVE)) {
+                uint32_t status = last->ctrl_status;
+                if (!(status & TD_CTL_ACTIVE)) {
                     req->finished = 1;
                     // 检查错误标志
-                    if (last->ctrl_status & (TD_CTL_STALLED | TD_CTL_DATA_BUFFER_ERR | TD_CTL_BUBBLE_DETECTED | TD_CTL_TIMEOUT_CRC))
+                    if (status & (TD_CTL_STALLED | TD_CTL_DATA_BUFFER_ERR | TD_CTL_BUBBLE_DETECTED | TD_CTL_TIMEOUT_CRC))
                         req->status = -1;
                     else
                         req->status = 0;
@@ -751,6 +859,7 @@ void uhci_kernel_thread(void) {
                     hc->active_req = NULL;
                     hc->global_qh->vert_link = hc->idle_td_phy;
                     clflush(hc->global_qh);
+                    uhci_release_bounces(req, req->status == 0);
                     uhci_destroy_request(req);
                     wake_up_all(&req->wq);
                 }

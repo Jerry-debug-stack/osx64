@@ -33,8 +33,13 @@ void display_server(UNUSED void *arg)
 
     keycode_t *kbd_buf = kmalloc(KEYBOARD_BUFFER_SIZE * sizeof(keycode_t));
     char *io_buf = kmalloc(KEYBOARD_BUFFER_SIZE);
+    if (!kbd_buf || !io_buf) {
+        static const char message[] = "[ PANIC ] display input buffers unavailable\n";
+        uart_write(message, sizeof(message) - 1);
+        halt();
+    }
 
-    screen_switch(current_tty);
+    screen_switch(__atomic_load_n(&current_tty, __ATOMIC_ACQUIRE));
     __atomic_store_n(&tty_ready, true, __ATOMIC_RELEASE);
     __atomic_store_n(&boot_log_copy, false, __ATOMIC_RELEASE);
 
@@ -61,7 +66,7 @@ void display_server(UNUSED void *arg)
                         new_tty = key - KEY_F1;
                     }
                     if (new_tty >= 0 && new_tty < MAX_TTYS && master_fds[new_tty] >= 0) {
-                        if (new_tty != current_tty) {
+                        if (new_tty != __atomic_load_n(&current_tty, __ATOMIC_ACQUIRE)) {
                             screen_switch(new_tty);  // 切换屏幕显示
                         }
                         break;
@@ -76,7 +81,8 @@ void display_server(UNUSED void *arg)
                 // 其他特殊键暂不处理
             }
             if (j > 0) {
-                kernel_write(master_fds[current_tty], io_buf, j);
+                int active_tty = __atomic_load_n(&current_tty, __ATOMIC_ACQUIRE);
+                kernel_write(master_fds[active_tty], io_buf, j);
             }
         }
 

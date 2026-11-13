@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Drive an interactive serial guest through explicit expect/send steps."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import sys
+import time
+
+
+ROOT = Path(__file__).resolve().parent.parent
+PROMPT = re.compile(rb"\[root[^\r\n]*\]\$")
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def parse_step(value):
+    expected, separator, line = value.partition("::")
+    if not separator or not expected or "\n" in line:
+        raise argparse.ArgumentTypeError("step must be EXPECTED::LINE")
+    return expected, line
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", type=Path, default=ROOT / "target/hdd.img")
+    parser.add_argument("--extra-drive", type=Path)
+    parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--out-dir", required=True, type=Path)
+    parser.add_argument("--step", action="append", type=parse_step, required=True)
+    parser.add_argument("--reject", action="append", default=[])
+    args = parser.parse_args()
+    if args.cpus < 1 or args.timeout <= 0:
+        parser.error("cpus and timeout must be positive")
+
+    image = args.image.resolve(strict=True)
+    extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
+    out_dir = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if any(out_dir.iterdir()):
+        parser.error("output directory must be empty")
+    image_hash = digest(image)
+    extra_hash = digest(extra) if extra else None
+    boot_overlay = out_dir / "boot.qcow2"
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
+                    "-b", str(image), str(boot_overlay)], check=True)
+    command = ["qemu-system-x86_64", "-smp", str(args.cpus), "-m", "4096",
+               "-display", "none", "-serial", "stdio", "-monitor", "none",
+               "-device", "ahci,id=ahci",
+               "-drive", f"file={boot_overlay},if=none,id=disk0,format=qcow2",
+               "-device", "ide-hd,drive=disk0,bus=ahci.0"]
+    if extra:
+        extra_overlay = out_dir / "extra.qcow2"
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
+                        "-b", str(extra), str(extra_overlay)], check=True)
+        command.extend(["-drive", f"file={extra_overlay},if=none,id=disk1,format=qcow2",
+                        "-device", "ide-hd,drive=disk1,bus=ahci.1"])
+
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, bufsize=0)
+    output = bytearray()
+    cursor = 0
+    step_index = 0
+    deadline = time.monotonic() + args.timeout
+    status = "passed"
+    try:
+        with (out_dir / "serial.log").open("wb") as log:
+            while step_index < len(args.step):
+                if time.monotonic() >= deadline:
+                    status = f"timeout at step {step_index + 1}"
+                    break
+                ready, _, _ = select.select([process.stdout], [], [], 0.2)
+                if ready:
+                    chunk = os.read(process.stdout.fileno(), 4096)
+                    if not chunk:
+                        status = f"QEMU exited at step {step_index + 1}"
+                        break
+                    output.extend(chunk)
+                    log.write(chunk)
+                    log.flush()
+                expected, line = args.step[step_index]
+                match = (PROMPT.search(output, cursor) if expected == "@prompt" else
+                         re.search(re.escape(expected.encode()), output[cursor:]))
+                if match:
+                    cursor = (match.end() if expected == "@prompt" else cursor + match.end())
+                    step_index += 1
+                    if line:
+                        process.stdin.write((line + "\n").encode())
+                        process.stdin.flush()
+                    deadline = time.monotonic() + args.timeout
+                if process.poll() is not None and step_index < len(args.step):
+                    status = f"QEMU exited at step {step_index + 1}"
+                    break
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        process.stdin.close()
+        process.stdout.close()
+
+    if status == "passed":
+        for rejected in args.reject:
+            if rejected.encode() in output:
+                status = f"rejected output: {rejected}"
+                break
+    if digest(image) != image_hash or (extra and digest(extra) != extra_hash):
+        status = "original image changed"
+    if status == "passed":
+        boot_overlay.unlink()
+        if extra:
+            extra_overlay.unlink()
+    print(f"{status}: {step_index}/{len(args.step)} steps; log={out_dir / 'serial.log'}")
+    return 0 if status == "passed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

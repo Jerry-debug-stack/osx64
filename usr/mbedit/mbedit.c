@@ -25,19 +25,31 @@ typedef struct {
 
 static uint64_t rw_size;
 
+static uint32_t load_le32(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void store_le32(unsigned char *p, uint32_t value) {
+    p[0] = (unsigned char)value;
+    p[1] = (unsigned char)(value >> 8);
+    p[2] = (unsigned char)(value >> 16);
+    p[3] = (unsigned char)(value >> 24);
+}
+
 static int read_mbr(int fd, unsigned char *mbr, partition_t *parts) {
     if (lseek(fd, 0, 0) != 0) return -1;
-    if (read(fd, (void *)mbr, rw_size) != 1) return -1;
+    if (read(fd, (void *)mbr, rw_size) != (ssize_t)rw_size) return -1;
 
-    unsigned short sig = *(unsigned short*)(mbr + MBR_SIGN_OFFSET);
-    if (sig != MBR_SIGNATURE) return -2;
+    if (mbr[MBR_SIGN_OFFSET] != (MBR_SIGNATURE & 0xff) ||
+        mbr[MBR_SIGN_OFFSET + 1] != (MBR_SIGNATURE >> 8)) return -2;
 
     for (int i = 0; i < 4; i++) {
         unsigned char *p = mbr + MBR_PART_OFFSET + i * PART_ENTRY_SIZE;
         parts[i].boot_flag = p[0];
         parts[i].type = p[4];
-        parts[i].start_lba = *(unsigned int*)(p + 8);
-        parts[i].sectors   = *(unsigned int*)(p + 12);
+        parts[i].start_lba = load_le32(p + 8);
+        parts[i].sectors   = load_le32(p + 12);
     }
     return 0;
 }
@@ -47,11 +59,11 @@ static int write_mbr(int fd, unsigned char *mbr, partition_t *parts) {
         unsigned char *p = mbr + MBR_PART_OFFSET + i * PART_ENTRY_SIZE;
         p[0] = parts[i].boot_flag;
         p[4] = parts[i].type;
-        *(unsigned int*)(p + 8)  = parts[i].start_lba;
-        *(unsigned int*)(p + 12) = parts[i].sectors;
+        store_le32(p + 8, parts[i].start_lba);
+        store_le32(p + 12, parts[i].sectors);
     }
     if (lseek(fd, 0, 0) != 0) return -1;
-    if (write(fd, (void *)mbr, rw_size) != 1) return -1;
+    if (write(fd, (void *)mbr, rw_size) != (ssize_t)rw_size) return -1;
     return 0;
 }
 
@@ -140,7 +152,7 @@ int main(char *argv[]) {
     while (1) {
         printf("mbr> ");
         line = read_line();
-        if (!line) continue;   // EOF or error
+        if (!line) break;   // EOF or error
 
         if (strcmp(line, "p") == 0) {
             print_parts(parts);
@@ -154,7 +166,8 @@ int main(char *argv[]) {
                 if (write_mbr(fd, mbr, parts) == 0) {
                     printf("MBR written. Reloading partitions...\n");
                     close(fd);
-                    reload_partition((void *)dev);
+                    if (rw_size == 1)
+                        reload_partition((void *)dev);
                     printf("Done.\n");
                     exit(0);
                 } else {

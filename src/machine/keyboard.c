@@ -4,12 +4,69 @@
 #include "machine/keyboard.h"
 #include "machine/apic.h"
 #include "lib/io.h"
+#include "view/view.h"
 #include <stdint.h>
 
 kbd_status_t *kbd_status;
 
 
 static void handle_scancode(uint8_t scancode);
+
+#define KBD_WAIT_LIMIT 100000
+#define KBD_STATUS_OUTPUT_FULL 0x01
+#define KBD_STATUS_INPUT_FULL  0x02
+#define KBD_CMD_READ_CONFIG    0x20
+#define KBD_CMD_WRITE_CONFIG   0x60
+#define KBD_CMD_DISABLE        0xAD
+#define KBD_CMD_ENABLE         0xAE
+#define KBD_CONFIG_IRQ1        0x01
+#define KBD_CONFIG_DISABLED    0x10
+#define KBD_CONFIG_TRANSLATE   0x40
+
+static bool keyboard_wait_status(uint8_t mask, bool set)
+{
+    for (unsigned int i = 0; i < KBD_WAIT_LIMIT; i++) {
+        if (!!(io_inbyte(STATUS_REGISTER_IO) & mask) == set)
+            return true;
+    }
+    return false;
+}
+
+static bool keyboard_write_command(uint8_t command)
+{
+    if (!keyboard_wait_status(KBD_STATUS_INPUT_FULL, false))
+        return false;
+    io_outbyte(CONTROL_REGISTER_IO, command);
+    return true;
+}
+
+static bool keyboard_configure_controller(void)
+{
+    if (!keyboard_write_command(KBD_CMD_DISABLE))
+        return false;
+
+    /* Discard bytes left by firmware before requesting the config byte. */
+    for (unsigned int i = 0; i < KBD_WAIT_LIMIT; i++) {
+        if (!(io_inbyte(STATUS_REGISTER_IO) & KBD_STATUS_OUTPUT_FULL))
+            break;
+        (void)io_inbyte(OUTPUT_BUFFER_IO);
+    }
+    if (io_inbyte(STATUS_REGISTER_IO) & KBD_STATUS_OUTPUT_FULL)
+        return false;
+
+    if (!keyboard_write_command(KBD_CMD_READ_CONFIG) ||
+        !keyboard_wait_status(KBD_STATUS_OUTPUT_FULL, true))
+        return false;
+    uint8_t config = io_inbyte(OUTPUT_BUFFER_IO);
+    config = (config | KBD_CONFIG_IRQ1 | KBD_CONFIG_TRANSLATE) &
+             ~KBD_CONFIG_DISABLED;
+
+    if (!keyboard_write_command(KBD_CMD_WRITE_CONFIG) ||
+        !keyboard_wait_status(KBD_STATUS_INPUT_FULL, false))
+        return false;
+    io_outbyte(INPUT_BUFFER_IO, config);
+    return keyboard_write_command(KBD_CMD_ENABLE);
+}
 
 static const char scancode_to_ascii[0x60] = {
     [0x00] = 0,
@@ -206,10 +263,17 @@ static void keyboard_handler_soft(void)
 /// @brief 初始化键盘
 void init_keyboard(void)
 {
-    __asm__ __volatile__("movw %0,%%dx;outb %%al,%%dx;" ::"i"(CONTROL_REGISTER_IO), "al"(0b01000101) :);
-    set_handler(1, (unsigned long)keyboard_handler_soft);
     kbd_status = kmalloc(sizeof(kbd_status_t));
+    if (!kbd_status) {
+        wb_printf("[ PANIC ] keyboard state allocation failed\n");
+        halt();
+    }
     memset((void *)kbd_status, 0, sizeof(kbd_status_t));
+    if (!keyboard_configure_controller()) {
+        wb_printf("[ WARN  ] keyboard controller did not respond\n");
+        return;
+    }
+    set_handler(1, (unsigned long)keyboard_handler_soft);
     enable_irq(1);
 }
 

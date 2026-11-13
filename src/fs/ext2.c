@@ -21,7 +21,7 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
 static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t *ppos);
 static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len, loff_t *ppos);
 static int ext2_open(UNUSED struct inode *inode,UNUSED struct file *file);
-static int ext2_readdir(struct file *file, struct dirent __user *dirp, unsigned int count);
+static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int count);
 static int ext2_release(UNUSED struct inode *inode, UNUSED struct file *file);
 static int ext2_fsync(UNUSED struct file *file);
 
@@ -568,6 +568,9 @@ static int ext2_unlink(struct inode *dir, struct dentry *dentry)
         return -1;
     }
 
+    /* An open file can be written while its name is removed. Serialize the
+     * shared in-memory inode copy with vfs_write's i_meta_lock writer. */
+    write_lock(&inode->i_meta_lock);
     ei->i_links_count--;
     if (ext2_write_inode(sb, target_ino, ei) < 0) {
         /* The name is already gone on disk. Restore it before telling VFS
@@ -575,12 +578,14 @@ static int ext2_unlink(struct inode *dir, struct dentry *dentry)
         if (ext2_dir_add_entry(dir, dentry->name, target_ino,
                                removed_type) == 0) {
             ei->i_links_count++;
+            write_unlock(&inode->i_meta_lock);
             return -1;
         }
         /* The rollback also failed. The on-disk name is gone, so VFS must
          * drop its dentry; retry the inode count for a transient I/O error. */
         (void)ext2_write_inode(sb, target_ino, ei);
     }
+    write_unlock(&inode->i_meta_lock);
 
     struct ext2_inode *dir_ei = (struct ext2_inode *)dir->private_data;
     dir_ei->i_mtime = get_time();
@@ -931,6 +936,10 @@ static int ext2_rmdir(struct inode *dir, struct dentry *dentry)
     ext2_group_desc_cache_t *gd = &fsi->group_descs[group];
 
     if (!S_ISDIR(inode->mode)) return -1;
+    /* VFS drops its sole directory name after success. A removable ext2
+     * directory must have only '.' and its parent name left; otherwise an
+     * extra on-disk link could still point at the inode we later reclaim. */
+    if (ei->i_links_count != 2) return -1;
 
     uint32_t blocks = (inode->size + block_size - 1) / block_size;
     uint8_t *block_buf = kmalloc(block_size);
@@ -1039,15 +1048,29 @@ fail:
     return -1;
 }
 
+/* Open directory readers hold this inode's meta read lock. Keep parent
+ * directory updates outside this lock to avoid a child-to-parent lock edge. */
+static int ext2_write_rename_dotdot(struct inode *child, uint32_t phys_block,
+                                    const uint8_t *buffer)
+{
+    write_lock(&child->i_meta_lock);
+    int ret = ext2_rw_block(child->sb, phys_block, (void *)buffer, false);
+    write_unlock(&child->i_meta_lock);
+    return ret;
+}
+
 /* A failed rename rollback can leave two names for the same inode. */
 static void ext2_rename_keep_extra_name(struct inode *inode)
 {
+    /* An open writer uses the same inode copy without the namespace lock. */
+    write_lock(&inode->i_meta_lock);
     ext2_inode_t *ei = inode->private_data;
     if (ei->i_links_count < UINT16_MAX)
         ei->i_links_count++;
     if (atomic_read(&inode->link_count) < INT32_MAX)
         atomic_inc(&inode->link_count);
     (void)ext2_write_inode(inode->sb, inode->ino, ei);
+    write_unlock(&inode->i_meta_lock);
 }
 
 static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct inode *new_dir, const char *new_name)
@@ -1101,7 +1124,7 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
     if (dotdot_block) {
         ext2_dir_entry_2_t *dotdot = (void *)(dotdot_block + dotdot_offset);
         dotdot->inode = new_dir->ino;
-        if (ext2_rw_block(sb, dotdot_phys, dotdot_block, false) < 0) {
+        if (ext2_write_rename_dotdot(inode, dotdot_phys, dotdot_block) < 0) {
             dotdot->inode = old_dir->ino;
             if (ext2_dir_add_entry(old_dir, old_dentry->name, ino,
                                    file_type) == 0) {
@@ -1117,7 +1140,7 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
             /* The old name could not be restored. Keep the new VFS name and
              * retry '..' for a transient write failure. */
             dotdot->inode = new_dir->ino;
-            (void)ext2_rw_block(sb, dotdot_phys, dotdot_block, false);
+            (void)ext2_write_rename_dotdot(inode, dotdot_phys, dotdot_block);
         }
         kfree(dotdot_block);
     }
@@ -1324,6 +1347,10 @@ static int ext2_rollback_dir_growth(inode_t *dir, uint32_t logical_block,
 static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len, loff_t *ppos)
 {
     inode_t *inode = file->inode;
+    /* Directory data and block pointers are owned by directory operations.
+     * A file write reaches here with only the directory meta read lock. */
+    if (!S_ISREG(inode->mode))
+        return -1;
     ext2_fs_info_t *fsi = inode->sb->private_data;
     uint32_t block_size = fsi->block_size;
     loff_t pos = *ppos;
@@ -1331,6 +1358,12 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
     ssize_t ret = 0;
     uint8_t *block_buf;
     bool dirty = false;
+
+    /* i_size and the logical block index are narrower than loff_t. Check
+     * before casting the block number or touching any existing data block. */
+    if (len && (pos < 0 || (uint64_t)pos > UINT32_MAX ||
+                len > UINT32_MAX - (uint64_t)pos))
+        return -1;
 
     while (count > 0) {
         uint32_t logical_block = pos / block_size;
@@ -1412,7 +1445,7 @@ static int ext2_open(UNUSED struct inode *inode,UNUSED struct file *file){
     return 0;
 }
 
-static int ext2_readdir(struct file *file, struct dirent __user *dirp, unsigned int count)
+static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int count)
 {
     inode_t *inode = file->inode;
     ext2_fs_info_t *fsi = inode->sb->private_data;
@@ -1460,8 +1493,8 @@ static int ext2_readdir(struct file *file, struct dirent __user *dirp, unsigned 
                         return -1;
                     }
                 
-                    // 先复制固定头部（d_ino, d_reclen, d_type）
-                    struct dirent hdr;
+                    // 先写固定头部（d_ino, d_reclen, d_type）
+                    struct dirent hdr = {0};
                     hdr.d_ino = de->inode;
                     hdr.d_reclen = reclen;
                     switch (de->file_type) {
@@ -1474,23 +1507,17 @@ static int ext2_readdir(struct file *file, struct dirent __user *dirp, unsigned 
                         case EXT2_FT_SYMLINK:  hdr.d_type = DT_LNK; break;
                         default:                hdr.d_type = DT_UNKNOWN;
                     }
-                    if (copy_to_user(dirp, &hdr, sizeof(struct dirent)))
-                        goto copy_fail;
+                    memcpy(dirp, &hdr, sizeof(struct dirent));
                 
-                    // 再复制文件名到用户空间（d_name 区域）
-                    char __user *name_ptr = dirp->d_name;
-                    if (copy_to_user(name_ptr, de->name, name_len))
-                        goto copy_fail;
-                    if (put_user(0, name_ptr + name_len))
-                        goto copy_fail;
+                    // 再写文件名（d_name 区域）
+                    char *name_ptr = dirp->d_name;
+                    memcpy(name_ptr, de->name, name_len);
+                    name_ptr[name_len] = 0;
                 
                     file->pos = target + 1;
                     kfree(buf);
                     return 0;
                 
-                copy_fail:
-                    kfree(buf);
-                    return -1;
                 }
                 cur++;
             }
@@ -1943,7 +1970,10 @@ static inline uint16_t EXT2_DIR_REC_LEN(uint16_t name_len)
     return len;
 }
 
-static int ext2_dir_add_entry(struct inode *dir, const char *name, uint32_t ino, uint8_t file_type)
+/* The namespace lock serializes names; i_meta_lock also excludes stat and
+ * direct reads of an already open directory while its size/mapping changes. */
+static int ext2_dir_add_entry_locked(struct inode *dir, const char *name,
+                                     uint32_t ino, uint8_t file_type)
 {
     ext2_fs_info_t *fsi = dir->sb->private_data;
     uint32_t block_size = fsi->block_size;
@@ -2083,8 +2113,8 @@ fail:
     return -1;
 }
 
-static int ext2_dir_remove_entry(struct inode *dir, const char *name,
-                                 uint32_t ino, uint8_t *removed_type)
+static int ext2_dir_remove_entry_locked(struct inode *dir, const char *name,
+                                        uint32_t ino, uint8_t *removed_type)
 {
     struct super_block *sb = dir->sb;
     ext2_fs_info_t *fsi = sb->private_data;
@@ -2162,6 +2192,24 @@ static int ext2_dir_remove_entry(struct inode *dir, const char *name,
     }
     kfree(block_buf);
     return -1;
+}
+
+static int ext2_dir_add_entry(struct inode *dir, const char *name,
+                              uint32_t ino, uint8_t file_type)
+{
+    write_lock(&dir->i_meta_lock);
+    int ret = ext2_dir_add_entry_locked(dir, name, ino, file_type);
+    write_unlock(&dir->i_meta_lock);
+    return ret;
+}
+
+static int ext2_dir_remove_entry(struct inode *dir, const char *name,
+                                 uint32_t ino, uint8_t *removed_type)
+{
+    write_lock(&dir->i_meta_lock);
+    int ret = ext2_dir_remove_entry_locked(dir, name, ino, removed_type);
+    write_unlock(&dir->i_meta_lock);
+    return ret;
 }
 
 static inode_t *ext2_iget(struct super_block *sb, uint32_t ino)
@@ -2279,50 +2327,41 @@ static inode_t *ext2_create_VFS_inode(struct super_block *sb, struct ext2_inode 
 
 static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_inode *ei)
 {
-    struct ext2_super_block *es = (struct ext2_super_block *)sb->private_data;
-    if (!es || ino == 0 || ino > es->s_inodes_count) return -1;
+    ext2_fs_info_t *fsi = sb->private_data;
+    if (!fsi || !fsi->group_descs || ino == 0 || ino > fsi->es.s_inodes_count)
+        return -1;
 
-    uint32_t block_size = 1024 << es->s_log_block_size;
-    uint32_t inodes_per_group = es->s_inodes_per_group;
+    uint32_t block_size = fsi->block_size;
+    uint32_t inodes_per_group = fsi->es.s_inodes_per_group;
     uint32_t group = (ino - 1) / inodes_per_group;
     uint32_t index = (ino - 1) % inodes_per_group;
-
-    // 块组描述符起始块
-    uint32_t first_desc_block = (block_size == 1024) ? 2 : 1;
-    uint32_t descs_per_block = block_size / sizeof(struct ext2_group_desc);
-    uint32_t desc_block = first_desc_block + group / descs_per_block;
-    uint32_t desc_offset = (group % descs_per_block) * sizeof(struct ext2_group_desc);
-
-    // 读取块组描述符块
-    uint8_t *block_buf = kmalloc(block_size);
-    if (!block_buf) return -1;
-    if (ext2_rw_block(sb, desc_block, block_buf,true) < 0) {
-        kfree(block_buf);
+    if (group >= fsi->group_count)
         return -1;
-    }
-    struct ext2_group_desc *desc = (struct ext2_group_desc *)(block_buf + desc_offset);
-    uint32_t inode_table_start = desc->bg_inode_table;
+
+    /* The table location is fixed after mount; group_descs already caches it.
+       Writers serialize whole table-block updates with this group's lock. */
+    ext2_group_desc_cache_t *gd = &fsi->group_descs[group];
+    uint32_t inode_table_start = gd->bg_inode_table;
 
     // 计算inode所在块
-    uint32_t inode_size = es->s_inode_size ? es->s_inode_size : 128;
+    uint32_t inode_size = fsi->inode_size;
     uint32_t inodes_per_block = block_size / inode_size;
     uint32_t inode_block = inode_table_start + index / inodes_per_block;
     uint32_t inode_offset = (index % inodes_per_block) * inode_size;
 
     // 读取inode块
     uint8_t *inode_buf = kmalloc(block_size);
-    if (!inode_buf) {
-        kfree(block_buf);
+    if (!inode_buf)
         return -1;
-    }
+    mutex_lock(&gd->inode_table_lock);
     if (ext2_rw_block(sb, inode_block, inode_buf,true) < 0) {
-        kfree(block_buf);
+        mutex_unlock(&gd->inode_table_lock);
         kfree(inode_buf);
         return -1;
     }
     memcpy(ei, inode_buf + inode_offset, sizeof(struct ext2_inode));
+    mutex_unlock(&gd->inode_table_lock);
 
-    kfree(block_buf);
     kfree(inode_buf);
     return 0;
 }

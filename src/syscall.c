@@ -3,6 +3,7 @@
 #include "uconst.h"
 #include <stdint.h>
 #include "fs/fs.h"
+#include "lib/string.h"
 #include "mm/mm.h"
 #include "task.h"
 
@@ -38,72 +39,153 @@ int sys_fstat(int fd, stat_t *stat);
 int sys_uuid_config(char *path, char uuid[37], bool read);
 
 /* Only the syscall table uses these wrappers; kernel callers keep their buffers. */
-static bool user_path_ok(const char *path)
+static char *user_path_snapshot(const char *path)
 {
-    return user_cstring_accessible(get_current()->cr3, path,
-                                   USER_PATH_MAX_BYTES);
+    if (!user_cstring_accessible(get_current()->cr3, path,
+                                 USER_PATH_MAX_BYTES))
+        return NULL;
+    size_t length = 0;
+    while (length < USER_PATH_MAX_BYTES && path[length])
+        length++;
+    if (length == USER_PATH_MAX_BYTES)
+        return NULL;
+    char *snapshot = kmalloc(length + 1);
+    if (!snapshot)
+        return NULL;
+    memcpy(snapshot, path, length + 1);
+    if (snapshot[length] != '\0') {
+        kfree(snapshot);
+        return NULL;
+    }
+    return snapshot;
 }
 
 static int user_open(const char *path, int flags, int mode)
 {
-    return user_path_ok(path) ? sys_open(path, flags, mode) : -1;
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot)
+        return -1;
+    int ret = sys_open(snapshot, flags, mode);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_mkdir(const char *path, int mode)
 {
-    return user_path_ok(path) ? sys_mkdir(path, mode) : -1;
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot)
+        return -1;
+    int ret = sys_mkdir(snapshot, mode);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_rmdir(const char *path)
 {
-    return user_path_ok(path) ? sys_rmdir(path) : -1;
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot)
+        return -1;
+    int ret = sys_rmdir(snapshot);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_unlink(const char *path)
 {
-    return user_path_ok(path) ? sys_unlink(path) : -1;
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot)
+        return -1;
+    int ret = sys_unlink(snapshot);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_chdir(const char *path)
 {
-    return user_path_ok(path) ? sys_chdir(path) : -1;
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot)
+        return -1;
+    int ret = sys_chdir(snapshot);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_umount(const char *path)
 {
-    return user_path_ok(path) ? sys_umount(path) : -1;
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot)
+        return -1;
+    int ret = sys_umount(snapshot);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_truncate(const char *path, off_t length)
 {
-    return user_path_ok(path) ? sys_truncate(path, length) : -1;
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot)
+        return -1;
+    int ret = sys_truncate(snapshot, length);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_rename(const char *oldpath, const char *newpath)
 {
-    return user_path_ok(oldpath) && user_path_ok(newpath) ?
-           sys_rename(oldpath, newpath) : -1;
+    char *old_snapshot = user_path_snapshot(oldpath);
+    if (!old_snapshot)
+        return -1;
+    char *new_snapshot = user_path_snapshot(newpath);
+    if (!new_snapshot) {
+        kfree(old_snapshot);
+        return -1;
+    }
+    int ret = sys_rename(old_snapshot, new_snapshot);
+    kfree(new_snapshot);
+    kfree(old_snapshot);
+    return ret;
 }
 
 static int user_mount(const char *dev_path, const char *to_path)
 {
-    return user_path_ok(dev_path) && user_path_ok(to_path) ?
-           sys_mount(dev_path, to_path) : -1;
+    char *dev_snapshot = user_path_snapshot(dev_path);
+    if (!dev_snapshot)
+        return -1;
+    char *to_snapshot = user_path_snapshot(to_path);
+    if (!to_snapshot) {
+        kfree(dev_snapshot);
+        return -1;
+    }
+    int ret = sys_mount(dev_snapshot, to_snapshot);
+    kfree(to_snapshot);
+    kfree(dev_snapshot);
+    return ret;
 }
 
 static int user_reload_partition(char *target)
 {
-    return user_path_ok(target) ? sys_reload_partition(target) : -1;
+    char *snapshot = user_path_snapshot(target);
+    if (!snapshot)
+        return -1;
+    int ret = sys_reload_partition(snapshot);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_uuid_config(char *path, char uuid[37], bool read)
 {
-    return user_path_ok(path) ? sys_uuid_config(path, uuid, read) : -1;
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot)
+        return -1;
+    int ret = sys_uuid_config(snapshot, uuid, read);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_execv(const char *path, char *const argv[])
 {
-    if (!user_path_ok(path))
+    if (!user_cstring_accessible(get_current()->cr3, path,
+                                 USER_PATH_MAX_BYTES))
         return -1;
     uint64_t cr3 = get_current()->cr3;
     uintptr_t base = (uintptr_t)argv;

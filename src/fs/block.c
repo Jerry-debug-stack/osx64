@@ -17,7 +17,7 @@ static int block_file_release(UNUSED struct inode *inode,UNUSED struct file *fil
 static ssize_t block_file_read(struct file *file, char __user *buf,size_t len, int64_t *ppos);
 static ssize_t block_file_write(struct file *file, const char __user *buf,size_t len, int64_t *ppos);
 static int block_file_fsync(UNUSED struct file *file);
-static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent __user *dirp, UNUSED unsigned int count);
+static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp, UNUSED unsigned int count);
 
 struct file_operations block_file_ops = {
     .fsync = block_file_fsync,
@@ -214,7 +214,7 @@ static int block_file_fsync(UNUSED struct file *file){
     return 0;
 }
 
-static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent __user *dirp, UNUSED unsigned int count){
+static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp, UNUSED unsigned int count){
     return -1;
 }
 
