@@ -3,7 +3,7 @@
 
 nasm            = nasm
 ld              = ld
-gcc             = gcc -O0 -o
+gcc             = gcc -O2 -o
 objcopy         = objcopy
 kinc            = include
 uinc            = usr/include
@@ -13,7 +13,7 @@ k_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmo
 u_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -Wall -Wextra -mno-avx -mmmx -msse -mstackrealign -I$(uinc) -c -g -MMD -MP
 
 # Flags and tools that affect shared build artifacts determine their cache key.
-BUILD_CONFIG := o0-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '$(ld)' '$(gcc)' '$(objcopy)' | sha256sum | cut -c1-12)
+BUILD_CONFIG := o2-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '$(ld)' '$(gcc)' '$(objcopy)' | sha256sum | cut -c1-12)
 PRESET ?= default
 ifneq ($(words $(PRESET)),1)
 $(error PRESET must be one simple name)
