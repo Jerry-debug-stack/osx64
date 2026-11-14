@@ -6,15 +6,7 @@
 #include "ustring.h"
 #include "shell_path.h"
 #include "uinput.h"
-
-#define MAX_ARGS (EXEC_MAX_ARGS + 1)
-#define MAX_INPUT_LENGTH 1024
-// 命令行解析结果结构体
-typedef struct command_line {
-    char* command; // 命令名
-    char* args[MAX_ARGS]; // 参数数组
-    int argc; // 参数个数
-} command_line_t;
+#include "shell_parse.h"
 
 typedef struct shell_function {
     char* name;
@@ -34,10 +26,7 @@ static shell_function_t functions[] = {
     { (void*)0, (void*)0 }
 };
 
-static int do_bash(struct command_line* cmd);
-static int parse_command(const char* input, struct command_line* cmd);
-static void free_command(struct command_line* cmd);
-static const char* skip_whitespace(const char* str);
+static int run_line(shell_line_t *line);
 
 char* non_argv[] = { 0 };
 char name[64];
@@ -67,9 +56,10 @@ int main(char* argv[])
     }
     int interactive = script_fd < 0 &&
                       (input_stat.mode & S_IFMT) == S_IFCHR;
-    char* buffer = malloc(MAX_INPUT_LENGTH);
+    char* buffer = malloc(SHELL_INPUT_MAX);
     char* path = interactive ? malloc(256) : NULL;
-    if (!buffer || (interactive && !path)) {
+    shell_line_t *line = malloc(sizeof(*line));
+    if (!buffer || !line || (interactive && !path)) {
         printf("shell: out of memory\n");
         exit(1);
     }
@@ -82,7 +72,6 @@ int main(char* argv[])
         /* A child command may read the same redirected fd 0. */
         .read_size = input_fd == 0 && !interactive ? 1 : 0,
     };
-    struct command_line cmd;
     int last_status = 0;
     while (1) {
         if (interactive) {
@@ -90,7 +79,7 @@ int main(char* argv[])
                 path[0] = '\0';
             printf("[root %s %s]$", &name[0], path);
         }
-        int ret = input_line_next(&reader, buffer, MAX_INPUT_LENGTH);
+        int ret = input_line_next(&reader, buffer, SHELL_INPUT_MAX);
         if (ret == INPUT_LINE_EOF)
             break;
         if (ret == INPUT_LINE_ERROR) {
@@ -108,69 +97,157 @@ int main(char* argv[])
             last_status = 1;
             continue;
         }
-        const char *first = skip_whitespace(buffer);
+        const char *first = buffer;
+        while (*first == ' ' || *first == '\t') first++;
         if (!*first || *first == '#')
             continue;
-        ret = parse_command(buffer, &cmd);
+        ret = shell_parse(buffer, line);
         if (ret == -1) {
             printf("syntax error!\n");
             last_status = 1;
         } else {
-            last_status = do_bash(&cmd);
+            last_status = run_line(line);
         }
-        free_command(&cmd);
     }
     if (script_fd >= 0)
         close(script_fd);
     free(path);
+    free(line);
     free(buffer);
     exit(last_status);
 }
 
-static int do_bash(struct command_line* cmd)
+static shell_function_t *find_builtin(const char *name)
 {
-    if (cmd->command == NULL)
-        return -1;
-    else {
-        int i = 0;
-        int builtin = 0;
-        int ret = -1;
-        while (functions[i].name) {
-            if (strcmp(cmd->command, functions[i].name) == 0) {
-                ret = functions[i].func(cmd->args, cmd->argc - 1);
-                builtin = 1;
-                goto end;
-            }
-            i++;
-        }
-        char resolved[USER_PATH_MAX_BYTES];
-        int found = shell_path_resolve(&command_path, cmd->command,
-                                       resolved, sizeof(resolved));
-        if (found != 0) {
-            printf(found == -2 ? "shell: command path too long: %s\n" :
-                                 "shell: command not found: %s\n",
-                   cmd->command);
-            return -1;
-        }
-        int id = fork();
-        if (id == 0) {
-            exit(execv(resolved, (void *)cmd->args));
-        } else if (id < 0) {
-            printf("shell: fork failed\n");
-            return -1;
-        } else {
-            waitpid(id, &ret);
-        }
-    end:
-        if (!builtin) {
-            if (ret != 0) {
-                printf("err happened\n");
-            }
-        }
-        return ret;
-    }
+    for (int i = 0; functions[i].name; i++)
+        if (strcmp(name, functions[i].name) == 0)
+            return &functions[i];
+    return NULL;
 }
 
+static int apply_redirections(const shell_command_t *command)
+{
+    if (command->input) {
+        int fd = open(command->input, O_RDONLY, 0);
+        if (fd < 0 || dup2(fd, 0) < 0) {
+            if (fd >= 0) close(fd);
+            printf("shell: cannot open input: %s\n", command->input);
+            return -1;
+        }
+        close(fd);
+    }
+    if (command->output) {
+        int flags = O_WRONLY | O_CREAT |
+                    (command->append ? O_APPEND : O_TRUNC);
+        int fd = open(command->output, flags, 0644);
+        if (fd < 0 || dup2(fd, 1) < 0) {
+            if (fd >= 0) close(fd);
+            printf("shell: cannot open output: %s\n", command->output);
+            return -1;
+        }
+        close(fd);
+    }
+    return 0;
+}
+
+static int run_builtin_parent(shell_command_t *command, shell_function_t *builtin)
+{
+    if (!command->input && !command->output)
+        return builtin->func(command->argv + 1, command->argc - 1);
+    int saved_in = dup(0);
+    int saved_out = dup(1);
+    if (saved_in < 0 || saved_out < 0) {
+        if (saved_in >= 0) close(saved_in);
+        if (saved_out >= 0) close(saved_out);
+        return -1;
+    }
+    int ret = -1;
+    if (apply_redirections(command) == 0)
+        ret = builtin->func(command->argv + 1, command->argc - 1);
+    /* Restore even if the second redirection failed after changing stdin. */
+    dup2(saved_in, 0);
+    dup2(saved_out, 1);
+    close(saved_in);
+    close(saved_out);
+    return ret;
+}
+
+static int run_pipeline(shell_command_t *commands, int count)
+{
+    if (count == 1) {
+        shell_function_t *builtin = find_builtin(commands[0].argv[0]);
+        if (builtin)
+            return run_builtin_parent(&commands[0], builtin);
+    }
+    int pids[SHELL_MAX_COMMANDS];
+    int started = 0;
+    int previous_read = -1;
+    int result = 0;
+    for (int i = 0; i < count; i++) {
+        int next[2] = {-1, -1};
+        if (i + 1 < count && pipe(next) < 0) {
+            printf("shell: pipe failed\n");
+            result = 1;
+            break;
+        }
+        int pid = fork();
+        if (pid == 0) {
+            if (previous_read >= 0 && dup2(previous_read, 0) < 0)
+                exit(1);
+            if (next[1] >= 0 && dup2(next[1], 1) < 0)
+                exit(1);
+            if (previous_read >= 0) close(previous_read);
+            if (next[0] >= 0) close(next[0]);
+            if (next[1] >= 0) close(next[1]);
+            if (apply_redirections(&commands[i]) < 0) exit(1);
+            shell_function_t *builtin = find_builtin(commands[i].argv[0]);
+            if (builtin)
+                exit(builtin->func(commands[i].argv + 1,
+                                   commands[i].argc - 1));
+            char resolved[USER_PATH_MAX_BYTES];
+            int found = shell_path_resolve(&command_path, commands[i].argv[0],
+                                          resolved, sizeof(resolved));
+            if (found != 0) {
+                printf(found == -2 ? "shell: command path too long: %s\n" :
+                                     "shell: command not found: %s\n",
+                       commands[i].argv[0]);
+                exit(127);
+            }
+            exit(execv(resolved, commands[i].argv + 1));
+        }
+        if (previous_read >= 0) close(previous_read);
+        if (next[1] >= 0) close(next[1]);
+        previous_read = next[0];
+        if (pid < 0) {
+            printf("shell: fork failed\n");
+            result = 1;
+            break;
+        }
+        pids[started++] = pid;
+    }
+    if (previous_read >= 0) close(previous_read);
+    for (int i = 0; i < started; i++) {
+        int status = 1;
+        if (waitpid(pids[i], &status) < 0)
+            result = 1;
+        else if (i == started - 1 && !result)
+            result = status;
+    }
+    return result;
+}
+
+static int run_line(shell_line_t *line)
+{
+    int status = 0;
+    for (int first = 0; first < line->count;) {
+        int end = first;
+        while (end + 1 < line->count && line->commands[end].separator == '|')
+            end++;
+        status = run_pipeline(&line->commands[first], end - first + 1);
+        first = end + 1;
+    }
+    return status;
+}
 
 static int bash_cd(char* argv[], int length)
 {
@@ -234,158 +311,4 @@ static int bash_exit(UNUSED char* argv[], int length)
         printf("exit\nexit this bash\n");
     }
     return -1;
-}
-
-// 判断字符是否为空白字符
-static int is_whitespace(char c)
-{
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-}
-
-// 跳过空白字符
-static const char* skip_whitespace(const char* str)
-{
-    while (*str && is_whitespace(*str)) {
-        str++;
-    }
-    return str;
-}
-
-// 解析引号内的字符串
-static const char* parse_quoted_string(const char* str, char** result)
-{
-    char quote = *str;
-    const char* start = str + 1;
-    const char* end = start;
-
-    // 找到匹配的引号
-    while (*end && *end != quote) {
-        if (*end == '\\' && *(end + 1) == quote) {
-            // 处理转义字符
-            end += 2;
-        } else {
-            end++;
-        }
-    }
-
-    if (*end != quote) {
-        // 引号不匹配
-        return NULL;
-    }
-
-    // 分配内存并复制字符串
-    size_t len = end - start;
-    *result = malloc(len + 1);
-    if (!*result) {
-        return NULL;
-    }
-
-    // 复制并处理转义字符
-    char* dest = *result;
-    const char* src = start;
-    while (src < end) {
-        if (*src == '\\' && *(src + 1) == quote) {
-            *dest++ = quote;
-            src += 2;
-        } else {
-            *dest++ = *src++;
-        }
-    }
-    *dest = '\0';
-
-    return end + 1; // 返回引号后的位置
-}
-
-static int parse_command(const char* input, struct command_line* cmd)
-{
-    if (!input || !cmd) {
-        return -1;
-    }
-
-    // 初始化结构体
-    memset(cmd, 0, sizeof(struct command_line));
-    cmd->argc = 0;
-
-    const char* p = skip_whitespace(input);
-    int arg_index = 0;
-
-    while (*p && arg_index < MAX_ARGS - 1) {
-        if (*p == '"' || *p == '\'') {
-            // 处理引号字符串
-            char* arg = NULL;
-            p = parse_quoted_string(p, &arg);
-            if (!p) {
-                free_command(cmd);
-                return -1;
-            }
-
-            if (arg_index == 0) {
-                cmd->command = arg;
-            } else {
-                cmd->args[arg_index - 1] = arg;
-            }
-            cmd->argc++;
-            arg_index++;
-
-        } else {
-            if (*p == '>' || *p == '<' || *p == '&') {
-                free_command(cmd);
-                return -1;
-            }
-            // 处理普通参数
-            const char* start = p;
-            while (*p && !is_whitespace(*p) && *p != '>' && *p != '<' && *p != '&') {
-                p++;
-            }
-
-            size_t len = p - start;
-            if (len > 0) {
-                char* arg = malloc(len + 1);
-                if (!arg) {
-                    free_command(cmd);
-                    return -1;
-                }
-
-                memcpy(arg, (void *)start, len);
-                arg[len] = '\0';
-
-                if (arg_index == 0) {
-                    cmd->command = arg;
-                } else {
-                    cmd->args[arg_index - 1] = arg;
-                }
-                cmd->argc++;
-                arg_index++;
-            }
-        }
-
-        p = skip_whitespace(p);
-    }
-
-    // 设置参数列表的结束标记
-    if (arg_index > 0 && arg_index < MAX_ARGS) {
-        cmd->args[arg_index - 1] = NULL;
-    }
-
-    return 0;
-}
-
-static void free_command(struct command_line* cmd)
-{
-    if (!cmd)
-        return;
-
-    if (cmd->command) {
-        free(cmd->command);
-        cmd->command = NULL;
-    }
-
-    for (int i = 0; i < cmd->argc - 1 && i < MAX_ARGS - 1; i++) {
-        if (cmd->args[i]) {
-            free(cmd->args[i]);
-            cmd->args[i] = NULL;
-        }
-    }
-
-    cmd->argc = 0;
 }

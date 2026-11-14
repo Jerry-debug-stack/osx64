@@ -948,11 +948,34 @@ found:
         }
     }
 
+    if (flags & O_TRUNC) {
+        inode_t *inode = file->inode;
+        if ((flags & O_ACCMODE) == O_RDONLY || !S_ISREG(inode->mode) ||
+            !inode->inode_ops || !inode->inode_ops->setattr) {
+            goto open_fail;
+        }
+        struct iattr attr = { .ia_valid = ATTR_SIZE, .ia_size = 0 };
+        mutex_lock(&inode->i_data_lock);
+        write_lock(&inode->i_meta_lock);
+        ret = inode->inode_ops->setattr(inode, &attr);
+        write_unlock(&inode->i_meta_lock);
+        mutex_unlock(&inode->i_data_lock);
+        if (ret < 0)
+            goto open_fail;
+        file->pos = 0;
+    }
+
     inode_get(dentry->inode);
     sb_get(file->dentry->in_mnt);
 
-    // 处理 O_TRUNC 等（暂略）
     return file;
+
+open_fail:
+    if (file->file_ops->release)
+        file->file_ops->release(file->inode, file);
+    kfree(file);
+    dentry_put(dentry);
+    return NULL;
 }
 
 ssize_t vfs_read(struct file *file, char *buf, size_t count)
@@ -980,6 +1003,8 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
         write_lock(&file->inode->i_meta_lock);
     else
         read_lock(&file->inode->i_meta_lock);
+    if (regular && (file->flags & O_APPEND))
+        file->pos = file->inode->size;
     ssize_t ret = file->file_ops->write(file, buf, count, (int64_t*)&file->pos);
     if (regular)
         write_unlock(&file->inode->i_meta_lock);
@@ -1283,7 +1308,8 @@ ssize_t sys_read(int fd, char *buf, size_t count)
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
     size_t bytes;
-    if (!file || !user_io_buffer_bytes(file, count, &bytes) ||
+    if (!file || (file->flags & O_ACCMODE) == O_WRONLY ||
+        !user_io_buffer_bytes(file, count, &bytes) ||
         !user_buffer_accessible(current->cr3, buf, bytes, true))
         return -1;
     return vfs_read(file, buf, count);
@@ -1303,7 +1329,8 @@ ssize_t sys_write(int fd, const char *buf, size_t count)
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
     size_t bytes;
-    if (!file || !user_io_buffer_bytes(file, count, &bytes) ||
+    if (!file || (file->flags & O_ACCMODE) == O_RDONLY ||
+        !user_io_buffer_bytes(file, count, &bytes) ||
         !user_buffer_accessible(current->cr3, buf, bytes, false))
         return -1;
     return vfs_write(file, buf, count);
@@ -1699,13 +1726,14 @@ int sys_ftruncate(int fd, off_t length)
     attr.ia_valid = ATTR_SIZE;
     attr.ia_size = length;
 
-    // 加 inode 元数据锁（写锁），保护 size 等元数据
+    mutex_lock(&inode->i_data_lock);
     write_lock(&inode->i_meta_lock);
 
     // 调用具体文件系统的 setattr
     int ret = inode->inode_ops->setattr(inode, &attr);
 
     write_unlock(&inode->i_meta_lock);
+    mutex_unlock(&inode->i_data_lock);
     return ret;
 }
 
@@ -1761,9 +1789,11 @@ int sys_truncate(const char *path, off_t length)
     attr.ia_size = length;
 
     // 加 inode 元数据锁（写锁），保护 size 等元数据
+    mutex_lock(&inode->i_data_lock);
     write_lock(&inode->i_meta_lock);
     ret = inode->inode_ops->setattr(inode, &attr);
     write_unlock(&inode->i_meta_lock);
+    mutex_unlock(&inode->i_data_lock);
 
 out:
     dentry_put(dentry);

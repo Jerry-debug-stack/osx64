@@ -8,7 +8,8 @@
 
 typedef struct pipe
 {
-    bool single;
+    bool reader_open;
+    bool writer_open;
     spinlock_t lock;
     uint32_t buf_head;
     uint32_t buf_tail;

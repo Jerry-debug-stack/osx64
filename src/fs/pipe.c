@@ -39,9 +39,11 @@ ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_
             spin_unlock(&pipe->lock);
             memcpy(buf + count, staged, copied);
             count += copied;
-            continue;
+            /* A pipe read may return available data while the writer stays
+             * open; waiting to fill len stalls interactive pipelines. */
+            return count;
         }
-        if (pipe->single) {
+        if (!pipe->writer_open) {
             spin_unlock(&pipe->lock);
             break;
         }
@@ -66,10 +68,10 @@ ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED 
         uint32_t newly_written = 0;
         spin_lock(&pipe->lock);
         while (copied < chunk) {
+            if (!pipe->reader_open)
+                break;
             uint32_t next = (pipe->buf_head + 1) % PIPE_BUFSIZE;
             if (next == pipe->buf_tail) {
-                if (pipe->single)
-                    break;
                 if (newly_written)
                     wake_up_all(&pipe->read_wq);
                 newly_written = 0;
@@ -88,19 +90,18 @@ ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED 
         spin_unlock(&pipe->lock);
         count += copied;
         if (copied < chunk)
-            break;
+            return count ? (ssize_t)count : -1;
     }
     return count;
 }
 
-static int pipe_release(struct inode *inode, UNUSED struct file *file){
+static int pipe_release(struct inode *inode, struct file *file){
     pipe_t *pipe = inode->private_data;
     spin_lock(&pipe->lock);
-    if (pipe->single) {
-        spin_unlock(&pipe->lock);
-        return 0;
-    }
-    pipe->single = true;
+    if ((file->flags & O_ACCMODE) == O_RDONLY)
+        pipe->reader_open = false;
+    else
+        pipe->writer_open = false;
     /* Keep the pipe alive until both queues have been woken: the other
      * endpoint may close and drop the last inode reference concurrently. */
     wake_up_all(&pipe->read_wq);
@@ -133,7 +134,8 @@ static pipe_t *new_pipe(void){
     pipe_t *new = kmalloc(sizeof(pipe_t));
     if (!new)
         return NULL;
-    new->single = false;
+    new->reader_open = true;
+    new->writer_open = true;
     spin_lock_init(&new->lock);
     new->buf_head = new->buf_tail = 0;
     wait_queue_init(&new->read_wq);
