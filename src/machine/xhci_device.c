@@ -14,7 +14,9 @@ static void xhci_device_release_safe(const xhci_dma_pages_t *pages,
         pages->free(1, device->interrupt_in_physical, pages->context);
     if (device->interrupt_data)
         pages->free(1, device->interrupt_data_physical, pages->context);
-    if (device->data) pages->free(1, device->data_physical, pages->context);
+    if (device->data)
+        pages->free(XHCI_BULK_DATA_ALLOC_PAGES,
+                    device->data_allocation_physical, pages->context);
     if (device->ep0) pages->free(1, device->ep0_physical, pages->context);
     if (device->input) pages->free(1, device->input_physical, pages->context);
     if (device->output) pages->free(1, device->output_physical, pages->context);
@@ -147,12 +149,18 @@ int xhci_device_alloc_data(const xhci_caps_t *caps,
     if (!caps || !pages || !device || !device->ep0 || device->data)
         return -1;
     void *mapped;
-    if (xhci_dma_take(pages, 1, caps->dma_64bit,
-                      &device->data_physical, &mapped) != 0)
+    uint64_t allocation;
+    if (xhci_dma_take(pages, XHCI_BULK_DATA_ALLOC_PAGES, caps->dma_64bit,
+                      &allocation, &mapped) != 0)
         return -1;
-    device->data = mapped;
-    memset(device->data, 0, 4096);
-    clflush_range(device->data, 4096);
+    /* A single Normal TRB may not span a 64 KiB physical boundary. The
+     * third page lets an 8 KiB window start at the next boundary. */
+    uint32_t offset = (allocation & 0xffffu) == 0xf000u ? 4096 : 0;
+    device->data_allocation_physical = allocation;
+    device->data_physical = allocation + offset;
+    device->data = (uint8_t *)mapped + offset;
+    memset(device->data, 0, XHCI_BULK_DATA_BYTES);
+    clflush_range(device->data, XHCI_BULK_DATA_BYTES);
     return 0;
 }
 
@@ -554,7 +562,9 @@ int xhci_bulk_prepare(xhci_device_dma_t *device, int in, uint16_t length,
 {
     if (!device || !transfer || !device->data ||
         !device->data_physical || (device->data_physical & 4095u) ||
-        !length || length > 4096 || device->bulk_pending ||
+        !length || length > XHCI_BULK_DATA_BYTES ||
+        (device->data_physical & 0xffffu) + length > 0x10000u ||
+        device->bulk_pending ||
         device->bulk_stalled_dci)
         return -1;
     unsigned direction = !!in;

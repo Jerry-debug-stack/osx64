@@ -549,7 +549,7 @@ static int bash_sync(UNUSED char* argv[], int length){
             printf("sync: writeback failed\n");
         return ret;
     }else{
-        printf("sync\nwrite back all superblocks and group descriptors\n");
+        printf("sync\nwrite back filesystems and flush device caches\n");
         return -1;
     }
 }

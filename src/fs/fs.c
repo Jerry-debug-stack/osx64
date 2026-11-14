@@ -572,6 +572,7 @@ int sys_umount(const char *target_path)
     super_block_t *sb = NULL;
     super_block_t *parent_sb = NULL;
     partition_t *part = NULL;
+    block_device_t *flush_disk = NULL;
     int ret = -1;
 
     // 全程持有 namespace 写锁，保证卸载过程原子性
@@ -646,12 +647,21 @@ int sys_umount(const char *target_path)
         atomic_dec(&parent_sb->fs_ref);
     
     if (part){
+        flush_disk = part->parent;
+        block_get(flush_disk);
         part->mounted_sb = NULL;
         dentry_put(part->device.fs_dentry);
     }
 
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
+    if (flush_disk) {
+        ret = block_flush_disk(flush_disk);
+        block_put(flush_disk);
+        if (ret < 0)
+            wb_printf("[ VFS   ] filesystem unmounted, device cache flush failed\n");
+        return ret;
+    }
     return 0;
 
 out_put_mountpoint:
@@ -2145,6 +2155,8 @@ int sys_sync(void){
     }
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
+    if (block_flush_all() < 0)
+        ret = -1;
     return ret;
 }
 

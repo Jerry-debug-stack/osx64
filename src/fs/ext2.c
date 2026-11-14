@@ -48,6 +48,7 @@ static int ext2_bmap(struct inode *inode, uint32_t logical_block);
 static inode_t *ext2_create_VFS_inode(struct super_block *sb, struct ext2_inode *ei,uint64_t ino);
 static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_inode *ei);
 static int ext2_rw_block(struct super_block *sb, uint32_t block_no, void *buf,bool read);
+static int ext2_rw_super(struct super_block *sb, void *buf, bool read);
 static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es);
 static int ext2_load_group_descs(struct super_block *sb);
 static int ext2_alloc_block(struct super_block *sb);
@@ -217,14 +218,7 @@ out_super_block:
 static int ext2_write_super(struct super_block *sb) {
     if (!sb || !sb->part || !sb->private_data)
         return -1;
-    partition_t *part = sb->part;
-    block_device_t *dev = &part->device;
-    if (!dev->write || !dev->block_size || 1024 % dev->block_size)
-        return -1;
-    uint32_t dev_block_size = dev->block_size;
-    uint32_t sectors_per_block = 1024 / dev_block_size;
-    return dev->write(dev, sectors_per_block, sectors_per_block,
-                      sb->private_data);
+    return ext2_rw_super(sb, sb->private_data, false);
 }
 
 static int ext2_sync_fs(struct super_block *sb) {
@@ -2368,8 +2362,8 @@ static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_ino
 
 static int ext2_rw_block(struct super_block *sb, uint32_t block_no, void *buf,bool read)
 {
+    if (!sb || !sb->part || !buf) return -1;
     partition_t *part = sb->part;
-    if (!part) return -1;
     block_device_t *dev = &part->device;
     uint32_t ext2_block_size = 1024;  // 默认，读取超级块前使用
     if (sb->private_data) {
@@ -2377,6 +2371,9 @@ static int ext2_rw_block(struct super_block *sb, uint32_t block_no, void *buf,bo
         ext2_block_size = 1024 << es->s_log_block_size;
     }
     uint32_t dev_block_size = dev->block_size;
+    if (!dev_block_size || ext2_block_size < dev_block_size ||
+        ext2_block_size % dev_block_size)
+        return -1;
     uint32_t sectors_per_block = ext2_block_size / dev_block_size;
     uint64_t lba = (uint64_t)block_no * sectors_per_block;
     if (read)
@@ -2385,23 +2382,50 @@ static int ext2_rw_block(struct super_block *sb, uint32_t block_no, void *buf,bo
         return dev->write(dev, lba, sectors_per_block, buf);
 }
 
+static int ext2_rw_super(struct super_block *sb, void *buf, bool read)
+{
+    if (!sb || !sb->part || !buf) return -1;
+    block_device_t *dev = &sb->part->device;
+    if (!dev->read || (!read && !dev->write)) return -1;
+    if (dev->block_size == 512)
+        return read ? dev->read(dev, 2, 2, buf) :
+                      dev->write(dev, 2, 2, buf);
+    if (dev->block_size != 4096) return -1;
+
+    /* The 1024-byte primary superblock shares LBA 0 with other data. */
+    uint8_t *sector = kmalloc(4096);
+    if (!sector) return -1;
+    int ret = dev->read(dev, 0, 1, sector);
+    if (ret == 0) {
+        if (read)
+            memcpy(buf, sector + 1024, 1024);
+        else {
+            memcpy(sector + 1024, buf, 1024);
+            ret = dev->write(dev, 0, 1, sector);
+        }
+    }
+    kfree(sector);
+    return ret;
+}
+
 static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
 {
     _Alignas(2) uint8_t buffer[1024];
     int ret;
 
     if (!sb || !sb->part || !sb->part->device.read ||
-        !sb->part->device.block_size ||
-        1024 % sb->part->device.block_size)
+        (sb->part->device.block_size != 512 &&
+         sb->part->device.block_size != 4096))
         return -1;
 
-    // 尝试从块1读取（偏移1024字节）
-    ret = ext2_rw_block(sb, 1, buffer,true);
+    ret = ext2_rw_super(sb, buffer, true);
     if (ret < 0) return -1;
     memcpy(es, buffer, sizeof(struct ext2_super_block));
     if (es->s_magic != EXT2_SUPER_MAGIC || es->s_log_block_size > 2)
         return -1;
     uint32_t block_size = 1024U << es->s_log_block_size;
+    if (block_size < sb->part->device.block_size)
+        return -1;
     uint32_t inode_size = EXT2_INODE_SIZE(es);
     if (es->s_first_data_block != (block_size == 1024 ? 1U : 0U) ||
         es->s_blocks_count <= es->s_first_data_block ||

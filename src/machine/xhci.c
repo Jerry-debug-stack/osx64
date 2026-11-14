@@ -42,6 +42,7 @@ struct xhci_port_attachment {
     xhci_hub_interrupt_transfer_t hub_interrupt;
     uint8_t hub_changes[USB_HUB_BITMAP_BYTES];
     uint64_t block_count;
+    uint32_t block_size;
     uint32_t next_tag;
 };
 
@@ -1009,7 +1010,7 @@ static int xhci_bot_command(volatile uint8_t *base,
                              uint8_t *buffer, uint16_t length, int data_in)
 {
     uint8_t cbw[USB_BOT_CBW_LENGTH];
-    if (!buffer || !length || length > 4096 ||
+    if ((length && !buffer) || length > XHCI_BULK_DATA_BYTES ||
         usb_bot_make_cbw(cbw, tag, length, 0, data_in,
                          cdb, cdb_length) != 0)
         return -3;
@@ -1022,16 +1023,19 @@ static int xhci_bot_command(volatile uint8_t *base,
     if (cbw_status != 0 ||
         received != sizeof(cbw))
         return -3;
-    if (!data_in) memcpy(device->data, buffer, length);
-    int data_status = xhci_probe_bulk(base, caps, dma, device, slot, data_in,
-                                       length, &received);
-    if (data_status != 0 && data_status != XHCI_BULK_STALL)
-        return -3;
-    uint16_t data_bytes = received;
-    device->bot_data_actual = data_bytes;
-    /* EP0 recovery shares device->data, so preserve any Data-In bytes now. */
-    if (data_in) memcpy(buffer, device->data, received);
-    if (data_status == XHCI_BULK_STALL) return XHCI_BOT_DATA_STALL;
+    uint16_t data_bytes = 0;
+    if (length) {
+        if (!data_in) memcpy(device->data, buffer, length);
+        int data_status = xhci_probe_bulk(base, caps, dma, device, slot,
+                                          data_in, length, &received);
+        if (data_status != 0 && data_status != XHCI_BULK_STALL)
+            return -3;
+        data_bytes = received;
+        device->bot_data_actual = data_bytes;
+        /* EP0 recovery shares device->data, so preserve any Data-In bytes now. */
+        if (data_in) memcpy(buffer, device->data, received);
+        if (data_status == XHCI_BULK_STALL) return XHCI_BOT_DATA_STALL;
+    }
     int csw_status = xhci_probe_bulk(base, caps, dma, device, slot, 1,
                                      USB_BOT_CSW_LENGTH, &received);
     if (csw_status == XHCI_BULK_STALL) return XHCI_BOT_CSW_STALL;
@@ -1256,7 +1260,7 @@ int xhci_bot_retry_stalled_csw(volatile void *mmio, const xhci_caps_t *caps,
                                 uint32_t tag, uint16_t expected_bytes)
 {
     if (!xhci_bot_recovery_valid(mmio, caps, dma, device, slot, bot) ||
-        !expected_bytes || expected_bytes > 4096 ||
+        !expected_bytes || expected_bytes > XHCI_BULK_DATA_BYTES ||
         (device->tt_hub_slot && !device->clear_tt_bulk) ||
         !device->bulk_pending ||
         device->bulk_pending_dci != device->bulk_in_dci ||
@@ -1302,7 +1306,7 @@ int xhci_bot_finish_stalled_data(volatile void *mmio,
                                   uint16_t expected_bytes)
 {
     if (!xhci_bot_recovery_valid(mmio, caps, dma, device, slot, bot) ||
-        !expected_bytes || expected_bytes > 4096 ||
+        !expected_bytes || expected_bytes > XHCI_BULK_DATA_BYTES ||
         (data_in != 0 && data_in != 1) ||
         (device->tt_hub_slot && !device->clear_tt_bulk) ||
         device->bot_data_actual > expected_bytes ||
@@ -1357,14 +1361,18 @@ static int xhci_probe_bot_command_in(volatile uint8_t *base,
                              cdb, cdb_length, response, length, 1);
 }
 
-int xhci_bot_rw_4k(volatile void *mmio, const xhci_caps_t *caps,
-                    xhci_dma_state_t *dma, xhci_device_dma_t *device,
-                    uint8_t slot, uint64_t block_count, uint64_t lba,
-                    uint8_t sectors, void *buffer, int write, uint32_t tag)
+static int xhci_bot_rw_blocks(volatile void *mmio, const xhci_caps_t *caps,
+                               xhci_dma_state_t *dma,
+                               xhci_device_dma_t *device, uint8_t slot,
+                               uint64_t block_count, uint32_t block_size,
+                               uint64_t lba, uint8_t sectors, void *buffer,
+                               int write, uint32_t tag)
 {
     if (!mmio || !caps || !dma || !device || !buffer ||
         !slot || slot > caps->max_slots ||
-        !sectors || sectors > 8 || lba >= block_count ||
+        !block_size || block_size > 4096 ||
+        !sectors || sectors > XHCI_BULK_DATA_BYTES / block_size ||
+        lba >= block_count ||
         sectors > block_count - lba ||
         !(device->bulk_in && device->bulk_out && device->data))
         return XHCI_BOT_INVALID_REQUEST;
@@ -1373,7 +1381,16 @@ int xhci_bot_rw_4k(volatile void *mmio, const xhci_caps_t *caps,
         return XHCI_BOT_INVALID_REQUEST;
     return xhci_bot_command(mmio, caps, dma, device, slot, tag,
                              cdb, cdb_length, buffer,
-                             (uint16_t)sectors * 512, !write);
+                             (uint16_t)sectors * block_size, !write);
+}
+
+int xhci_bot_rw_4k(volatile void *mmio, const xhci_caps_t *caps,
+                    xhci_dma_state_t *dma, xhci_device_dma_t *device,
+                    uint8_t slot, uint64_t block_count, uint64_t lba,
+                    uint8_t sectors, void *buffer, int write, uint32_t tag)
+{
+    return xhci_bot_rw_blocks(mmio, caps, dma, device, slot, block_count,
+                              512, lba, sectors, buffer, write, tag);
 }
 
 static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
@@ -1385,7 +1402,8 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
         count > disk->total_blocks - lba)
         return -1;
     xhci_port_attachment_t *attached = disk->private_data;
-    if (!attached) return -1;
+    if (!attached || !attached->block_size || attached->block_size > 4096)
+        return -1;
     xhci_controller_state_t *state = attached->controller;
     mutex_lock(&state->io_lock);
     if (__atomic_load_n(&attached->failed, __ATOMIC_ACQUIRE) ||
@@ -1397,12 +1415,16 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
     uint32_t done = 0;
     int result = 0;
     while (done < count) {
-        uint8_t chunk = count - done > 8 ? 8 : count - done;
+        uint8_t max_blocks = XHCI_BULK_DATA_BYTES / attached->block_size;
+        uint8_t chunk = count - done > max_blocks ?
+                        max_blocks : count - done;
+        uint16_t bytes_this_command = chunk * attached->block_size;
         uint32_t tag = attached->next_tag++;
-        result = xhci_bot_rw_4k(state->mmio, &state->caps, &state->dma,
+        result = xhci_bot_rw_blocks(state->mmio, &state->caps, &state->dma,
                                  &attached->device, attached->slot,
-                                 attached->block_count, lba + done,
-                                 chunk, bytes + (size_t)done * 512,
+                                 attached->block_count, attached->block_size,
+                                 lba + done, chunk,
+                                 bytes + (size_t)done * attached->block_size,
                                  write, tag);
         /* A valid CSW with Command Failed completes this BOT transaction.
          * Report the I/O error, but keep the Slot available for later I/O. */
@@ -1411,7 +1433,7 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
             int retry = xhci_bot_retry_stalled_csw(state->mmio,
                         &state->caps, &state->dma, &attached->device,
                         attached->slot, &attached->bot, tag,
-                        (uint16_t)chunk * 512);
+                        bytes_this_command);
             if (retry == 0) {
                 result = 0;
                 done += chunk;
@@ -1423,7 +1445,7 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
             int recovered = xhci_bot_finish_stalled_data(state->mmio,
                               &state->caps, &state->dma, &attached->device,
                               attached->slot, &attached->bot, !write,
-                              tag, (uint16_t)chunk * 512);
+                              tag, bytes_this_command);
             if (recovered == 0) {
                 result = 0;
                 done += chunk;
@@ -1475,6 +1497,49 @@ static int xhci_disk_write(block_device_t *disk, uint64_t lba,
     return xhci_disk_rw(disk, lba, count, (void *)buffer, 1);
 }
 
+static int xhci_disk_flush(block_device_t *disk)
+{
+    xhci_port_attachment_t *attached = disk->private_data;
+    if (!attached) return -1;
+    xhci_controller_state_t *state = attached->controller;
+    mutex_lock(&state->io_lock);
+    if (__atomic_load_n(&attached->failed, __ATOMIC_ACQUIRE) ||
+        xhci_unrecoverable(state) || !state->mmio || !attached->slot) {
+        mutex_unlock(&state->io_lock);
+        return -1;
+    }
+    uint8_t cdb[10] = {0x35}; /* SCSI SYNCHRONIZE CACHE (10), IMMED=0 */
+    int result = xhci_bot_command(state->mmio, &state->caps, &state->dma,
+                                   &attached->device, attached->slot,
+                                   attached->next_tag++, cdb, sizeof(cdb),
+                                   NULL, 0, 0);
+    if (result != 0 && result != USB_BOT_COMMAND_FAILED) {
+        if ((result == USB_BOT_RESET_REQUIRED ||
+             result == XHCI_BULK_STALL || result == XHCI_BOT_CSW_STALL) &&
+            !xhci_unrecoverable(state) &&
+            xhci_bot_reset_recovery(state->mmio, &state->caps, &state->dma,
+                                    &attached->device, attached->slot,
+                                    &attached->bot) == 0) {
+            /* The command failed; recovery only makes later I/O possible. */
+        } else {
+            __atomic_store_n(&attached->failed, 1, __ATOMIC_RELEASE);
+            block_disk_quiesce(disk);
+            int halted = !!(xhci_read32(state->mmio,
+                              state->caps.cap_length + XHCI_OP_USBSTS) &
+                              XHCI_STS_HALTED);
+            int closed = -2;
+            if (!xhci_unrecoverable(state) || halted)
+                closed = xhci_close_slot(state->mmio, &state->caps,
+                                          &state->dma, xhci_pages(state),
+                                          &attached->device, attached->slot);
+            if (closed != -2) attached->slot = 0;
+            if (closed != 0) xhci_mark_unrecoverable(state);
+        }
+    }
+    mutex_unlock(&state->io_lock);
+    return result == 0 ? 0 : -1;
+}
+
 static int xhci_register_disk(xhci_port_attachment_t *attached)
 {
     block_device_t *disk = kmalloc(sizeof(real_device_t));
@@ -1483,10 +1548,11 @@ static int xhci_register_disk(xhci_port_attachment_t *attached)
     disk->type = BLOCK_DISK;
     disk->removable_usb = 1;
     disk->private_data = attached;
-    disk->block_size = 512;
+    disk->block_size = attached->block_size;
     disk->total_blocks = attached->block_count;
     disk->read = xhci_disk_read;
     disk->write = xhci_disk_write;
+    disk->flush = xhci_disk_flush;
     attached->disk = disk;
     if (block_register(disk, false) != 0) {
         attached->disk = NULL;
@@ -1780,7 +1846,8 @@ static int xhci_probe_bot_capacity(volatile uint8_t *base,
                                     const xhci_caps_t *caps,
                                     xhci_dma_state_t *dma,
                                     xhci_device_dma_t *device,
-                                    uint8_t slot, uint64_t *block_count);
+                                    uint8_t slot, uint64_t *block_count,
+                                    uint32_t *block_size);
 
 /* Caller holds io_lock. Publish a configured child only after BOT capacity;
  * the parent Hub then owns this generation until child or parent detach. */
@@ -1929,7 +1996,8 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
                                             slot) == 0 &&
                     xhci_probe_bot_capacity(state->mmio, &state->caps,
                                              &state->dma, &child->device,
-                                             slot, &child->block_count) == 0 &&
+                                             slot, &child->block_count,
+                                             &child->block_size) == 0 &&
                     child->block_count)
                     ready = 1;
             }
@@ -2040,11 +2108,13 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
             } else {
                 attached->bot = probe.bot;
                 attached->block_count = probe.block_count;
+                attached->block_size = probe.block_size;
                 attached->next_tag = 0x10000;
                 state->attached[port] = attached;
                 mutex_unlock(&state->io_lock);
                 if (xhci_register_disk(attached) == 0) {
-                    if (runtime) mbr_scan(attached->disk, false);
+                    if (runtime)
+                        mbr_scan(attached->disk, false);
                     if (initial)
                         wb_printf("[ xHCI  ] root port %d slot %d %x:%x config %d bytes BOT %d IN %#x OUT %#x INQUIRY %d blocks %lu, Slot retained\n",
                                   probe.port, probe.slot, probe.vendor,
@@ -2270,11 +2340,12 @@ static enum usb_unplug_result xhci_unplug_attachment(
         block_put(disk);
         return USB_UNPLUG_FAILED;
     }
+    bool flushed = block_disk_flush_quiesced(disk) == 0;
     *parked = 1;
     bool dma_stopped = false;
     int detached = xhci_detach_disk_ex(state, attached, &dma_stopped);
     block_put(disk);
-    return detached == 0 && dma_stopped ?
+    return flushed && detached == 0 && dma_stopped ?
         USB_UNPLUG_SAFE : USB_UNPLUG_FAILED;
 }
 
@@ -2412,11 +2483,15 @@ static int xhci_probe_bot_capacity(volatile uint8_t *base,
                                     const xhci_caps_t *caps,
                                     xhci_dma_state_t *dma,
                                     xhci_device_dma_t *device,
-                                    uint8_t slot, uint64_t *block_count)
+                                    uint8_t slot, uint64_t *block_count,
+                                    uint32_t *block_size)
 {
+    if (!block_count || !block_size) return -1;
     const uint8_t capacity_cdb[10] = {0x25};
     uint32_t tag = 2;
     uint8_t capacity10[8];
+    uint64_t count;
+    uint32_t size;
     if (xhci_probe_capacity_command(base, caps, dma, device, slot, &tag,
                                      capacity_cdb, sizeof(capacity_cdb),
                                      capacity10, sizeof(capacity10)) != 0)
@@ -2429,15 +2504,18 @@ static int xhci_probe_bot_capacity(volatile uint8_t *base,
         if (xhci_probe_capacity_command(base, caps, dma, device, slot, &tag,
                                          cdb16, sizeof(cdb16), capacity16,
                                          sizeof(capacity16)) != 0 ||
-            usb_scsi_capacity16_512(capacity16, block_count) != 0 ||
-            *block_count <= UINT32_MAX)
+            usb_scsi_capacity16(capacity16, &count, &size) != 0 ||
+            count <= UINT32_MAX)
             return -1;
     } else {
         uint32_t blocks;
-        if (usb_scsi_capacity10_512(capacity10, &blocks) != 0)
+        if (usb_scsi_capacity10(capacity10, &blocks, &size) != 0)
             return -1;
-        *block_count = blocks;
+        count = blocks;
     }
+    if (size != 512 && size != 4096) return -1;
+    *block_count = count;
+    *block_size = size;
     return 0;
 }
 
@@ -2636,7 +2714,8 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
                                         xhci_probe_bot_capacity(base, caps,
                                                                 dma, device,
                                                                 slot_id,
-                                                                &found.block_count);
+                                                                &found.block_count,
+                                                                &found.block_size);
                                 }
                             }
                         } else if (matched == -2 && usb2_hub) {

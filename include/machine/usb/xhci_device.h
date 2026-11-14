@@ -3,6 +3,9 @@
 
 #include "machine/usb/xhci_dma.h"
 
+#define XHCI_BULK_DATA_BYTES 8192u
+#define XHCI_BULK_DATA_ALLOC_PAGES 3u
+
 /* DMA pages are private to one enabled slot. Reclaim only after Disable Slot
  * completes or HCHalted confirms that the controller has stopped DMA. */
 typedef struct xhci_device_dma {
@@ -10,6 +13,7 @@ typedef struct xhci_device_dma {
     uint64_t input_physical;
     uint64_t ep0_physical;
     uint64_t data_physical;
+    uint64_t data_allocation_physical;
     uint64_t bulk_in_physical;
     uint64_t bulk_out_physical;
     uint64_t interrupt_in_physical;
@@ -33,7 +37,7 @@ typedef struct xhci_device_dma {
     void *tt_clear_context;
     uint16_t bulk_enqueue[2]; /* index 0=OUT, 1=IN */
     uint8_t bulk_cycle[2];
-    uint8_t bulk_pending; /* both endpoints share the one data DMA page */
+    uint8_t bulk_pending; /* both endpoints share the data DMA buffer */
     uint8_t bulk_pending_dci; /* endpoint to stop if its TD remains pending */
     uint8_t bulk_stalled_dci; /* matched STALL event; TD still belongs to HC */
     uint16_t bot_data_actual; /* data phase length retained for a CSW retry */

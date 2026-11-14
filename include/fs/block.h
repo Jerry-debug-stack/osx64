@@ -30,7 +30,10 @@ typedef struct block_device {
     uint64_t total_blocks;
     uint32_t state;           // 仅通过原子操作访问；0 初始化即为 ONLINE
     uint32_t in_flight_io;    // I/O 门控内的请求数，含复查 state 前的请求
+    uint64_t writes_completed; // 完成的整盘/分区写入尝试，含可能部分写入的失败请求
+    uint64_t writes_flushed;   // 最近一次成功 flush 前完成的写入尝试
     uint32_t open_files;      // 已打开的块设备 file 对象数；共享 FD 只计一次
+    rwlock_t cache_gate;      // 写入共享；flush 独占，确保已进入块层的写完成
     uint8_t removable_usb;    // USB 拓扑线程拥有的整盘
     atomic_t refcount;        // 注册所有者、devfs inode、子分区持有的引用
 
@@ -39,6 +42,8 @@ typedef struct block_device {
 
     int (*read)(struct block_device* dev,uint64_t lba,uint32_t count,void* buffer);
     int (*write)(struct block_device* dev,uint64_t lba,uint32_t count,const void* buffer);
+    /* Complete all earlier writes to this disk's nonvolatile medium. */
+    int (*flush)(struct block_device* dev);
 } block_device_t;
 
 typedef struct partition
@@ -85,7 +90,13 @@ int block_disk_quiesce(block_device_t *disk);
  * On success, new I/O is gated; the caller must still drain in-flight I/O
  * and stop controller DMA before unpublishing the disk. */
 int block_disk_prepare_unplug(block_device_t *disk);
+/* Caller owns a disk reference; no VFS locks may be held across the callback. */
+int block_flush_disk(block_device_t *disk);
+/* Called by the topology worker after prepare_unplug, before stopping DMA. */
+int block_disk_flush_quiesced(block_device_t *disk);
 int block_disk_finish_offline(block_device_t *disk);
+/* Flush every online physical disk, including unmounted raw disks. */
+int block_flush_all(void);
 /* Remove an OFFLINE disk and its partitions from /dev and the block lists.
  * Old open or mounted nodes keep their objects alive until final inode put. */
 int block_disk_unpublish(block_device_t *disk);

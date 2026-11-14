@@ -27,7 +27,7 @@ static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lb
 
 #define UHCI_BOUNCE_PACKET_MAX 64
 /* At full speed, 128 sectors need at most 1024 data TDs plus CBW/CSW. */
-#define UHCI_RW_CHUNK_BLOCKS 128
+#define UHCI_RW_CHUNK_BYTES (128 * 512)
 _Static_assert(sizeof(struct uhci_qh) <= 32 &&
                sizeof(struct uhci_td) <= 4096 - 32,
                "UHCI root schedule fits in one page");
@@ -630,7 +630,8 @@ static struct usb_device *uhci_enumerate_device(struct uhci_controller *hc,
         cdb16[13] = sizeof(capacity16);
         if (uhci_capacity_command_retry(dev, cdb16, sizeof(cdb16),
                                          capacity16, sizeof(capacity16)) != 0 ||
-            usb_scsi_capacity16_512(capacity16, &dev->block_count) != 0 ||
+            usb_scsi_capacity16(capacity16, &dev->block_count,
+                                &dev->block_size) != 0 ||
             dev->block_count <= UINT32_MAX) {
             wb_printf("[ UHCI  ] READ CAPACITY(16) failed: address %d\n",
                       dev->address);
@@ -638,14 +639,19 @@ static struct usb_device *uhci_enumerate_device(struct uhci_controller *hc,
         }
     } else {
         uint32_t blocks;
-        if (usb_scsi_capacity10_512(capacity10, &blocks) != 0) {
+        if (usb_scsi_capacity10(capacity10, &blocks,
+                                &dev->block_size) != 0) {
             wb_printf("[ UHCI  ] unsupported READ CAPACITY: address %d\n",
                       dev->address);
             goto failed;
         }
         dev->block_count = blocks;
     }
-    dev->block_size = 512;
+    if (dev->block_size != 512 && dev->block_size != 4096) {
+        wb_printf("[ UHCI  ] unsupported logical block size %u: address %d\n",
+                  dev->block_size, dev->address);
+        goto failed;
+    }
     return dev;
 
 failed:
@@ -678,12 +684,17 @@ static int uhci_block_rw(struct block_device *dev, uint64_t lba,
     if (!buffer || lba >= dev->total_blocks ||
         count > dev->total_blocks - lba) return -1;
     struct usb_device *udev = dev->private_data;
+    if (!udev || !udev->block_size ||
+        udev->block_size > UHCI_RW_CHUNK_BYTES)
+        return -1;
+    uint32_t max_blocks = UHCI_RW_CHUNK_BYTES / udev->block_size;
     uint32_t done = 0;
     while (done < count) {
-        uint32_t chunk = count - done > UHCI_RW_CHUNK_BLOCKS ?
-                         UHCI_RW_CHUNK_BLOCKS : count - done;
+        uint32_t chunk = count - done > max_blocks ?
+                         max_blocks : count - done;
         if (uhci_submit_rw_request(udev, write, lba + done, chunk,
-                                   (uint8_t *)buffer + (size_t)done * 512) != 0)
+                                   (uint8_t *)buffer +
+                                   (size_t)done * udev->block_size) != 0)
             return -1;
         done += chunk;
     }
@@ -698,18 +709,26 @@ static int uhci_block_write(struct block_device* dev,uint64_t lba,uint32_t count
     return uhci_block_rw(dev, lba, count, (void *)buffer, 1);
 }
 
+static int uhci_block_flush(struct block_device *disk)
+{
+    uint8_t cdb[10] = {0x35}; /* SCSI SYNCHRONIZE CACHE (10), IMMED=0 */
+    return uhci_submit_scsi_command(disk->private_data, cdb, sizeof(cdb),
+                                    NULL, 0, 0, NULL) == 0 ? 0 : -1;
+}
+
 static int uhci_register_block_device(struct usb_device *udev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
     if (!bdev) return -1;
     bdev->total_blocks = udev->block_count;
-    bdev->block_size = 512;
+    bdev->block_size = udev->block_size;
     bdev->private_data = udev;
     bdev->type = BLOCK_DISK;
     bdev->removable_usb = 1;
 
     bdev->read  = uhci_block_read;
     bdev->write = uhci_block_write;
+    bdev->flush = uhci_block_flush;
 
     if (block_register(bdev,false)) {
         kfree(bdev);
@@ -1282,10 +1301,11 @@ static enum usb_unplug_result uhci_unplug_device(
             block_put(disk);
             return USB_UNPLUG_FAILED;
         }
+        bool flushed = block_disk_flush_quiesced(disk) == 0;
         *parked = 1;
         int detached = uhci_detach_device(dev, retired);
         if (detached == 0) *link = NULL;
-        enum usb_unplug_result result = detached == 0 &&
+        enum usb_unplug_result result = flushed && detached == 0 &&
             (!hc->failed ||
              (io_inword(hc->io_base + UHCI_USBSTS) & STS_HCHALTED)) ?
             USB_UNPLUG_SAFE : USB_UNPLUG_FAILED;
@@ -1463,7 +1483,8 @@ static int uhci_bot_complete(struct usb_device *dev, uhci_request_t *req,
 
 static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lba, uint32_t count, void *buffer) {
     if (count == 0) return 0;
-    if (!buffer || count > UHCI_RW_CHUNK_BLOCKS ||
+    if (!buffer || !dev->block_size ||
+        count > UHCI_RW_CHUNK_BYTES / dev->block_size ||
         lba >= dev->block_count ||
         count > dev->block_count - lba) return -1;
     mutex_lock(&dev->bot_lock);
@@ -1498,7 +1519,7 @@ static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lb
         return -1;
     }
     uint32_t tag = atomic_inc_return(&hc->next_tag);
-    usb_bot_make_cbw(req->bulk.cbw, tag, count * 512, 0, !write,
+    usb_bot_make_cbw(req->bulk.cbw, tag, count * dev->block_size, 0, !write,
                      cdb, cdb_length);
 
     // ----- 将请求加入控制器队列并等待完成 -----
@@ -1677,11 +1698,14 @@ static int uhci_build_request(uhci_request_t *req) {
         struct usb_device *dev = req->dev;
         int data_len;
         if (req->bulk.count){
-            data_len = req->bulk.count * 512;
+            if (!dev->block_size ||
+                req->bulk.count > UHCI_RW_CHUNK_BYTES / dev->block_size)
+                return -1;
+            data_len = req->bulk.count * dev->block_size;
         }else{
             data_len = (int)req->bulk.data_len;
         }
-        if (data_len < 0 || data_len > UHCI_RW_CHUNK_BLOCKS * 512 ||
+        if (data_len < 0 || data_len > UHCI_RW_CHUNK_BYTES ||
             (data_len && !req->bulk.buffer))
             return -1;
         int dir = req->bulk.write ? 0 : 1;

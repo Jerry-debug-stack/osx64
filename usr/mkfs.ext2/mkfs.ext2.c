@@ -30,6 +30,8 @@ struct ext2_params {
 } g_params;
 
 static int64_t part_sector_cnt;
+static uint64_t part_bytes;
+static uint32_t device_block_bytes = 512;
 static int fd;
 static bool is_norm;
 static uint64_t rw_one_block;
@@ -106,23 +108,31 @@ static void get_block_size(void){
                 printf("Invalid input.\n");
             } else {
                 if (g_params.block_size == 1024){
-                    if (part_sector_cnt > (int64_t)EXT2_1024_MAX_SECTOR_COUNT){
+                    if (part_bytes > (uint64_t)EXT2_1024_MAX_SECTOR_COUNT * 512){
                         printf("block size 1024 is too small for the part\n");
                     }else {
-                        rw_one_block = is_norm ? 1024 : 2;
+                        if (!is_norm && device_block_bytes > 1024) {
+                            printf("block size smaller than device block\n");
+                            continue;
+                        }
+                        rw_one_block = is_norm ? 1024 : 1024 / device_block_bytes;
                         break;
                     }
                 }else if (g_params.block_size == 2048)
                 {
-                    if (part_sector_cnt > (int64_t)EXT2_2048_MAX_SECTOR_COUNT){
+                    if (part_bytes > (uint64_t)EXT2_2048_MAX_SECTOR_COUNT * 512){
                         printf("block size 2048 is too small for the part\n");
                     }else{
-                        rw_one_block = is_norm ? 2048 : 4;
+                        if (!is_norm && device_block_bytes > 2048) {
+                            printf("block size smaller than device block\n");
+                            continue;
+                        }
+                        rw_one_block = is_norm ? 2048 : 2048 / device_block_bytes;
                         break;
                     }
                 }else if (g_params.block_size == 4096)
                 {
-                    rw_one_block = is_norm ? 4096 : 8;
+                    rw_one_block = is_norm ? 4096 : 4096 / device_block_bytes;
                     break;
                 }else{
                     printf("Unsupported block size.\n");
@@ -133,8 +143,8 @@ static void get_block_size(void){
 }
 
 static int compute_layout(void) {
-    uint64_t device_bytes = (uint64_t)part_sector_cnt * 512;
-    if (g_params.block_size == 1024)
+    uint64_t device_bytes = part_bytes;
+    if (g_params.block_size == 1024 && device_bytes >= 1024)
         device_bytes -= 1024;
     uint32_t fs_blocks_total = device_bytes / g_params.block_size;  // 设备可用的总块数（向下取整）
     if (fs_blocks_total == 0) {
@@ -148,12 +158,20 @@ static int compute_layout(void) {
 
     // 每块组块数（按块位图最大容量）
     uint32_t blocks_per_group = block_size * 8;
+    if (fs_blocks_total < blocks_per_group)
+        blocks_per_group = fs_blocks_total & ~7u;
+    if (!blocks_per_group) {
+        printf("Device too small for a block group\n");
+        return -1;
+    }
     g_params.blocks_per_group = blocks_per_group;
 
     // 每个块可容纳的 inode 数
     uint32_t inodes_per_block = block_size / 128;
     // 目标 inode 密度：每 2KB 一个 inode
     uint32_t target_inodes_per_group = (blocks_per_group * block_size) / 2048;
+    if (target_inodes_per_group > block_size * 8)
+        target_inodes_per_group = block_size * 8;
     if (target_inodes_per_group < inodes_per_block)
         target_inodes_per_group = inodes_per_block;
     // 调整为 inodes_per_block 的整数倍
@@ -279,21 +297,40 @@ static int write_superblock(void) {
     memset(sb->s_last_mounted, 0, 64);
     // 其他字段默认为0
 
-    // 计算设备偏移量（字节）
-    off_t offset = rw_one_block;
+    /* The primary superblock starts 1024 bytes into the partition, even
+     * when the filesystem block size is 2048 or 4096 bytes. */
+    uint8_t *device_buf = NULL;
+    off_t offset = is_norm ? 1024 : device_block_bytes == 512 ? 2 : 0;
+    size_t count = is_norm ? 1024 : device_block_bytes == 512 ? 2 : 1;
+    const void *write_buf = sb_buf;
+    if (!is_norm && device_block_bytes == 4096) {
+        device_buf = malloc(4096);
+        if (!device_buf || lseek(fd, 0, SEEK_SET) != 0 ||
+            read(fd, (char *)device_buf, 1) != 1) {
+            printf("Failed to read containing superblock sector\n");
+            free(device_buf);
+            free(sb_buf);
+            return -1;
+        }
+        memcpy(device_buf + 1024, sb_buf, 1024);
+        write_buf = device_buf;
+    }
     if (lseek(fd, offset, SEEK_SET) != offset) {
         printf("Failed to seek to superblock\n");
+        free(device_buf);
         free(sb_buf);
         return -1;
     }
 
-    ssize_t written = write(fd, (void *)sb_buf, rw_one_block);
-    if (written != (ssize_t)rw_one_block) {
+    ssize_t written = write(fd, write_buf, count);
+    if (written != (ssize_t)count) {
         printf("Failed to write superblock (wrote %ld)\n", written);
+        free(device_buf);
         free(sb_buf);
         return -1;
     }
 
+    free(device_buf);
     free(sb_buf);
     return 0;
 }
@@ -409,6 +446,8 @@ static int init_block_bitmap(void) {
 
     for (uint32_t group = 0; group < groups; group++) {
         memset(bitmap_buf, 0, block_size);
+        for (uint32_t bit = blocks_per_group; bit < block_size * 8; bit++)
+            bitmap_buf[bit / 8] |= 1u << (bit % 8);
 
         uint32_t group_start_abs = group * blocks_per_group + first_data_block; // 组内第一个块（超级块）的绝对块号
 
@@ -700,7 +739,7 @@ int create_initial_dirs(void) {
     inode->i_uid = 0;
     inode->i_size = block_size;
     inode->i_links_count = 3;
-    inode->i_blocks = rw_one_block;
+    inode->i_blocks = block_size / 512; /* ext2 i_blocks uses 512-byte units */
     inode->i_block[0] = root_dir_block;
     inode->i_atime = inode->i_ctime = inode->i_mtime = time();
     // 其他字段保持0
@@ -741,7 +780,7 @@ int create_initial_dirs(void) {
     inode->i_uid = 0;
     inode->i_size = block_size;
     inode->i_links_count = 2;         // "." 和 ".."
-    inode->i_blocks = rw_one_block;
+    inode->i_blocks = block_size / 512;
     inode->i_block[0] = lostfound_block;
     inode->i_ctime = inode->i_mtime = inode->i_atime = time();
 
@@ -813,13 +852,25 @@ int main(char *argv[]) {
     if (stat.block_size == 1){
         printf("open a normal file\n");
         part_sector_cnt /= 512;
+        part_bytes = (uint64_t)part_sector_cnt * 512;
         is_norm = true;
-    }else{
+    }else if (stat.block_size == 512 || stat.block_size == 4096) {
         printf("open a partition\n");
+        device_block_bytes = stat.block_size;
+        if ((uint64_t)part_sector_cnt > UINT64_MAX / device_block_bytes) {
+            printf("partition size overflow\n");
+            close(fd);
+            exit(1);
+        }
+        part_bytes = (uint64_t)part_sector_cnt * device_block_bytes;
         is_norm = false;
+    } else {
+        printf("Unsupported device block size\n");
+        close(fd);
+        exit(1);
     }
 
-    if (part_sector_cnt > (int64_t)EXT2_4096_MAX_SECTOR_COUNT){
+    if (part_bytes > (uint64_t)EXT2_4096_MAX_SECTOR_COUNT * 512){
         printf("too big partition,ext2 is not able to handle this\n");
         close(fd);
         exit(1);

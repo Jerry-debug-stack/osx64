@@ -9,6 +9,21 @@ static bool ext2_uuid_super_valid(const uint8_t *buf) {
            buf[EXT2_MAGIC_OFFSET + 1] == (EXT2_SUPER_MAGIC >> 8);
 }
 
+static int ext2_uuid_location(const partition_t *part, uint64_t *lba,
+                              uint32_t *count, uint32_t *offset,
+                              uint32_t *bytes)
+{
+    if (!part) return -1;
+    if (part->device.block_size == 512) {
+        *lba = 2; *count = 2; *offset = 0; *bytes = 1024;
+    } else if (part->device.block_size == 4096) {
+        *lba = 0; *count = 1; *offset = 1024; *bytes = 4096;
+    } else {
+        return -1;
+    }
+    return 0;
+}
+
 static void uuid_to_string(uint8_t *uuid, char *out) {
     // 十六进制字符表
     const char hex[] = "0123456789abcdef";
@@ -33,14 +48,18 @@ static void uuid_to_string(uint8_t *uuid, char *out) {
 }
 
 void ext2_read_uuid(partition_t *part){
-    uint8_t *buf = kmalloc(1024);
+    uint64_t lba;
+    uint32_t count, offset, bytes;
+    if (ext2_uuid_location(part, &lba, &count, &offset, &bytes) != 0)
+        return;
+    uint8_t *buf = kmalloc(bytes);
     if (!buf)
         return;
-    if (partition_read(&part->device,2,2,buf))
+    if (partition_read(&part->device, lba, count, buf))
         goto end;
-    if (!ext2_uuid_super_valid(buf))
+    if (!ext2_uuid_super_valid(buf + offset))
         goto end;
-    uint8_t *uuid = buf + EXT2_UUID_OFFSET;
+    uint8_t *uuid = buf + offset + EXT2_UUID_OFFSET;
     char *new_uuid = kmalloc(37);
     if (!new_uuid)
         goto end;
@@ -86,17 +105,21 @@ static int uuid_from_string(const char *str, uint8_t *uuid) {
 }
 
 int ext2_write_uuid(partition_t *part, const char *uuid_str) {
-    uint8_t *buf = kmalloc(1024);
+    uint64_t lba;
+    uint32_t count, offset, bytes;
+    if (ext2_uuid_location(part, &lba, &count, &offset, &bytes) != 0)
+        return -1;
+    uint8_t *buf = kmalloc(bytes);
     if (!buf) return -1;
 
-    // 读取超级块（块大小为512字节，超级块位于块2，占用2块）
-    if (partition_read(&part->device, 2, 2, buf) != 0) {
+    /* ext2 superblock starts 1024 bytes into the partition. */
+    if (partition_read(&part->device, lba, count, buf) != 0) {
         kfree(buf);
         return -1;
     }
 
     // 验证是否为 ext2 超级块
-    if (!ext2_uuid_super_valid(buf)) {
+    if (!ext2_uuid_super_valid(buf + offset)) {
         kfree(buf);
         return -1;
     }
@@ -109,10 +132,10 @@ int ext2_write_uuid(partition_t *part, const char *uuid_str) {
     }
 
     // 更新缓冲区中的 UUID 字段
-    memcpy(buf + EXT2_UUID_OFFSET, new_uuid, 16);
+    memcpy(buf + offset + EXT2_UUID_OFFSET, new_uuid, 16);
 
     // 将修改后的超级块写回磁盘
-    int result = partition_write(&part->device, 2, 2, buf);
+    int result = partition_write(&part->device, lba, count, buf);
 
     kfree(buf);
     return result == 0 ? 0 : -1;

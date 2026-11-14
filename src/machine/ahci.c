@@ -16,7 +16,9 @@ static int stop_cmd(hba_port_t *port);
 static int init_command_fis_list(ahci_device_t *dev);
 static int ahci_wait_identify(hba_port_t *port);
 static void ahci_discard_device(ahci_device_t *dev);
-int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, uint8_t command, int slot, uint64_t pml4_vir);
+int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf,
+              uint8_t command, uint32_t sector_bytes, int slot,
+              uint64_t pml4_vir);
 int find_cmdslot(hba_port_t *port);
 uint64_t ahci_device_uid(ahci_identify_t *data);
 static int ahci_register_block_device(ahci_device_t *adev);
@@ -81,7 +83,7 @@ static void ahci_register_device(hba_mem_t *hba, int port_no)
     }
     hba->ports[port_no].serr = UINT32_MAX;
     hba->ports[port_no].is = UINT32_MAX;
-    if (ahci_send(d->port, 0, 1, &d->identify, COMMAND_IDENTIFY, 0,
+    if (ahci_send(d->port, 0, 1, &d->identify, COMMAND_IDENTIFY, 512, 0,
                   (uint64_t)vir_ptable4) || ahci_wait_identify(d->port)) {
         wb_printf("[ AHCI  ] port %d IDENTIFY failed\n", port_no);
         ahci_discard_device(d);
@@ -184,7 +186,8 @@ void ahci_kernel_thread(void) {
                         continue;
                     dev->active[s] = NULL;
                     ahci_finish_request(req,
-                        (issued & (1U << s)) || (uint32_t)s == error_slot ? -1 : 0);
+                        req->flush || (issued & (1U << s)) ||
+                        (uint32_t)s == error_slot ? -1 : 0);
                 }
                 spin_unlock(&dev->lock);
                 if (restarted)
@@ -205,24 +208,39 @@ void ahci_kernel_thread(void) {
                 }
             }
 
+            /* A flush is a queue barrier: earlier writes must complete,
+             * and later requests cannot run until its completion. */
+            bool flush_active = false;
+            for (int s = 0; s < 32; s++)
+                if (dev->active[s] && dev->active[s]->flush)
+                    flush_active = true;
             // 启动新请求
-            for (int s = 0; s < 32; s++) {
+            for (int s = 0; s < 32 && !flush_active; s++) {
                 if (dev->active[s]) continue;
                 if (list_empty(&dev->req_queue)) break;
                 
                 list_head_t *first = dev->req_queue.next;
-                list_del_init(first);
                 ahci_request_t *req = container_of(first, ahci_request_t, list);
+                if (req->flush) {
+                    bool busy = false;
+                    for (int other = 0; other < 32; other++)
+                        if (dev->active[other]) busy = true;
+                    if (busy) break;
+                }
+                list_del_init(first);
                 dev->active[s] = req;
                 req->slot = s;
+                bool is_flush = req->flush;
                 if (ahci_send(
                     dev->port, req->lba, req->count, req->buffer,
+                    req->flush ? COMMAND_FLUSH_CACHE_EXT :
                     req->write ? COMMAND_WRITE_LBA48 : COMMAND_READ_LBA48,
-                    s, req->cr3
+                    req->flush ? 0 : dev->logical_sector_bytes, s, req->cr3
                 ) != 0) {
                     dev->active[s] = NULL;
                     ahci_finish_request(req, -1);
                 }
+                if (is_flush) break;
             }
             spin_unlock(&dev->lock);
         }
@@ -230,8 +248,12 @@ void ahci_kernel_thread(void) {
     }
 }
 
-int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count, void *buf, int write) {
-    if (!count || (uint64_t)count * 512 + ((uint64_t)buf & 0xfff) > AHCI_PRDT_BYTES)
+int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
+                void *buf, int write, int flush) {
+    if ((!flush && (!count || !dev->logical_sector_bytes ||
+                    (uint64_t)count * dev->logical_sector_bytes +
+                    ((uint64_t)buf & 0xfff) > AHCI_PRDT_BYTES)) ||
+        (flush && (count || buf)))
         return -1;
     ahci_request_t *req = kmalloc(sizeof(*req));
     if (!req) return -1;
@@ -241,6 +263,7 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count, void *buf, int
     req->count = count;
     req->buffer = buf;
     req->write = write;
+    req->flush = flush;
     req->cr3 = get_current()->cr3;
     req->finished = 0;
     init_wait_queue(&req->wq);
@@ -411,12 +434,19 @@ static int stop_cmd(hba_port_t *port)
     return ahci_wait_cmd_clear(port, HBA_PxCMD_FR);
 }
 
-int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf, uint8_t command, int slot, uint64_t pml4_vir)
+int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf,
+              uint8_t command, uint32_t sector_bytes, int slot,
+              uint64_t pml4_vir)
 {
-    uint64_t remaining = (uint64_t)count * 512;
+    bool flush = command == COMMAND_FLUSH_CACHE_EXT;
+    uint64_t remaining = (uint64_t)count * sector_bytes;
     uint64_t addr = (uint64_t)buf;
-    if (slot < 0 || slot >= 32 || !count ||
-        remaining + (addr & 0xfff) > AHCI_PRDT_BYTES)
+    if (slot < 0 || slot >= 32 ||
+        (flush ? (count || buf || sector_bytes) :
+         (!count || !buf || (command == COMMAND_IDENTIFY ?
+          sector_bytes != 512 :
+          (sector_bytes != 512 && sector_bytes != 4096)) ||
+          remaining + (addr & 0xfff) > AHCI_PRDT_BYTES)))
         return -1;
     hba_cmd_header_t *cmdheader = easy_phy2linear(port->clb | ((uint64_t)port->clbu << 32));
     cmdheader += slot;
@@ -529,6 +559,9 @@ static int ahci_block_transfer(block_device_t *bdev, uint64_t lba,
                                uint32_t count, void *buffer, int write)
 {
     ahci_device_t *adev = (ahci_device_t *)bdev->private_data;
+    uint32_t sector_bytes = bdev->block_size;
+    if (sector_bytes != 512 && sector_bytes != 4096)
+        return -1;
     if (count > bdev->total_blocks || lba > bdev->total_blocks - count)
         return -1;
 
@@ -542,20 +575,20 @@ static int ahci_block_transfer(block_device_t *bdev, uint64_t lba,
 
     uint8_t *ptr = buffer;
     while (count) {
-        uint32_t chunk = bounce ? 8 :
-            (AHCI_PRDT_BYTES - ((uint64_t)ptr & 0xfff)) / 512;
+        uint32_t chunk = bounce ? 4096 / sector_bytes :
+            (AHCI_PRDT_BYTES - ((uint64_t)ptr & 0xfff)) / sector_bytes;
         if (chunk > count)
             chunk = count;
         if (bounce && write)
-            memcpy(bounce, ptr, chunk * 512);
-        if (ahci_submit(adev, lba, chunk, bounce ? bounce : ptr, write)) {
+            memcpy(bounce, ptr, chunk * sector_bytes);
+        if (ahci_submit(adev, lba, chunk, bounce ? bounce : ptr, write, 0)) {
             if (bounce)
                 kfree(bounce);
             return -1;
         }
         if (bounce && !write)
-            memcpy(ptr, bounce, chunk * 512);
-        ptr += chunk * 512;
+            memcpy(ptr, bounce, chunk * sector_bytes);
+        ptr += chunk * sector_bytes;
         lba += chunk;
         count -= chunk;
     }
@@ -574,21 +607,41 @@ static int ahci_block_write(block_device_t *bdev,uint64_t lba,uint32_t count,con
     return ahci_block_transfer(bdev, lba, count, (void *)buffer, 1);
 }
 
+static int ahci_block_flush(block_device_t *bdev)
+{
+    return ahci_submit(bdev->private_data, 0, 0, NULL, 0, 1);
+}
+
+static uint32_t ahci_identify_logical_sector_bytes(const ahci_identify_t *id)
+{
+    uint16_t info = id->sector_size_info;
+    if ((info & 0xc000) != 0x4000 || !(info & (1u << 12)))
+        return 512;
+    return id->logical_sector_words == 2048 ? 4096 : 0;
+}
+
 static int ahci_register_block_device(ahci_device_t *adev)
 {
+    adev->logical_sector_bytes = ahci_identify_logical_sector_bytes(&adev->identify);
+    if (!adev->logical_sector_bytes) {
+        wb_printf("[ AHCI  ] port %d unsupported logical sector size\n",
+                  adev->port_no);
+        return -1;
+    }
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
     if (!bdev) {
         wb_printf("[ AHCI  ] failed to allocate block device\n");
         return -1;
     }
     bdev->total_blocks = adev->identify.lba_sectors_48;
-    bdev->block_size = 512;
+    bdev->block_size = adev->logical_sector_bytes;
     bdev->private_data = adev;
     bdev->type = BLOCK_DISK;
     bdev->removable_usb = 0;
 
     bdev->read  = ahci_block_read;
     bdev->write = ahci_block_write;
+    bdev->flush = ahci_block_flush;
 
     if (block_register(bdev,false)) {
         wb_printf("[ AHCI  ] failed to register block device\n");

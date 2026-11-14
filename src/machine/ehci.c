@@ -18,7 +18,7 @@
 #define EHCI_QTD_FATAL (EHCI_QTD_HALTED | EHCI_QTD_DATABUFFERERR | \
                         EHCI_QTD_BABBLE | EHCI_QTD_XACTERR)
 /* Bounds the contiguous qTD chain even for a full-speed TT child. */
-#define EHCI_RW_CHUNK_BLOCKS 128
+#define EHCI_RW_CHUNK_BYTES (128 * 512)
 _Static_assert(sizeof(ehci_request_t) <= 4096,
                "EHCI request and BOT status fit in one DMA32 page");
 
@@ -1592,7 +1592,8 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
                                           capacity16, sizeof(capacity16));
         if (ret != 0) goto err;
         stage = "capacity validation";
-        if (usb_scsi_capacity16_512(capacity16, &dev->block_count) != 0 ||
+        if (usb_scsi_capacity16(capacity16, &dev->block_count,
+                                &dev->block_size) != 0 ||
             dev->block_count <= UINT32_MAX) {
             ret = -1;
             goto err;
@@ -1600,13 +1601,18 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
     } else {
         uint32_t blocks;
         stage = "capacity validation";
-        if (usb_scsi_capacity10_512(capacity10, &blocks) != 0) {
+        if (usb_scsi_capacity10(capacity10, &blocks,
+                                &dev->block_size) != 0) {
             ret = -1;
             goto err;
         }
         dev->block_count = blocks;
     }
-    dev->block_size = 512;
+    if (dev->block_size != 512 && dev->block_size != 4096) {
+        stage = "unsupported logical block size";
+        ret = -1;
+        goto err;
+    }
     return dev;
 
 err:
@@ -1636,12 +1642,17 @@ static int ehci_block_rw(struct block_device *dev, uint64_t lba,
     if (!buffer || lba >= dev->total_blocks ||
         count > dev->total_blocks - lba) return -1;
     struct ehci_device *edev = dev->private_data;
+    if (!edev || !edev->block_size ||
+        edev->block_size > EHCI_RW_CHUNK_BYTES)
+        return -1;
+    uint32_t max_blocks = EHCI_RW_CHUNK_BYTES / edev->block_size;
     uint32_t done = 0;
     while (done < count) {
-        uint32_t chunk = count - done > EHCI_RW_CHUNK_BLOCKS ?
-                         EHCI_RW_CHUNK_BLOCKS : count - done;
+        uint32_t chunk = count - done > max_blocks ?
+                         max_blocks : count - done;
         if (ehci_submit_rw_request(edev, write, lba + done, chunk,
-                                   (uint8_t *)buffer + (size_t)done * 512) != 0)
+                                   (uint8_t *)buffer +
+                                   (size_t)done * edev->block_size) != 0)
             return -1;
         done += chunk;
     }
@@ -1656,18 +1667,26 @@ static int ehci_block_write(struct block_device* dev,uint64_t lba,uint32_t count
     return ehci_block_rw(dev, lba, count, (void *)buffer, 1);
 }
 
+static int ehci_block_flush(struct block_device *disk)
+{
+    uint8_t cdb[10] = {0x35}; /* SCSI SYNCHRONIZE CACHE (10), IMMED=0 */
+    return ehci_submit_scsi_command(disk->private_data, cdb, sizeof(cdb),
+                                    NULL, 0, 0, NULL) == 0 ? 0 : -1;
+}
+
 static int ehci_register_block_device(struct ehci_device *dev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
     if (!bdev) return -1;
     bdev->total_blocks = dev->block_count;
-    bdev->block_size = 512;
+    bdev->block_size = dev->block_size;
     bdev->private_data = dev;
     bdev->type = BLOCK_DISK;
     bdev->removable_usb = 1;
 
     bdev->read  = ehci_block_read;
     bdev->write = ehci_block_write;
+    bdev->flush = ehci_block_flush;
 
     if (block_register(bdev,false)) {
         kfree(bdev);
@@ -2355,11 +2374,12 @@ static enum usb_unplug_result ehci_unplug_device(
             block_put(disk);
             return USB_UNPLUG_FAILED;
         }
+        bool flushed = block_disk_flush_quiesced(disk) == 0;
         *parked = 1;
         bool dma_stopped = false;
         int detached = ehci_detach_device_ex(dev, &dma_stopped);
         if (detached == 0) *link = NULL;
-        enum usb_unplug_result result = detached == 0 &&
+        enum usb_unplug_result result = flushed && detached == 0 &&
             (dma_stopped ||
              (ehci_read32(hc, hc->cap_length + EHCI_USBSTS) &
               EHCI_STS_HALTED)) &&
@@ -2759,7 +2779,8 @@ static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int c
 
 static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t lba, uint32_t count, void *buffer) {
     if (count == 0) return 0;
-    if (!buffer || count > EHCI_RW_CHUNK_BLOCKS ||
+    if (!buffer || !dev->block_size ||
+        count > EHCI_RW_CHUNK_BYTES / dev->block_size ||
         lba >= dev->block_count ||
         count > dev->block_count - lba) return -1;
     if (ehci_bot_enter(dev) != 0)
@@ -2790,7 +2811,7 @@ static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t l
         return -1;
     }
     uint32_t tag = atomic_inc_return(&hc->next_tag);
-    usb_bot_make_cbw(req->bulk.cbw, tag, count * 512, 0, !write,
+    usb_bot_make_cbw(req->bulk.cbw, tag, count * dev->block_size, 0, !write,
                      cdb, cdb_length);
 
     // 加入队列并等待
@@ -2942,11 +2963,14 @@ static int ehci_build_request(ehci_request_t *req) {
         // 计算数据长度
         int data_len;
         if (req->bulk.count) {
-            data_len = req->bulk.count * 512;          // 块读写
+            if (!dev->block_size ||
+                req->bulk.count > EHCI_RW_CHUNK_BYTES / dev->block_size)
+                return -1;
+            data_len = req->bulk.count * dev->block_size;
         } else {
             data_len = (int)req->bulk.data_len;        // SCSI 命令
         }
-        if (data_len < 0 || data_len > EHCI_RW_CHUNK_BLOCKS * 512 ||
+        if (data_len < 0 || data_len > EHCI_RW_CHUNK_BYTES ||
             (data_len && !req->bulk.buffer)) return -1;
         int dir = req->bulk.write ? 0 : 1;              // 0=OUT (主机到设备), 1=IN (设备到主机)
         req->bulk.data_expected_bytes = data_len;

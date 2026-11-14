@@ -86,25 +86,50 @@ static void write_be64(uint8_t *bytes, uint64_t value)
     write_be32(bytes + 4, value);
 }
 
+int usb_scsi_capacity10(const uint8_t response[8], uint32_t *block_count,
+                        uint32_t *block_size)
+{
+    if (!response || !block_count || !block_size) return -1;
+    uint32_t last_lba = read_be32(response);
+    uint32_t size = read_be32(response + 4);
+    if (last_lba == UINT32_MAX || !size) return -1;
+    *block_count = last_lba + 1;
+    *block_size = size;
+    return 0;
+}
+
+int usb_scsi_capacity16(const uint8_t response[32], uint64_t *block_count,
+                        uint32_t *block_size)
+{
+    if (!response || !block_count || !block_size) return -1;
+    uint64_t last_lba = read_be64(response);
+    uint32_t size = read_be32(response + 8);
+    if (last_lba == UINT64_MAX || !size) return -1;
+    *block_count = last_lba + 1;
+    *block_size = size;
+    return 0;
+}
+
 int usb_scsi_capacity10_512(const uint8_t response[8],
                             uint32_t *block_count)
 {
-    if (!response || !block_count) return -1;
-    uint32_t last_lba = read_be32(response);
-    uint32_t block_size = read_be32(response + 4);
-    if (last_lba == UINT32_MAX || block_size != 512) return -1;
-    *block_count = last_lba + 1;
+    uint32_t size, count;
+    if (!block_count || usb_scsi_capacity10(response, &count, &size) != 0 ||
+        size != 512)
+        return -1;
+    *block_count = count;
     return 0;
 }
 
 int usb_scsi_capacity16_512(const uint8_t response[32],
                             uint64_t *block_count)
 {
-    if (!response || !block_count) return -1;
-    uint64_t last_lba = read_be64(response);
-    if (last_lba == UINT64_MAX || read_be32(response + 8) != 512)
+    uint32_t size;
+    uint64_t count;
+    if (!block_count || usb_scsi_capacity16(response, &count, &size) != 0 ||
+        size != 512)
         return -1;
-    *block_count = last_lba + 1;
+    *block_count = count;
     return 0;
 }
 

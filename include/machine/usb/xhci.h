@@ -75,7 +75,8 @@ typedef struct xhci_probe_result {
     usb_hub_descriptor_t hub;
     uint8_t hub_protocol; /* 0=full-speed, 1=single TT, 2=multi TT */
     uint8_t inquiry_ok;
-    uint64_t block_count; /* 512-byte blocks after successful capacity read */
+    uint64_t block_count; /* logical blocks after successful capacity read */
+    uint32_t block_size;
 } xhci_probe_result_t;
 
 struct xhci_dma_state;

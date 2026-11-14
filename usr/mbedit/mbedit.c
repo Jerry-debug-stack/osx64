@@ -119,16 +119,26 @@ int main(char *argv[]) {
         exit(1);
     }
 
-    if (stat.block_size == 1){
+    size_t mbr_bytes;
+    if ((stat.mode & S_IFMT) == S_IFREG) {
         printf("A normal file opened\n");
         rw_size = 512;
-    }else{
+        mbr_bytes = 512;
+    } else if ((stat.mode & S_IFMT) == S_IFBLK &&
+               (stat.block_size == 512 || stat.block_size == 4096)) {
         printf("A disk opened\n");
         rw_size = 1;
+        mbr_bytes = stat.block_size;
+    } else {
+        printf("Unsupported device block size or type\n");
+        close(fd);
+        exit(1);
     }
 
 
-    uint8_t *mbr = (uint8_t*)malloc(SECTOR_SIZE);
+    /* A block-device read transfers one full logical block. Keep bytes
+     * beyond the 512-byte MBR unchanged when writing a 4 KiB block. */
+    uint8_t *mbr = (uint8_t*)malloc(mbr_bytes);
     if (!mbr) {
         printf("Out of memory\n");
         exit(1);

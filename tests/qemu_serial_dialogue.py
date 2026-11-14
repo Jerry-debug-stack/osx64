@@ -35,6 +35,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, default=ROOT / "target/hdd.img")
     parser.add_argument("--extra-drive", type=Path)
+    parser.add_argument("--extra-drive-physical-block-size", type=int,
+                        choices=(4096,),
+                        help="advertise a 512e AHCI test disk")
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--out-dir", required=True, type=Path)
@@ -43,6 +46,8 @@ def main():
     args = parser.parse_args()
     if args.cpus < 1 or args.timeout <= 0:
         parser.error("cpus and timeout must be positive")
+    if args.extra_drive_physical_block_size and not args.extra_drive:
+        parser.error("--extra-drive-physical-block-size requires --extra-drive")
 
     image = args.image.resolve(strict=True)
     extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
@@ -64,8 +69,12 @@ def main():
         extra_overlay = out_dir / "extra.qcow2"
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                         "-b", str(extra), str(extra_overlay)], check=True)
+        extra_device = "ide-hd,drive=disk1,bus=ahci.1"
+        if args.extra_drive_physical_block_size:
+            extra_device += (",physical_block_size=" +
+                             str(args.extra_drive_physical_block_size))
         command.extend(["-drive", f"file={extra_overlay},if=none,id=disk1,format=qcow2",
-                        "-device", "ide-hd,drive=disk1,bus=ahci.1"])
+                        "-device", extra_device])
 
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, bufsize=0)

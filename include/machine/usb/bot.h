@@ -24,7 +24,13 @@ int usb_bot_check_csw_fields(uint32_t tag, uint32_t expected_bytes,
                               const uint8_t csw[USB_BOT_CSW_LENGTH],
                               uint8_t actual_length);
 
-/* Capacity parsers keep the current 512-byte logical-block requirement. */
+/* Return the device's logical block count and byte size. The caller decides
+ * which block sizes its I/O and partition paths can support. */
+int usb_scsi_capacity10(const uint8_t response[8], uint32_t *block_count,
+                        uint32_t *block_size);
+int usb_scsi_capacity16(const uint8_t response[32], uint64_t *block_count,
+                        uint32_t *block_size);
+/* Compatibility helpers for controllers that still require 512-byte blocks. */
 int usb_scsi_capacity10_512(const uint8_t response[8],
                             uint32_t *block_count);
 int usb_scsi_capacity16_512(const uint8_t response[32],

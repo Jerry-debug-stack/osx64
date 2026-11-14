@@ -308,8 +308,20 @@ typedef struct {
     /* Word 100-103: Total User Addressable Sectors (LBA48) */
     uint64_t lba_sectors_48;
 
-    /* Word 104-127: Various fields */
-    uint16_t reserved_2[24];
+    /* Word 104-105: Various fields */
+    uint16_t reserved_104_105[2];
+
+    /* Word 106: validity, logical and physical sector size flags */
+    uint16_t sector_size_info;
+
+    /* Word 107-116: Various fields */
+    uint16_t reserved_107_116[10];
+
+    /* Word 117-118: Logical sector size in 16-bit words, if word 106 bit 12 */
+    uint32_t logical_sector_words;
+
+    /* Word 119-127: Various fields */
+    uint16_t reserved_119_127[9];
 
     /* Word 128-159: Security features */
     uint16_t security[32];
@@ -364,6 +376,7 @@ typedef struct ahci_request {
     uint32_t count;
     void* buffer;
     uint8_t write;
+    uint8_t flush;
     int slot;
     int finished;
     int status;              // 0 成功，<0 错误码
@@ -382,6 +395,7 @@ typedef struct {
     ahci_request_t* active[32];       // 每个 slot 当前正在执行的请求
     spinlock_t lock;                  // 保护设备所有数据
     _Alignas(2) ahci_identify_t identify;
+    uint32_t logical_sector_bytes;
 } ahci_device_t;
 
 typedef struct {

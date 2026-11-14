@@ -8,6 +8,7 @@
 #include "view/view.h"
 #include "lib/io.h"
 #include "const.h"
+#include "task.h"
 
 static block_manager_t block_mgr;
 extern vfs_manager_t vfs_mgr;
@@ -49,6 +50,9 @@ int block_register(block_device_t *dev,bool locked)
     __atomic_store_n(&dev->state, BLOCK_ONLINE, __ATOMIC_SEQ_CST);
     __atomic_store_n(&dev->in_flight_io, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&dev->open_files, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dev->writes_completed, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dev->writes_flushed, 0, __ATOMIC_SEQ_CST);
+    rwlock_init(&dev->cache_gate);
     atomic_set(&dev->refcount, 1); /* registering owner */
     INIT_LIST_HEAD(&dev->global_list);
     if (dev->type == BLOCK_DISK)
@@ -196,6 +200,60 @@ static void block_disk_end_io(block_device_t *disk)
     __atomic_sub_fetch(&disk->in_flight_io, 1, __ATOMIC_SEQ_CST);
 }
 
+int block_flush_disk(block_device_t *disk)
+{
+    if (!disk || disk->type != BLOCK_DISK || !disk->flush ||
+        block_disk_begin_io(disk) != 0)
+        return -1;
+    write_lock(&disk->cache_gate);
+    uint64_t completed = __atomic_load_n(&disk->writes_completed, __ATOMIC_SEQ_CST);
+    int ret = 0;
+    if (completed != __atomic_load_n(&disk->writes_flushed, __ATOMIC_SEQ_CST)) {
+        ret = disk->flush(disk);
+        if (ret == 0)
+            __atomic_store_n(&disk->writes_flushed, completed, __ATOMIC_SEQ_CST);
+        else
+            wb_printf("[ BLOCK ] flush failed for %s\n", disk->name);
+    }
+    write_unlock(&disk->cache_gate);
+    block_disk_end_io(disk);
+    return ret;
+}
+
+int block_flush_all(void)
+{
+    block_device_t *disks[BLOCK_DEV_MAX];
+    size_t count = 0;
+    int result = 0;
+
+    /* Registration and removal hold these locks. Keep references while
+     * issuing commands without the VFS locks: a USB worker may need them. */
+    write_lock(&vfs_mgr.mount_lock);
+    write_lock(&vfs_mgr.namespace_lock);
+    spin_lock(&block_mgr.device_list.lock);
+    list_head_t *pos;
+    list_for_each(pos, &block_mgr.device_list.list) {
+        if (count == BLOCK_DEV_MAX) {
+            result = -1;
+            break;
+        }
+        real_device_t *real = container_of(pos, real_device_t, device_list_item);
+        disks[count] = &real->device;
+        block_get(disks[count]);
+        count++;
+    }
+    spin_unlock(&block_mgr.device_list.lock);
+    write_unlock(&vfs_mgr.namespace_lock);
+    write_unlock(&vfs_mgr.mount_lock);
+
+    for (size_t i = 0; i < count; i++) {
+        if (block_flush_disk(disks[i]) != 0)
+            result = -1;
+        block_put(disks[i]);
+    }
+    return result;
+}
+
 int block_disk_quiesce(block_device_t *disk)
 {
     if (!disk || disk->type != BLOCK_DISK)
@@ -237,6 +295,26 @@ out:
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
     return result;
+}
+
+int block_disk_flush_quiesced(block_device_t *disk)
+{
+    if (!disk || disk->type != BLOCK_DISK || !disk->flush ||
+        __atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_QUIESCING)
+        return -1;
+    /* No new callbacks can enter after prepare_unplug. A concurrent sync
+     * may already be using the flush callback and is counted here too. */
+    while (__atomic_load_n(&disk->in_flight_io, __ATOMIC_SEQ_CST) != 0)
+        sys_yield();
+    uint64_t completed = __atomic_load_n(&disk->writes_completed, __ATOMIC_SEQ_CST);
+    if (completed == __atomic_load_n(&disk->writes_flushed, __ATOMIC_SEQ_CST))
+        return 0;
+    int ret = disk->flush(disk);
+    if (ret == 0)
+        __atomic_store_n(&disk->writes_flushed, completed, __ATOMIC_SEQ_CST);
+    else
+        wb_printf("[ BLOCK ] flush failed for %s during unplug\n", disk->name);
+    return ret;
 }
 
 int block_disk_finish_offline(block_device_t *disk)
@@ -329,7 +407,11 @@ int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *bu
     }
     if (!disk->write || block_disk_begin_io(disk) != 0)
         return -1;
+    read_lock(&disk->cache_gate);
     int ret = disk->write(disk, disk_lba, cnt, buf);
+    if (cnt)
+        __atomic_add_fetch(&disk->writes_completed, 1, __ATOMIC_SEQ_CST);
+    read_unlock(&disk->cache_gate);
     block_disk_end_io(disk);
     return ret;
 }
@@ -496,9 +578,8 @@ static bool valid_partition_range(block_device_t *disk,uint64_t start,uint64_t c
         count <= disk->total_blocks - start;
 }
 
-static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext_sectors,bool locked)
+static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext_sectors,bool locked,uint8_t *buffer)
 {
-    _Alignas(2) uint8_t buffer[512];
     uint64_t current_ebr = ext_base_lba;
     uint64_t ext_end = (uint64_t)ext_base_lba + ext_sectors;
     int logical_index = 5;   // 逻辑分区从5开始
@@ -600,24 +681,29 @@ void read_partitions(void){
 
 int mbr_scan(block_device_t* disk,bool locked)
 {
-    _Alignas(2) uint8_t buffer[512];
-    if (disk->block_size != 512) {
+    if (!disk || (disk->block_size != 512 && disk->block_size != 4096)) {
         wb_printf("[  MBR  ] unsupported sector size\n");
         return -1;
     }
+    uint8_t *buffer = kmalloc(disk->block_size);
+    if (!buffer)
+        return -1;
     if (partition_read(disk, 0, 1, buffer) != 0) {
         wb_printf("[  MBR  ] failed to read LBA0\n");
-        return -1;
+        goto invalid;
     }
     mbr_t* mbr = (mbr_t*)buffer;
     if (mbr->signature != MBR_SIGNATURE) {
         wb_printf("[  MBR  ] invalid signature\n");
-        return -1;
+        goto invalid;
     }
+    /* An extended scan reuses buffer; retain the primary entries first. */
+    mbr_entry_t entries[MBR_PART_COUNT];
+    memcpy(entries, mbr->entry, sizeof(entries));
     for (int i = 0; i < MBR_PART_COUNT; i++) {
-        if (mbr->entry[i].type == GPT_PROTECTIVE_TYPE) {
+        if (entries[i].type == GPT_PROTECTIVE_TYPE) {
             wb_printf("[  MBR  ] GPT detected — not supported\n");
-            return -1;
+            goto invalid;
         }
     }
     /* Partition registration publishes devfs nodes as it scans. Keep VFS
@@ -630,7 +716,7 @@ int mbr_scan(block_device_t* disk,bool locked)
     list_head_t *old_tail = real->childs.list.prev;
     int ret = 0;
     for (int i = 0; i < MBR_PART_COUNT; i++) {
-        mbr_entry_t* ent = &mbr->entry[i];
+        mbr_entry_t* ent = &entries[i];
         if (ent->type == 0)
             continue;
         if (is_extended_type(ent->type)) {
@@ -639,7 +725,8 @@ int mbr_scan(block_device_t* disk,bool locked)
                 continue;
             }
             wb_printf("[  MBR  ] extended found at %u\n",ent->start_lba);
-            if (scan_extended(disk, ent->start_lba, ent->sector_count, true)) {
+            if (scan_extended(disk, ent->start_lba, ent->sector_count,
+                              true, buffer)) {
                 ret = -1;
                 break;
             }
@@ -669,7 +756,12 @@ int mbr_scan(block_device_t* disk,bool locked)
         write_unlock(&vfs_mgr.namespace_lock);
         write_unlock(&vfs_mgr.mount_lock);
     }
+    kfree(buffer);
     return ret;
+
+invalid:
+    kfree(buffer);
+    return -1;
 }
 
 extern char rootuuid[37];
