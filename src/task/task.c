@@ -8,6 +8,7 @@
 #include "lib/io.h"
 #include "lib/timer.h"
 #include "fs/fs.h"
+#include "fs/pty.h"
 
 extern GLOBAL_CPU *cpus;
 
@@ -98,6 +99,8 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->cr3 = (uint64_t)vir_ptable4;
     new_task->cpuid = 0;
     new_task->preempt_count = 0;
+    new_task->tty_restore_pair = NULL;
+    new_task->tty_restore_version = 0;
     new_task->fpu.used_fpu = false;
     new_task->fpu.fpu_dirty = false;
     /* childs */
@@ -369,6 +372,8 @@ _Noreturn void sys_exit(int exit_status){
     pcb_t *task = this_cpu->now_running;
     discard_task_timers(this_cpu, task);
     io_set_intr(intr);
+
+    pty_restore_task_mode(task);
     
     reparent_children(task);
     schedule_exit(exit_status);

@@ -7,6 +7,7 @@
 #include "shell_path.h"
 #include "uinput.h"
 #include "shell_parse.h"
+#include "shell_readline.h"
 
 typedef struct shell_function {
     char* name;
@@ -58,8 +59,9 @@ int main(char* argv[])
                       (input_stat.mode & S_IFMT) == S_IFCHR;
     char* buffer = malloc(SHELL_INPUT_MAX);
     char* path = interactive ? malloc(256) : NULL;
+    char* prompt = interactive ? malloc(512) : NULL;
     shell_line_t *line = malloc(sizeof(*line));
-    if (!buffer || !line || (interactive && !path)) {
+    if (!buffer || !line || (interactive && (!path || !prompt))) {
         printf("shell: out of memory\n");
         exit(1);
     }
@@ -73,13 +75,17 @@ int main(char* argv[])
         .read_size = input_fd == 0 && !interactive ? 1 : 0,
     };
     int last_status = 0;
+    shell_history_t history = {0};
     while (1) {
         if (interactive) {
             if (getcwd(path, 256) < 0)
                 path[0] = '\0';
-            printf("[root %s %s]$", &name[0], path);
+            u_format(prompt, 512, "[root %s %s]$", &name[0], path);
         }
-        int ret = input_line_next(&reader, buffer, SHELL_INPUT_MAX);
+        int ret = interactive ?
+                  shell_readline(input_fd, prompt, buffer, SHELL_INPUT_MAX,
+                                 &history) :
+                  input_line_next(&reader, buffer, SHELL_INPUT_MAX);
         if (ret == INPUT_LINE_EOF)
             break;
         if (ret == INPUT_LINE_ERROR) {
@@ -112,6 +118,8 @@ int main(char* argv[])
     if (script_fd >= 0)
         close(script_fd);
     free(path);
+    free(prompt);
+    shell_history_free(&history);
     free(line);
     free(buffer);
     exit(last_status);

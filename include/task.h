@@ -6,6 +6,9 @@
 #include "lib/my_list.h"
 #include "lib/safelist.h"
 #include "lib/wait_queue.h"
+#include "uterminal.h"
+
+struct pty_pair;
 
 #define TASK_MAGIC 0x13973264       // for PCB safety
 #define NR_OPEN_DEFAULT 64
@@ -55,6 +58,9 @@ typedef struct pcb
     /* 文件系统 */
     struct file *files[NR_OPEN_DEFAULT];
     struct dentry *cwd;
+    struct pty_pair *tty_restore_pair;
+    termios_t tty_restore_settings;
+    uint64_t tty_restore_version;
     
     enum task_state state;
     int exit_status;

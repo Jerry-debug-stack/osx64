@@ -13,6 +13,7 @@
 #include "fs/devfs.h"
 #include "fs/sysfs.h"
 #include "fs/ext2.h"
+#include "fs/pty.h"
 
 void init_block(void);
 
@@ -1340,6 +1341,21 @@ int sys_close(int fd)
 {
     pcb_t *current = get_current();
     return fd_close(current, fd);
+}
+
+int sys_tty_getattr(int fd, termios_t *settings)
+{
+    return pty_getattr(fd_get(get_current(), fd), settings);
+}
+
+int sys_tty_setattr(int fd, const termios_t *settings)
+{
+    return pty_setattr(fd_get(get_current(), fd), settings);
+}
+
+int sys_tty_getsize(int fd, tty_size_t *size)
+{
+    return pty_getsize(fd_get(get_current(), fd), size);
 }
 
 off_t sys_lseek(int fd, off_t offset, int whence)

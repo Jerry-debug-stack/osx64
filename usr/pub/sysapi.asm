@@ -31,6 +31,9 @@ global fstat
 global uuid_config
 global usb_scan
 global usb_unplug
+global tty_getattr
+global tty_setattr
+global tty_getsize
 
 section .text
     bits 64
@@ -196,5 +199,20 @@ section .text
 
     usb_unplug:
         mov rax,32
+        int 0x80
+        ret
+
+    tty_getattr:
+        mov rax,33
+        int 0x80
+        ret
+
+    tty_setattr:
+        mov rax,34
+        int 0x80
+        ret
+
+    tty_getsize:
+        mov rax,35
         int 0x80
         ret

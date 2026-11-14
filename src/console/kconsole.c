@@ -75,8 +75,17 @@ void display_server(UNUSED void *arg)
                 }
 
                 // 普通 ASCII 字符（无修饰标志）
-                if (!(code >> 8)) {
+                if (key < 0x80 && !(code >> 8)) {
                     io_buf[j++] = (char)key;
+                } else if (!(mod & (MOD_CTRL | MOD_ALT | MOD_SHIFT)) &&
+                           (key == KEY_UP || key == KEY_DOWN ||
+                            key == KEY_LEFT || key == KEY_RIGHT) &&
+                           j + 3 < KEYBOARD_BUFFER_SIZE) {
+                    io_buf[j++] = 0x1b;
+                    io_buf[j++] = '[';
+                    io_buf[j++] = key == KEY_UP ? 'A' :
+                                  key == KEY_DOWN ? 'B' :
+                                  key == KEY_RIGHT ? 'C' : 'D';
                 }
                 // 其他特殊键暂不处理
             }

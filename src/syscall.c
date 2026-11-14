@@ -7,6 +7,7 @@
 #include "mm/mm.h"
 #include "task.h"
 #include "machine/usb/scan.h"
+#include "uterminal.h"
 
 uint64_t sys_time(void);
 int sys_open(const char *path, int flags, int mode);
@@ -38,6 +39,37 @@ int sys_clock_gettime(void *addr);
 int sys_pipe(int pipe[2]);
 int sys_fstat(int fd, stat_t *stat);
 int sys_uuid_config(char *path, char uuid[37], bool read);
+int sys_tty_getattr(int fd, termios_t *settings);
+int sys_tty_setattr(int fd, const termios_t *settings);
+int sys_tty_getsize(int fd, tty_size_t *size);
+
+static int user_tty_getattr(int fd, termios_t *user)
+{
+    if (!user_buffer_accessible(get_current()->cr3, user, sizeof(*user), true))
+        return -1;
+    termios_t settings;
+    int result = sys_tty_getattr(fd, &settings);
+    if (!result) *user = settings;
+    return result;
+}
+
+static int user_tty_setattr(int fd, const termios_t *user)
+{
+    if (!user_buffer_accessible(get_current()->cr3, user, sizeof(*user), false))
+        return -1;
+    termios_t settings = *user;
+    return sys_tty_setattr(fd, &settings);
+}
+
+static int user_tty_getsize(int fd, tty_size_t *user)
+{
+    if (!user_buffer_accessible(get_current()->cr3, user, sizeof(*user), true))
+        return -1;
+    tty_size_t size;
+    int result = sys_tty_getsize(fd, &size);
+    if (!result) *user = size;
+    return result;
+}
 
 /* Only the syscall table uses these wrappers; kernel callers keep their buffers. */
 static char *user_path_snapshot(const char *path)
@@ -250,4 +282,7 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     user_uuid_config,
     sys_usb_scan,
     user_usb_unplug,
+    user_tty_getattr,
+    user_tty_setattr,
+    user_tty_getsize,
 };

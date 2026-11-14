@@ -21,6 +21,12 @@
 #define CHAR_Y 16
 #define MAX_FRAMEBUFFER_PITCH 32768
 
+void screen_get_text_size(uint16_t *columns, uint16_t *rows)
+{
+    *columns = SCREEN_WIDTH / CHAR_X;
+    *rows = SCREEN_HEIGHT / CHAR_Y;
+}
+
 screen_t tty_screens[MAX_TTYS];
 
 // 系统显存对应的屏幕（直接映射到显存）
@@ -79,6 +85,9 @@ void init_view(MULTIBOOT_INFO* info)
     system_screen.disp_c_x = 0;
     system_screen.disp_c_y = 0;
     system_screen.disp_position = 0;
+    system_screen.csi_state = 0;
+    system_screen.cursor_visible = false;
+    system_screen.cursor_drawn = false;
     spin_lock_init(&system_screen.lock);
 
     // 初始化每个终端屏幕，分配缓冲区
@@ -95,6 +104,9 @@ void init_view(MULTIBOOT_INFO* info)
         scr->disp_c_x = 0;
         scr->disp_c_y = 0;
         scr->disp_position = 0;
+        scr->csi_state = 0;
+        scr->cursor_visible = false;
+        scr->cursor_drawn = false;
         spin_lock_init(&scr->lock);
     }
     __atomic_store_n(&current_tty, 0, __ATOMIC_RELAXED);
@@ -189,6 +201,9 @@ static bool print_char(screen_t *scr, uint8_t ch, uint32_t color_back, uint32_t 
         return false;
     } else if (ch == NEXT_LINE) {
         return next_line(scr);
+    } else if (ch == '\r') {
+        set_position(scr, 0, scr->disp_c_y);
+        return false;
     } else if (ch == NEXT_PAGE) {
         screen_clear(scr, color_back);
         set_position(scr, 0, 0);
@@ -208,6 +223,109 @@ static bool print_char(screen_t *scr, uint8_t ch, uint32_t color_back, uint32_t 
     }
 }
 
+static bool screen_feed(screen_t *scr, uint8_t ch,
+                        uint32_t color_back, uint32_t color_fore)
+{
+    if (scr->csi_state == 1) {
+        scr->csi_state = 0;
+        if (ch == '[') {
+            scr->csi_state = 2;
+            scr->csi_index = 0;
+            scr->csi_length = 0;
+            scr->csi_param[0] = scr->csi_param[1] = 0;
+            scr->csi_has_digit[0] = scr->csi_has_digit[1] = false;
+            scr->csi_private = false;
+            return false;
+        }
+        /* An unknown ESC sequence is discarded; the following byte is text. */
+    } else if (scr->csi_state == 3) {
+        if (ch == 0x1b)
+            scr->csi_state = 1;
+        else if ((ch >= 0x40 && ch <= 0x7e) || ++scr->csi_length > 16)
+            scr->csi_state = 0;
+        return false;
+    } else if (scr->csi_state == 2) {
+        if (ch == 0x1b) {
+            scr->csi_state = 1;
+            return false;
+        }
+        if (++scr->csi_length > 16) {
+            scr->csi_state = 0;
+            return false;
+        }
+        if (ch == '?' && !scr->csi_private && !scr->csi_has_digit[0] &&
+            !scr->csi_index) {
+            scr->csi_private = true;
+            return false;
+        }
+        if (ch >= '0' && ch <= '9') {
+            uint16_t *param = &scr->csi_param[scr->csi_index];
+            if (*param > 999)
+                *param = 9999;
+            else
+                *param = *param * 10 + (ch - '0');
+            scr->csi_has_digit[scr->csi_index] = true;
+            return false;
+        }
+        if (ch == ';' && !scr->csi_index) {
+            scr->csi_index = 1;
+            return false;
+        }
+        if (ch < 0x40) {
+            scr->csi_state = 3;
+            return false;
+        }
+        scr->csi_state = 0;
+        if (scr->csi_private) {
+            if (scr->csi_param[0] == 25 && (ch == 'h' || ch == 'l'))
+                scr->cursor_visible = ch == 'h';
+            return false;
+        }
+        if (ch == 'H' || ch == 'f') {
+            uint16_t row = scr->csi_has_digit[0] ? scr->csi_param[0] : 1;
+            uint16_t col = scr->csi_has_digit[1] ? scr->csi_param[1] : 1;
+            if (!row) row = 1;
+            if (!col) col = 1;
+            if (row > SCREEN_HEIGHT / CHAR_Y) row = SCREEN_HEIGHT / CHAR_Y;
+            if (col > SCREEN_WIDTH / CHAR_X) col = SCREEN_WIDTH / CHAR_X;
+            set_position(scr, col - 1, row - 1);
+        } else if (ch == 'A' || ch == 'B' || ch == 'C' || ch == 'D' ||
+                   ch == 'G') {
+            uint16_t steps = scr->csi_param[0] ? scr->csi_param[0] : 1;
+            uint16_t row = scr->disp_c_y;
+            uint16_t col = scr->disp_c_x;
+            if (ch == 'A')
+                row = steps > row ? 0 : row - steps;
+            else if (ch == 'B')
+                row = steps > SCREEN_HEIGHT / CHAR_Y - 1 - row ?
+                      SCREEN_HEIGHT / CHAR_Y - 1 : row + steps;
+            else if (ch == 'C')
+                col = steps > SCREEN_WIDTH / CHAR_X - 1 - col ?
+                      SCREEN_WIDTH / CHAR_X - 1 : col + steps;
+            else if (ch == 'D')
+                col = steps > col ? 0 : col - steps;
+            else
+                col = steps > SCREEN_WIDTH / CHAR_X ?
+                      SCREEN_WIDTH / CHAR_X - 1 : steps - 1;
+            set_position(scr, col, row);
+        } else if (ch == 'J' && scr->csi_param[0] == 2) {
+            screen_clear(scr, color_back);
+        } else if (ch == 'K') {
+            uint16_t row = scr->disp_c_y;
+            uint16_t start = scr->csi_param[0] == 2 ? 0 : scr->disp_c_x;
+            if (scr->csi_param[0] == 0 || scr->csi_param[0] == 2)
+                print_rect(scr, row * CHAR_Y * scr->stride_pixels + start * CHAR_X,
+                           SCREEN_WIDTH - start * CHAR_X, CHAR_Y, color_back);
+        }
+        return false;
+    }
+    if (ch == 0x1b) {
+        scr->csi_state = 1;
+        return false;
+    }
+    return print_char(scr, ch, color_back, color_fore);
+}
+
 static void screen_copy(screen_t *dst, const screen_t *src)
 {
     for (uint32_t y = 0; y < SCREEN_HEIGHT; y++) {
@@ -217,6 +335,39 @@ static void screen_copy(screen_t *dst, const screen_t *src)
             dst_row[x] = src_row[x];
     }
     set_position(dst, src->disp_c_x, src->disp_c_y);
+    dst->csi_param[0] = src->csi_param[0];
+    dst->csi_param[1] = src->csi_param[1];
+    dst->csi_state = src->csi_state;
+    dst->csi_index = src->csi_index;
+    dst->csi_length = src->csi_length;
+    dst->csi_has_digit[0] = src->csi_has_digit[0];
+    dst->csi_has_digit[1] = src->csi_has_digit[1];
+    dst->csi_private = src->csi_private;
+    dst->cursor_visible = src->cursor_visible;
+}
+
+/* The cursor belongs to the visible framebuffer, never the RAM text copy. */
+static void screen_cursor_overlay(screen_t *scr)
+{
+    uint32_t position = scr->disp_position +
+                        (CHAR_Y - 2) * scr->stride_pixels;
+    for (uint32_t y = 0; y < 2; y++)
+        for (uint32_t x = 0; x < CHAR_X; x++)
+            scr->vbuffer[position + y * scr->stride_pixels + x] ^= 0x00ffffff;
+    scr->cursor_drawn = true;
+}
+
+static void screen_cursor_restore(screen_t *dst, const screen_t *src)
+{
+    if (!dst->cursor_drawn)
+        return;
+    uint32_t row = dst->disp_c_y * CHAR_Y;
+    uint32_t col = dst->disp_c_x * CHAR_X;
+    for (uint32_t y = 0; y < CHAR_Y; y++)
+        for (uint32_t x = 0; x < CHAR_X; x++)
+            dst->vbuffer[(row + y) * dst->stride_pixels + col + x] =
+                src->vbuffer[(row + y) * src->stride_pixels + col + x];
+    dst->cursor_drawn = false;
 }
 
 void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t color_fore)
@@ -229,16 +380,22 @@ void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t 
     spin_lock(&system_screen.lock);
     bool visible = scr == &tty_screens[__atomic_load_n(&current_tty, __ATOMIC_ACQUIRE)];
     bool needs_refresh = false;
+    if (visible)
+        screen_cursor_restore(&system_screen, scr);
     uint32_t i = 0;
     while (str[i] != 0) {
-        bool scrolled = print_char(scr, (uint8_t)str[i], color_back, color_fore);
+        bool scrolled = screen_feed(scr, (uint8_t)str[i], color_back, color_fore);
         if (visible && !needs_refresh && !scrolled)
-            print_char(&system_screen, (uint8_t)str[i], color_back, color_fore);
+            screen_feed(&system_screen, (uint8_t)str[i], color_back, color_fore);
         needs_refresh |= scrolled;
         i++;
     }
-    if (visible && needs_refresh)
+    if (visible && needs_refresh) {
         screen_copy(&system_screen, scr);
+        system_screen.cursor_drawn = false;
+    }
+    if (visible && scr->cursor_visible)
+        screen_cursor_overlay(&system_screen);
     spin_unlock(&system_screen.lock);
     spin_unlock(&scr->lock);
 }
@@ -261,6 +418,9 @@ void screen_switch(int idx)
     spin_lock(&dst->lock);
 
     screen_copy(dst, src);
+    dst->cursor_drawn = false;
+    if (src->cursor_visible)
+        screen_cursor_overlay(dst);
 
     /* Readers choose a TTY before taking its lock, so the index is atomic. */
     __atomic_store_n(&current_tty, idx, __ATOMIC_RELEASE);

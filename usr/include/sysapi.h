@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include "uterminal.h"
 
 typedef int64_t ssize_t;
 typedef int64_t loff_t; 
@@ -60,5 +61,8 @@ int fstat(int fd, stat_t *stat);
 int uuid_config(char *path, char uuid[37], bool read);
 int usb_scan(void);
 int usb_unplug(const char *path);
+int tty_getattr(int fd, termios_t *settings);
+int tty_setattr(int fd, const termios_t *settings);
+int tty_getsize(int fd, tty_size_t *size);
 
 #endif

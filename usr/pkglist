@@ -4,6 +4,7 @@ base
 devmgr
 dd
 ed
+vi
 hexeditor
 mbedit
 mkfs.ext2

@@ -70,7 +70,7 @@ static bool keyboard_configure_controller(void)
 
 static const char scancode_to_ascii[0x60] = {
     [0x00] = 0,
-    [0x01] = 0, // Esc
+    [0x01] = 0x1b, // Esc
     [0x02] = '1',
     [0x03] = '2',
     [0x04] = '3',
@@ -163,7 +163,7 @@ static const char scancode_to_ascii[0x60] = {
 
 static const char scancode_to_ascii_shift[0x60] = {
     [0x00] = 0,
-    [0x01] = 0,
+    [0x01] = 0x1b,
     [0x02] = '!',
     [0x03] = '@',
     [0x04] = '#',

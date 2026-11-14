@@ -18,6 +18,14 @@ typedef struct {
     uint16_t disp_c_x;       // 当前字符列
     uint16_t disp_c_y;       // 当前字符行
     uint32_t disp_position;  // 像素偏移（对应显存中的位置）
+    uint16_t csi_param[2];
+    uint8_t csi_state;       // 0: text, 1: ESC, 2: CSI, 3: discard CSI
+    uint8_t csi_index;
+    uint8_t csi_length;
+    bool csi_has_digit[2];
+    bool csi_private;
+    bool cursor_visible;
+    bool cursor_drawn;      // hardware framebuffer overlay only
     spinlock_t lock;
 } screen_t;
 
@@ -28,5 +36,6 @@ uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...);
 void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t color_fore);
 void screen_switch(int idx);
 void sync_screen(void);
+void screen_get_text_size(uint16_t *columns, uint16_t *rows);
 
 #endif
