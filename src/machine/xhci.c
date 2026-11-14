@@ -3,6 +3,7 @@
 #include "machine/usb/xhci_device.h"
 #include "machine/usb/bot.h"
 #include "machine/usb/hub.h"
+#include "machine/usb/scan.h"
 #include "fs/block.h"
 #include "lib/io.h"
 #include "lib/string.h"
@@ -24,6 +25,8 @@ struct xhci_port_attachment {
     xhci_controller_state_t *controller;
     xhci_port_attachment_t *parent;
     xhci_port_attachment_t *children[USB_HUB_MAX_PORTS + 1];
+    uint8_t hub_parked[USB_HUB_MAX_PORTS + 1];
+    uint64_t hub_park_retry_after[USB_HUB_MAX_PORTS + 1];
     xhci_port_attachment_t *next_orphan;
     xhci_device_dma_t device;
     block_device_t *disk;
@@ -38,8 +41,7 @@ struct xhci_port_attachment {
     uint8_t hub_protocol;
     xhci_hub_interrupt_transfer_t hub_interrupt;
     uint8_t hub_changes[USB_HUB_BITMAP_BYTES];
-    uint8_t hub_reprobe[USB_HUB_BITMAP_BYTES];
-    uint32_t block_count;
+    uint64_t block_count;
     uint32_t next_tag;
 };
 
@@ -53,6 +55,7 @@ struct xhci_controller_state {
     xhci_port_protocol_t ports[256];
     xhci_dma_state_t dma;
     xhci_port_attachment_t *attached[256]; /* one generation per root port */
+    uint8_t root_parked[256];
     xhci_port_attachment_t *child_orphans; /* halt not yet confirmed */
     mutex_t io_lock; /* serializes every Slot's command and event ring use */
     uint8_t unrecoverable;
@@ -78,6 +81,12 @@ static uint64_t xhci_kernel_alloc(uint32_t count, void *context)
     return alloc_n_pages_4k(count);
 }
 
+static uint64_t xhci_kernel_alloc_dma32(uint32_t count, void *context)
+{
+    (void)context;
+    return alloc_n_pages_4k_dma32(count);
+}
+
 static void xhci_kernel_free(uint32_t count, uint64_t physical, void *context)
 {
     (void)context;
@@ -95,6 +104,18 @@ static const xhci_dma_pages_t xhci_kernel_pages = {
     .free = xhci_kernel_free,
     .map = xhci_kernel_map,
 };
+
+static const xhci_dma_pages_t xhci_kernel_pages_dma32 = {
+    .alloc = xhci_kernel_alloc_dma32,
+    .free = xhci_kernel_free,
+    .map = xhci_kernel_map,
+};
+
+static const xhci_dma_pages_t *xhci_pages(const xhci_controller_state_t *state)
+{
+    return state->caps.dma_64bit ? &xhci_kernel_pages :
+                                   &xhci_kernel_pages_dma32;
+}
 
 static uint32_t xhci_read32(const volatile uint8_t *mmio, uint32_t offset)
 {
@@ -1338,7 +1359,7 @@ static int xhci_probe_bot_command_in(volatile uint8_t *base,
 
 int xhci_bot_rw_4k(volatile void *mmio, const xhci_caps_t *caps,
                     xhci_dma_state_t *dma, xhci_device_dma_t *device,
-                    uint8_t slot, uint32_t block_count, uint32_t lba,
+                    uint8_t slot, uint64_t block_count, uint64_t lba,
                     uint8_t sectors, void *buffer, int write, uint32_t tag)
 {
     if (!mmio || !caps || !dma || !device || !buffer ||
@@ -1347,13 +1368,11 @@ int xhci_bot_rw_4k(volatile void *mmio, const xhci_caps_t *caps,
         sectors > block_count - lba ||
         !(device->bulk_in && device->bulk_out && device->data))
         return XHCI_BOT_INVALID_REQUEST;
-    uint8_t cdb[10] = {
-        write ? 0x2a : 0x28, 0,
-        lba >> 24, lba >> 16, lba >> 8, lba,
-        0, 0, sectors, 0,
-    };
+    uint8_t cdb[16], cdb_length;
+    if (usb_scsi_rw_cdb(cdb, &cdb_length, lba, sectors, write) != 0)
+        return XHCI_BOT_INVALID_REQUEST;
     return xhci_bot_command(mmio, caps, dma, device, slot, tag,
-                             cdb, sizeof(cdb), buffer,
+                             cdb, cdb_length, buffer,
                              (uint16_t)sectors * 512, !write);
 }
 
@@ -1362,8 +1381,8 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
 {
     if (!disk) return -1;
     if (!count) return 0;
-    if (!buffer || lba > UINT32_MAX ||
-        lba >= disk->total_blocks || count > disk->total_blocks - lba)
+    if (!buffer || lba >= disk->total_blocks ||
+        count > disk->total_blocks - lba)
         return -1;
     xhci_port_attachment_t *attached = disk->private_data;
     if (!attached) return -1;
@@ -1382,7 +1401,7 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
         uint32_t tag = attached->next_tag++;
         result = xhci_bot_rw_4k(state->mmio, &state->caps, &state->dma,
                                  &attached->device, attached->slot,
-                                 attached->block_count, (uint32_t)lba + done,
+                                 attached->block_count, lba + done,
                                  chunk, bytes + (size_t)done * 512,
                                  write, tag);
         /* A valid CSW with Command Failed completes this BOT transaction.
@@ -1431,7 +1450,7 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
             int closed = -2;
             if (!xhci_unrecoverable(state) || halted)
                 closed = xhci_close_slot(state->mmio, &state->caps,
-                                          &state->dma, &xhci_kernel_pages,
+                                          &state->dma, xhci_pages(state),
                                           &attached->device,
                                           attached->slot);
             if (closed != -2) attached->slot = 0;
@@ -1462,6 +1481,7 @@ static int xhci_register_disk(xhci_port_attachment_t *attached)
     if (!disk) return -1;
     memset(disk, 0, sizeof(real_device_t));
     disk->type = BLOCK_DISK;
+    disk->removable_usb = 1;
     disk->private_data = attached;
     disk->block_size = 512;
     disk->total_blocks = attached->block_count;
@@ -1478,10 +1498,12 @@ static int xhci_register_disk(xhci_port_attachment_t *attached)
 
 /* The topology worker owns each port generation. Quiesce closes its block
  * admission gate before waiting for the controller-wide I/O lock. */
-static int xhci_detach_disk(xhci_controller_state_t *state,
-                             xhci_port_attachment_t *attached)
+static int xhci_detach_disk_ex(xhci_controller_state_t *state,
+                               xhci_port_attachment_t *attached,
+                               bool *dma_stopped)
 {
     block_device_t *disk = attached->disk;
+    if (dma_stopped) *dma_stopped = false;
     if (!disk) return 0;
     if (block_disk_quiesce(disk) != 0) return -1;
     __atomic_store_n(&attached->failed, 1, __ATOMIC_RELEASE);
@@ -1494,7 +1516,7 @@ static int xhci_detach_disk(xhci_controller_state_t *state,
         int closed = -2;
         if (!xhci_unrecoverable(state) || halted)
             closed = xhci_close_slot(state->mmio, &state->caps,
-                                         &state->dma, &xhci_kernel_pages,
+                                         &state->dma, xhci_pages(state),
                                          &attached->device, attached->slot);
         if (closed == -2)
             xhci_mark_unrecoverable(state); /* DMA ownership remains with xHC. */
@@ -1510,6 +1532,11 @@ static int xhci_detach_disk(xhci_controller_state_t *state,
     disk->private_data = NULL;
     if (block_disk_unpublish(disk) != 0) return -1;
     attached->disk = NULL;
+    if (dma_stopped)
+        *dma_stopped = !attached->slot ||
+            !!(xhci_read32(state->mmio,
+                            state->caps.cap_length + XHCI_OP_USBSTS) &
+               XHCI_STS_HALTED);
     if (attached->parent) {
         xhci_port_attachment_t *parent = attached->parent;
         wb_printf("[ xHCI  ] hub slot %d port %d disk offline%s\n",
@@ -1537,6 +1564,12 @@ static int xhci_detach_disk(xhci_controller_state_t *state,
     return 0;
 }
 
+static int xhci_detach_disk(xhci_controller_state_t *state,
+                             xhci_port_attachment_t *attached)
+{
+    return xhci_detach_disk_ex(state, attached, NULL);
+}
+
 /* Called with io_lock: unlink a child generation before its parent Hub Slot
  * can be disabled. An unconfirmed hardware stop moves it to the controller's
  * orphan list, whose pages are reclaimed only after HCHalted. */
@@ -1554,7 +1587,7 @@ static int xhci_detach_hub_child_locked(xhci_controller_state_t *state,
     int closed = -2;
     if (!xhci_unrecoverable(state) || halted)
         closed = xhci_close_slot(state->mmio, &state->caps,
-                                 &state->dma, &xhci_kernel_pages,
+                                 &state->dma, xhci_pages(state),
                                  &child->device, slot);
     parent->children[port] = NULL;
     child->parent = NULL;
@@ -1595,7 +1628,7 @@ static void xhci_detach_hub(xhci_controller_state_t *state,
         int closed = -2;
         if (!xhci_unrecoverable(state) || halted)
             closed = xhci_close_slot(state->mmio, &state->caps,
-                                         &state->dma, &xhci_kernel_pages,
+                                         &state->dma, xhci_pages(state),
                                          &attached->device, attached->slot);
         if (closed != -2) attached->slot = 0;
         if (closed != 0) xhci_mark_unrecoverable(state);
@@ -1632,7 +1665,7 @@ static void xhci_reap_halted_orphans(xhci_controller_state_t *state)
             clflush_range(&state->dma.dcbaa[child->slot],
                            sizeof(state->dma.dcbaa[child->slot]));
         }
-        xhci_device_release_halted(&xhci_kernel_pages, &child->device);
+        xhci_device_release_halted(xhci_pages(state), &child->device);
         kfree(child);
     }
     for (unsigned port = 1; port <= state->caps.max_ports; port++) {
@@ -1650,7 +1683,7 @@ static void xhci_reap_halted_orphans(xhci_controller_state_t *state)
                                sizeof(state->dma.dcbaa[slot]));
             }
         }
-        xhci_device_release_halted(&xhci_kernel_pages, &attached->device);
+        xhci_device_release_halted(xhci_pages(state), &attached->device);
         state->attached[port] = NULL;
         kfree(attached);
         reaped_ports[reaped++] = port;
@@ -1705,7 +1738,7 @@ static int xhci_retire_failed_controller(xhci_controller_state_t **link)
 
     *link = state->next;
     if (state->counted) xhci_controller_count--;
-    xhci_dma_release_halted(&xhci_kernel_pages, &state->dma);
+    xhci_dma_release_halted(xhci_pages(state), &state->dma);
     io_unmap((uintptr_t)state->mmio, state->mapped_bytes);
     kfree(state);
     wb_printf("[ xHCI  ] failed controller retired after HCHalted\n");
@@ -1717,11 +1750,37 @@ static int xhci_probe_bot_inquiry(volatile uint8_t *base,
                                    xhci_dma_state_t *dma,
                                    xhci_device_dma_t *device,
                                    uint8_t slot);
+static int xhci_probe_capacity_command(volatile uint8_t *base,
+                                       const xhci_caps_t *caps,
+                                       xhci_dma_state_t *dma,
+                                       xhci_device_dma_t *device,
+                                       uint8_t slot, uint32_t *tag,
+                                       const uint8_t *cdb, uint8_t cdb_length,
+                                       uint8_t *response, uint16_t length)
+{
+    const uint8_t sense_cdb[6] = {0x03, 0, 0, 0, 18, 0};
+    for (int attempt = 0; attempt < 5; attempt++) {
+        int status = xhci_probe_bot_command_in(base, caps, dma, device,
+                                                slot, (*tag)++, cdb,
+                                                cdb_length, response, length);
+        if (status == 0) return 0;
+        if (status != USB_BOT_COMMAND_FAILED) return -1;
+        uint8_t sense[18];
+        if (xhci_probe_bot_command_in(base, caps, dma, device, slot,
+                                      (*tag)++, sense_cdb, sizeof(sense_cdb),
+                                      sense, sizeof(sense)) != 0 ||
+            !usb_scsi_sense_retryable(sense) || attempt == 4)
+            return -1;
+        mdelay(100);
+    }
+    return -1;
+}
+
 static int xhci_probe_bot_capacity(volatile uint8_t *base,
                                     const xhci_caps_t *caps,
                                     xhci_dma_state_t *dma,
                                     xhci_device_dma_t *device,
-                                    uint8_t slot, uint32_t *block_count);
+                                    uint8_t slot, uint64_t *block_count);
 
 /* Caller holds io_lock. Publish a configured child only after BOT capacity;
  * the parent Hub then owns this generation until child or parent detach. */
@@ -1768,7 +1827,7 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
         return -1;
     }
     child->slot = slot;
-    if (xhci_device_alloc_root(&state->caps, &xhci_kernel_pages,
+    if (xhci_device_alloc_root(&state->caps, xhci_pages(state),
                                 parent->port, slot, speed,
                                 &child->device) != 0) {
         xhci_trb_t disable = {
@@ -1814,7 +1873,7 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
             uint16_t packet = speed == 3 ? 64 : 8;
             if ((child->device.output[3] >> 27) == 2 &&
                 (child->device.output[3] & 0xffu) != 0 &&
-                xhci_device_alloc_data(&state->caps, &xhci_kernel_pages,
+                xhci_device_alloc_data(&state->caps, xhci_pages(state),
                                         &child->device) == 0 &&
                 (speed == 3 ||
                  xhci_read_usb2_ep0_packet(state->mmio, &state->caps,
@@ -1848,7 +1907,7 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
                                  config_bytes, &received) == 0 &&
             received == config_bytes &&
             usb_find_bot_interface(child->device.data, received, &bot) == 0 &&
-            xhci_device_prepare_bot(&state->caps, &xhci_kernel_pages,
+            xhci_device_prepare_bot(&state->caps, xhci_pages(state),
                                      &child->device, parent->port, &bot) == 0) {
             xhci_trb_t configure = {
                 .parameter = child->device.input_physical,
@@ -1884,14 +1943,14 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
             child->device.clear_tt_bulk = xhci_clear_child_tt_bulk;
             child->device.tt_clear_context = child;
         }
-        wb_printf("[ xHCI  ] hub slot %d port %d child slot %d device %x:%x BOT %d IN %#x OUT %#x blocks %d, Slot retained\n",
+        wb_printf("[ xHCI  ] hub slot %d port %d child slot %d device %x:%x BOT %d IN %#x OUT %#x blocks %lu, Slot retained\n",
                   parent->slot, port, slot, vendor, product,
                   bot.configuration, bot.bulk_in, bot.bulk_out,
                   child->block_count);
         return 0;
     }
     int closed = xhci_close_slot(state->mmio, &state->caps, &state->dma,
-                                 &xhci_kernel_pages, &child->device, slot);
+                                 xhci_pages(state), &child->device, slot);
     if (closed == -2) {
         child->parent = NULL;
         child->next_orphan = state->child_orphans;
@@ -1910,10 +1969,11 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
 
 /* A port keeps one generation until its disk or Hub Slot is retired. */
 static void xhci_probe_new_device(xhci_controller_state_t *state,
-                                 unsigned port, int initial)
+                                 unsigned port, int initial, bool runtime)
 {
     uint8_t major = state->ports[port].major;
-    if ((major != 3 && major != 2) || state->attached[port]) return;
+    if ((major != 3 && major != 2) || state->attached[port] ||
+        state->root_parked[port]) return;
     uint32_t status;
     if (xhci_read_root_port(state->mmio, state->mapped_bytes,
                             &state->caps, state->ports,
@@ -1936,7 +1996,7 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
     mutex_lock(&state->io_lock);
     int result = xhci_open_root_port(state->mmio, state->mapped_bytes,
                                     &state->caps, state->ports, port,
-                                    &state->dma, &xhci_kernel_pages,
+                                    &state->dma, xhci_pages(state),
                                     &attached->device, &probe);
     if (result == 0 || result == 2) {
         uint32_t current;
@@ -1984,8 +2044,9 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
                 state->attached[port] = attached;
                 mutex_unlock(&state->io_lock);
                 if (xhci_register_disk(attached) == 0) {
+                    if (runtime) mbr_scan(attached->disk, false);
                     if (initial)
-                        wb_printf("[ xHCI  ] root port %d slot %d %x:%x config %d bytes BOT %d IN %#x OUT %#x INQUIRY %d blocks %d, Slot retained\n",
+                        wb_printf("[ xHCI  ] root port %d slot %d %x:%x config %d bytes BOT %d IN %#x OUT %#x INQUIRY %d blocks %lu, Slot retained\n",
                                   probe.port, probe.slot, probe.vendor,
                                   probe.product, probe.config_bytes,
                                   probe.bot.configuration, probe.bot.bulk_in,
@@ -2000,7 +2061,7 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
             }
         }
         int closed = xhci_close_slot(state->mmio, &state->caps,
-                                          &state->dma, &xhci_kernel_pages,
+                                          &state->dma, xhci_pages(state),
                                           &attached->device, probe.slot);
         attached->slot = closed == -2 ? probe.slot : 0;
         if (closed != 0) xhci_mark_unrecoverable(state);
@@ -2073,6 +2134,8 @@ static int xhci_hub_process_changes(xhci_controller_state_t *state,
                                   &attached->device, attached->slot, port,
                                   change) != 0)
             return -1;
+        if (!(status & USB_HUB_PORT_CONNECTION))
+            attached->hub_parked[port] = 0;
         if (attached->children[port] &&
             ((change & USB_HUB_PORT_CONNECTION) ||
              (status & (USB_HUB_PORT_CONNECTION | USB_HUB_PORT_ENABLE |
@@ -2082,24 +2145,12 @@ static int xhci_hub_process_changes(xhci_controller_state_t *state,
              (status & USB_HUB_PORT_OVER_CURRENT))) {
             if (attached->children[port]->disk) {
                 attached->children[port]->failed = 1;
-                if ((change & USB_HUB_PORT_CONNECTION) &&
-                    (status & USB_HUB_PORT_CONNECTION))
-                    attached->hub_reprobe[port / 8] |= 1u << (port % 8);
                 continue; /* Block offline must run outside io_lock. */
             }
             if (xhci_detach_hub_child_locked(state, attached, port) != 0)
                 return -1;
         }
-        if ((change & USB_HUB_PORT_CONNECTION) &&
-            (status & USB_HUB_PORT_CONNECTION) &&
-            xhci_hub_reset_port(state->mmio, &state->caps, &state->dma,
-                                 &attached->device, attached->slot,
-                                 port) != 0)
-            return -1;
-        if ((change & USB_HUB_PORT_CONNECTION) &&
-            (status & USB_HUB_PORT_CONNECTION) &&
-            xhci_probe_hub_child(state, attached, port) < 0)
-            return -1;
+        /* The change is acknowledged; a user scan inspects empty ports. */
     }
     uint16_t bytes = (attached->hub.ports + 1 + 7) / 8;
     if (xhci_hub_interrupt_prepare(&attached->device, bytes,
@@ -2133,7 +2184,8 @@ static void xhci_poll_idle_events(xhci_controller_state_t *state)
 /* The topology worker owns parent/child links. Block operations may wait for
  * io_lock, so admission and publication happen outside that lock. */
 static void xhci_hub_maintain_children(xhci_controller_state_t *state,
-                                        xhci_port_attachment_t *parent)
+                                        xhci_port_attachment_t *parent,
+                                        bool allow_attach)
 {
     for (uint8_t port = 1; port <= parent->hub.ports; port++) {
         xhci_port_attachment_t *child = parent->children[port];
@@ -2150,18 +2202,33 @@ static void xhci_hub_maintain_children(xhci_controller_state_t *state,
         }
         if (child && !child->disk && child->slot && child->block_count &&
             !xhci_unrecoverable(state)) {
-            if (xhci_register_disk(child) == 0)
+            if (xhci_register_disk(child) == 0) {
+                mbr_scan(child->disk, false);
                 wb_printf("[ xHCI  ] hub slot %d port %d child slot %d disk attached as %s\n",
                           parent->slot, port, child->slot,
                           child->disk->name);
-            else
+            } else
                 child->failed = 1;
         }
-        if (!parent->children[port] &&
-            (parent->hub_reprobe[port / 8] & (1u << (port % 8))) &&
+        if (!parent->children[port] && parent->hub_parked[port] &&
+            atomic_64_read(&wall_clock_ticks) >=
+                parent->hub_park_retry_after[port] &&
             !xhci_unrecoverable(state)) {
             mutex_lock(&state->io_lock);
-            parent->hub_reprobe[port / 8] &= ~(1u << (port % 8));
+            uint16_t status, change;
+            if (xhci_hub_port_status(state->mmio, &state->caps, &state->dma,
+                                     &parent->device, parent->slot, port,
+                                     &status, &change) == 0 &&
+                !(status & USB_HUB_PORT_CONNECTION))
+                parent->hub_parked[port] = 0;
+            parent->hub_park_retry_after[port] =
+                atomic_64_read(&wall_clock_ticks) + CLOCK_FREQ;
+            mutex_unlock(&state->io_lock);
+        }
+        if (!parent->children[port] && !parent->hub_parked[port] &&
+            allow_attach &&
+            !xhci_unrecoverable(state)) {
+            mutex_lock(&state->io_lock);
             uint16_t status, change;
             int result = xhci_hub_port_status(state->mmio, &state->caps,
                                                 &state->dma, &parent->device,
@@ -2188,9 +2255,67 @@ static void xhci_hub_maintain_children(xhci_controller_state_t *state,
     }
 }
 
+static enum usb_unplug_result xhci_unplug_attachment(
+    xhci_controller_state_t *state, xhci_port_attachment_t *attached,
+    uint8_t *parked)
+{
+    block_device_t *disk = attached->disk;
+    if (xhci_unrecoverable(state) &&
+        !(xhci_read32(state->mmio,
+                       state->caps.cap_length + XHCI_OP_USBSTS) &
+          XHCI_STS_HALTED))
+        return USB_UNPLUG_FAILED;
+    block_get(disk);
+    if (block_disk_prepare_unplug(disk) != 0) {
+        block_put(disk);
+        return USB_UNPLUG_FAILED;
+    }
+    *parked = 1;
+    bool dma_stopped = false;
+    int detached = xhci_detach_disk_ex(state, attached, &dma_stopped);
+    block_put(disk);
+    return detached == 0 && dma_stopped ?
+        USB_UNPLUG_SAFE : USB_UNPLUG_FAILED;
+}
+
+static enum usb_unplug_result xhci_manual_unplug(uint64_t disk_id)
+{
+    for (xhci_controller_state_t *state = xhci_controllers; state;
+         state = state->next) {
+        if (!state->mmio) continue;
+        for (unsigned port = 1; port <= state->caps.max_ports; port++) {
+            xhci_port_attachment_t *root = state->attached[port];
+            if (!root) continue;
+            if (root->disk && root->disk->id == disk_id)
+                return xhci_unplug_attachment(
+                    state, root, &state->root_parked[port]);
+            if (!root->hub_active) continue;
+            for (uint8_t child_port = 1;
+                 child_port <= root->hub.ports; child_port++) {
+                xhci_port_attachment_t *child = root->children[child_port];
+                if (child && child->disk && child->disk->id == disk_id)
+                    return xhci_unplug_attachment(
+                        state, child, &root->hub_parked[child_port]);
+            }
+        }
+    }
+    return USB_UNPLUG_NOT_FOUND;
+}
+
 void xhci_topology_thread(void)
 {
+    uint64_t scanned = 0;
+    uint64_t unplug_seen = 0;
     while (1) {
+        uint64_t unplug = usb_unplug_generation();
+        if (unplug != unplug_seen) {
+            enum usb_unplug_result result =
+                xhci_manual_unplug(usb_unplug_disk_id());
+            usb_unplug_finished(USB_SCAN_XHCI, unplug, result);
+            unplug_seen = unplug;
+        }
+        uint64_t requested = usb_scan_generation(USB_SCAN_XHCI);
+        bool allow_attach = requested != scanned;
         for (xhci_controller_state_t **link = &xhci_controllers;
              *link;) {
             xhci_controller_state_t *state = *link;
@@ -2201,6 +2326,15 @@ void xhci_topology_thread(void)
             xhci_poll_idle_events(state);
             for (unsigned port = 1; port <= state->caps.max_ports; port++) {
                 xhci_port_attachment_t *attached = state->attached[port];
+                if (!attached && state->root_parked[port] &&
+                    !xhci_unrecoverable(state)) {
+                    uint32_t empty_status;
+                    if (xhci_read_root_port(state->mmio, state->mapped_bytes,
+                                            &state->caps, state->ports,
+                                            port, &empty_status) == 0 &&
+                        !(empty_status & XHCI_PORT_CCS))
+                        state->root_parked[port] = 0;
+                }
                 if (!attached || (!attached->disk && !attached->hub_active))
                     continue;
                 uint32_t status = 0;
@@ -2231,16 +2365,28 @@ void xhci_topology_thread(void)
                     }
                 }
                 if (attached->hub_active)
-                    xhci_hub_maintain_children(state, attached);
+                    xhci_hub_maintain_children(state, attached, allow_attach);
             }
             xhci_reap_halted_orphans(state);
             if (xhci_retire_failed_controller(link)) continue;
-            if (!xhci_unrecoverable(state))
+            if (allow_attach && !xhci_unrecoverable(state))
                 for (unsigned port = 1; port <= state->caps.max_ports; port++) {
                     if (xhci_unrecoverable(state)) break;
-                    xhci_probe_new_device(state, port, 0);
+                    xhci_probe_new_device(state, port, 1, true);
+                }
+            /* Hub child probing creates a Slot under io_lock. Publish its
+             * block device outside that lock before acknowledging scan. */
+            if (allow_attach && !xhci_unrecoverable(state))
+                for (unsigned port = 1; port <= state->caps.max_ports; port++) {
+                    xhci_port_attachment_t *attached = state->attached[port];
+                    if (attached && attached->hub_active)
+                        xhci_hub_maintain_children(state, attached, false);
                 }
             link = &state->next;
+        }
+        if (allow_attach) {
+            scanned = requested;
+            usb_scan_finished(USB_SCAN_XHCI, scanned);
         }
         mdelay(10);
     }
@@ -2266,29 +2412,33 @@ static int xhci_probe_bot_capacity(volatile uint8_t *base,
                                     const xhci_caps_t *caps,
                                     xhci_dma_state_t *dma,
                                     xhci_device_dma_t *device,
-                                    uint8_t slot, uint32_t *block_count)
+                                    uint8_t slot, uint64_t *block_count)
 {
     const uint8_t capacity_cdb[10] = {0x25};
-    const uint8_t sense_cdb[6] = {0x03, 0, 0, 0, 18, 0};
     uint32_t tag = 2;
-    for (int attempt = 0; attempt < 5; attempt++) {
-        uint8_t capacity[8];
-        int status = xhci_probe_bot_command_in(base, caps, dma, device,
-                                                slot, tag++, capacity_cdb,
-                                                sizeof(capacity_cdb),
-                                                capacity, sizeof(capacity));
-        if (status == 0)
-            return usb_scsi_capacity10_512(capacity, block_count);
-        if (status != USB_BOT_COMMAND_FAILED) return -1;
-        uint8_t sense[18];
-        if (xhci_probe_bot_command_in(base, caps, dma, device, slot,
-                                      tag++, sense_cdb, sizeof(sense_cdb),
-                                      sense, sizeof(sense)) != 0 ||
-            !usb_scsi_sense_retryable(sense) || attempt == 4)
+    uint8_t capacity10[8];
+    if (xhci_probe_capacity_command(base, caps, dma, device, slot, &tag,
+                                     capacity_cdb, sizeof(capacity_cdb),
+                                     capacity10, sizeof(capacity10)) != 0)
+        return -1;
+    if (capacity10[0] == 0xff && capacity10[1] == 0xff &&
+        capacity10[2] == 0xff && capacity10[3] == 0xff) {
+        const uint8_t cdb16[16] = {0x9e, 0x10, 0, 0, 0, 0, 0, 0,
+                                   0, 0, 0, 0, 0, 32};
+        uint8_t capacity16[32];
+        if (xhci_probe_capacity_command(base, caps, dma, device, slot, &tag,
+                                         cdb16, sizeof(cdb16), capacity16,
+                                         sizeof(capacity16)) != 0 ||
+            usb_scsi_capacity16_512(capacity16, block_count) != 0 ||
+            *block_count <= UINT32_MAX)
             return -1;
-        mdelay(100);
+    } else {
+        uint32_t blocks;
+        if (usb_scsi_capacity10_512(capacity10, &blocks) != 0)
+            return -1;
+        *block_count = blocks;
     }
-    return -1;
+    return 0;
 }
 
 int xhci_probe_command_ring(volatile void *mmio, size_t mapped_bytes,
@@ -2746,7 +2896,7 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
         ret = xhci_parse_protocols(mmio, mapped_bytes, &caps,
                                    state->ports);
         if (ret == 0)
-            ret = xhci_dma_alloc(&caps, &xhci_kernel_pages, &state->dma);
+            ret = xhci_dma_alloc(&caps, xhci_pages(state), &state->dma);
         if (ret == 0) state->dma.event_context = state;
         if (ret == 0)
             ret = xhci_install_dcbaa(mmio, mapped_bytes, &caps,
@@ -2782,7 +2932,7 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
     if (ret == 0) {
         for (unsigned port = 1; port <= caps.max_ports; port++) {
             if (!state->ports[port].major) continue;
-            xhci_probe_new_device(state, port, 1);
+            xhci_probe_new_device(state, port, 1, false);
             if (xhci_unrecoverable(state)) {
                 ret = -1;
                 if (!(xhci_read32(mmio, caps.cap_length + XHCI_OP_USBSTS) &
@@ -2838,7 +2988,7 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
                 xhci_controllers = state;
                 wb_printf("[ xHCI  ] controller failed; retaining live Slot state\n");
             } else {
-                xhci_dma_release_halted(&xhci_kernel_pages, &state->dma);
+                xhci_dma_release_halted(xhci_pages(state), &state->dma);
                 kfree(state);
             }
         }

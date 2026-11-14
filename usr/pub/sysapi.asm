@@ -29,6 +29,8 @@ global clock_gettime
 global pipe
 global fstat
 global uuid_config
+global usb_scan
+global usb_unplug
 
 section .text
     bits 64
@@ -184,5 +186,15 @@ section .text
 
     uuid_config:
         mov rax,30
+        int 0x80
+        ret
+
+    usb_scan:
+        mov rax,31
+        int 0x80
+        ret
+
+    usb_unplug:
+        mov rax,32
         int 0x80
         ret

@@ -2,6 +2,7 @@
 #include "machine/usb/config.h"
 #include "machine/usb/hub.h"
 #include "machine/usb/bot.h"
+#include "machine/usb/scan.h"
 #include "machine/usb/timeout.h"
 #include "machine/pcie/pcie.h"
 #include "machine/pcie/pcie_type0.h"
@@ -16,6 +17,77 @@
 
 #define EHCI_QTD_FATAL (EHCI_QTD_HALTED | EHCI_QTD_DATABUFFERERR | \
                         EHCI_QTD_BABBLE | EHCI_QTD_XACTERR)
+/* Bounds the contiguous qTD chain even for a full-speed TT child. */
+#define EHCI_RW_CHUNK_BLOCKS 128
+_Static_assert(sizeof(ehci_request_t) <= 4096,
+               "EHCI request and BOT status fit in one DMA32 page");
+
+static ehci_request_t *ehci_alloc_request(void)
+{
+    uint64_t phy = alloc_n_pages_4k_dma32(1);
+    return phy ? easy_phy2linear(phy) : NULL;
+}
+
+static void ehci_free_request(ehci_request_t *req)
+{
+    free_n_pages_4k(1, (uint64_t)easy_linear2phy(req));
+}
+
+static void ehci_copy_data(uint64_t va, uint64_t cr3, void *data,
+                           uint32_t length, bool to_buffer)
+{
+    uint8_t *bytes = data;
+    while (length) {
+        uint64_t pa = mem_linear2phy_get(va, cr3);
+        uint32_t part = 4096 - (pa & 0xfff);
+        if (part > length) part = length;
+        void *mapped = easy_phy2linear(pa);
+        if (to_buffer) memcpy(mapped, bytes, part);
+        else memcpy(bytes, mapped, part);
+        va += part;
+        bytes += part;
+        length -= part;
+    }
+}
+
+static bool ehci_data_uses_high_memory(uint64_t va, uint64_t cr3,
+                                       uint32_t length)
+{
+    while (length) {
+        uint64_t pa = mem_linear2phy_get(va, cr3);
+        uint32_t part = 4096 - (pa & 0xfff);
+        if (part > length) part = length;
+        if (pa > UINT32_MAX - (part - 1)) return true;
+        va += part;
+        length -= part;
+    }
+    return false;
+}
+
+/* Only after the request's ASE/ASS or HCHalted DMA barrier. */
+static void ehci_release_request_dma(ehci_request_t *req, bool copy_back)
+{
+    if (req->type == EHCI_REQ_CONTROL && req->control.dma_phy) {
+        void *dma = easy_phy2linear(req->control.dma_phy);
+        if (copy_back && req->control.dir && req->control.actual_length) {
+            clflush_range(dma, req->control.actual_length);
+            memcpy(req->control.data, dma, req->control.actual_length);
+        }
+        free_n_pages_4k(1, req->control.dma_phy);
+        req->control.dma_phy = 0;
+    }
+    if (req->type == EHCI_REQ_BULK && req->bulk.dma_phy) {
+        void *dma = easy_phy2linear(req->bulk.dma_phy);
+        if (copy_back && !req->bulk.write &&
+            req->bulk.data_accounted && req->bulk.data_actual_bytes) {
+            clflush_range(dma, req->bulk.data_actual_bytes);
+            ehci_copy_data((uint64_t)req->bulk.buffer, req->bulk.cr3,
+                           dma, req->bulk.data_actual_bytes, true);
+        }
+        free_n_pages_4k(req->bulk.dma_pages, req->bulk.dma_phy);
+        req->bulk.dma_phy = 0;
+    }
+}
 
 extern uint64_t *vir_ptable4;
 
@@ -158,20 +230,24 @@ static int ehci_submit_control_request_detail(struct ehci_controller *hc,
 static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int cdb_len,void *data, int data_len, int dir,ehci_request_t **tmp);
 static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t lba, uint32_t count, void *buffer);
 
-static uint32_t ehci_map_data_packet(struct ehci_qtd *qtd, uint64_t va,
-                                     uint32_t length, uint64_t cr3,
-                                     uint64_t *first_pa, uint64_t *next_pa)
+static int ehci_map_data_packet(struct ehci_qtd *qtd, uint64_t va,
+                                uint32_t length, uint64_t cr3,
+                                uint64_t *first_pa, uint64_t *next_pa)
 {
+    if (!qtd || !va || !length || !first_pa || !next_pa) return -1;
     *first_pa = mem_linear2phy_get(va, cr3);
     uint32_t first_len = 4096 - (*first_pa & 0xfff);
     if (first_len > length) first_len = length;
-    qtd->buffer[0] = (uint32_t)*first_pa;
-    qtd->buffer[1] = 0;
+    if (*first_pa > UINT32_MAX) return -1;
     *next_pa = 0;
     if (first_len < length) {
         *next_pa = mem_linear2phy_get(va + first_len, cr3);
-        qtd->buffer[1] = (uint32_t)(*next_pa & ~0xfffULL);
+        if (*next_pa > UINT32_MAX) return -1;
     }
+    qtd->buffer[0] = (uint32_t)*first_pa;
+    qtd->buffer[1] = 0;
+    if (*next_pa)
+        qtd->buffer[1] = (uint32_t)(*next_pa & ~0xfffULL);
     return first_len;
 }
 
@@ -181,6 +257,7 @@ static int ehci_map_control_buffer(struct ehci_qtd *qtd, uint64_t va,
 {
     if (!qtd || !va || !length || length > 0x7fff) return -1;
     uint64_t pa = mem_linear2phy_get(va, cr3);
+    if (pa > UINT32_MAX) return -1;
     uint32_t first = 4096 - (pa & 0xfff);
     uint32_t pages = 1 + (length > first ?
                           (length - first + 4095) / 4096 : 0);
@@ -189,6 +266,7 @@ static int ehci_map_control_buffer(struct ehci_qtd *qtd, uint64_t va,
     for (uint32_t i = 1; i < pages; i++) {
         uint64_t next_va = (va & ~0xfffULL) + (uint64_t)i * 4096;
         uint64_t next_pa = mem_linear2phy_get(next_va, cr3);
+        if (next_pa > UINT32_MAX) return -1;
         qtd->buffer[i] = (uint32_t)(next_pa & ~0xfffULL);
     }
     for (uint32_t i = pages; i < 5; i++) qtd->buffer[i] = 0;
@@ -359,16 +437,10 @@ static struct ehci_controller *ehci_alloc_controller(uint8_t bus, uint8_t dev, u
     cmd |= PCI_CMD_BUS_MASTER | PCI_CMD_MEM_SPACE;
     write_pcie(MAKE_PCIE_ADDR_1(pcie_addr, 0, STATUS_COMMAND), cmd);
 
-    page = kmalloc(4096);
+    page_phys = alloc_n_pages_4k_dma32(1);
+    page = page_phys ? easy_phy2linear(page_phys) : NULL;
     if (!page) {
         io_unmap(reg_base,0x1000);
-        kfree(hc);
-        return NULL;
-    }
-    page_phys = (uint64_t)easy_linear2phy(page);
-    if ((page_phys & 0xfff) || page_phys > UINT32_MAX) {
-        kfree(page);
-        io_unmap(reg_base, 0x1000);
         kfree(hc);
         return NULL;
     }
@@ -376,18 +448,18 @@ static struct ehci_controller *ehci_alloc_controller(uint8_t bus, uint8_t dev, u
     hc->async_dummy_qh = (struct ehci_qh *)page;
     hc->async_dummy_qh_phy = page_phys;
 
-    void *periodic_page = kmalloc(4096);
+    uint64_t periodic_phy = alloc_n_pages_4k_dma32(1);
+    void *periodic_page = periodic_phy ? easy_phy2linear(periodic_phy) : NULL;
     if (!periodic_page) {
-        kfree(page);
+        free_n_pages_4k(1, page_phys);
         io_unmap(reg_base, 0x1000);
         kfree(hc);
         return NULL;
     }
     hc->periodic_frame_list = periodic_page;
-    if (ehci_prepare_periodic_list(hc,
-                                   (uint64_t)easy_linear2phy(periodic_page)) != 0) {
-        kfree(periodic_page);
-        kfree(page);
+    if (ehci_prepare_periodic_list(hc, periodic_phy) != 0) {
+        free_n_pages_4k(1, periodic_phy);
+        free_n_pages_4k(1, page_phys);
         io_unmap(reg_base, 0x1000);
         kfree(hc);
         return NULL;
@@ -575,8 +647,8 @@ int init_ehci_controller(uint8_t bus, uint8_t dev, uint8_t func) {
             wb_printf("[ EHCI  ] failed to stop controller; retaining DMA pages\n");
             return -1;
         }
-        kfree(hc->async_dummy_qh);
-        kfree(hc->periodic_frame_list);
+        free_n_pages_4k(1, hc->async_dummy_qh_phy);
+        free_n_pages_4k(1, hc->periodic_frame_list_phy);
         io_unmap(hc->reg_base, 0x1000);
         kfree(hc);
         return -1;
@@ -642,16 +714,17 @@ static int ehci_port_reset(struct ehci_controller *hc, int port) {
  * through a 32-bit link. Zero the full hardware QH and its cacheline tail. */
 static struct ehci_qh *ehci_alloc_qh_page(uint64_t *phy)
 {
-    void *page = kmalloc(4096);
-    if (!page) return NULL;
-    uint64_t page_phys = (uint64_t)easy_linear2phy(page);
-    if ((page_phys & 0xfff) || page_phys > UINT32_MAX) {
-        kfree(page);
-        return NULL;
-    }
+    uint64_t page_phys = alloc_n_pages_4k_dma32(1);
+    if (!page_phys) return NULL;
+    void *page = easy_phy2linear(page_phys);
     memset(page, 0, 128);
     *phy = page_phys;
     return page;
+}
+
+static void ehci_free_qh_page(struct ehci_qh *qh)
+{
+    free_n_pages_4k(1, (uint64_t)easy_linear2phy(qh));
 }
 
 /* Caller must have stopped the schedule that could fetch this QH. */
@@ -709,7 +782,7 @@ int ehci_periodic_qh_add(struct ehci_controller *hc,
     if (!qh) return -1;
     ehci_periodic_qh_t *entry = kmalloc(sizeof(*entry));
     if (!entry) {
-        kfree(qh);
+        ehci_free_qh_page(qh);
         return -1;
     }
     memset(entry, 0, sizeof(*entry));
@@ -768,7 +841,7 @@ int ehci_periodic_qh_add(struct ehci_controller *hc,
 
 fail_unlinked:
     mutex_unlock(&hc->periodic_lock);
-    kfree(qh);
+    ehci_free_qh_page(qh);
     kfree(entry);
     return -1;
 }
@@ -813,7 +886,7 @@ int ehci_periodic_qh_remove(struct ehci_controller *hc,
         ehci_periodic_fail(hc);
     mutex_unlock(&hc->periodic_lock);
     mutex_unlock(&entry->request_lock);
-    kfree(entry->qh);
+    ehci_free_qh_page(entry->qh);
     kfree(entry);
     return 0;
 }
@@ -844,19 +917,13 @@ int ehci_interrupt_in_start(ehci_periodic_qh_t *entry, uint16_t length,
         return -2;
     }
 
-    uint64_t qtd_phy = alloc_n_pages_4k(1);
+    uint64_t qtd_phy = alloc_n_pages_4k_dma32(1);
     if (!qtd_phy) {
         mutex_unlock(&entry->request_lock);
         return -1;
     }
-    if ((qtd_phy & 0xfff) || qtd_phy > UINT32_MAX - 4095) {
-        free_n_pages_4k(1, qtd_phy);
-        mutex_unlock(&entry->request_lock);
-        return -1;
-    }
-    uint64_t data_phy = alloc_n_pages_4k(1);
-    if (!data_phy || (data_phy & 0xfff) || data_phy > UINT32_MAX - 4095) {
-        if (data_phy) free_n_pages_4k(1, data_phy);
+    uint64_t data_phy = alloc_n_pages_4k_dma32(1);
+    if (!data_phy) {
         free_n_pages_4k(1, qtd_phy);
         mutex_unlock(&entry->request_lock);
         return -1;
@@ -1102,12 +1169,12 @@ static bool ehci_destroy_qh_checked(struct ehci_controller *hc,
         uint32_t cmd = ehci_read32(hc, op_base + EHCI_USBCMD);
         uint32_t status = ehci_read32(hc, op_base + EHCI_USBSTS);
         if (status & EHCI_STS_HALTED) {
-            kfree(qh);
+            ehci_free_qh_page(qh);
             mutex_unlock(&hc->qh_reclaim_lock);
             return true;
         }
         if (!(cmd & EHCI_CMD_ASE) && !(status & EHCI_STS_ASS)) {
-            kfree(qh);
+            ehci_free_qh_page(qh);
             mutex_unlock(&hc->qh_reclaim_lock);
             return true;
         }
@@ -1121,7 +1188,7 @@ static bool ehci_destroy_qh_checked(struct ehci_controller *hc,
                 if ((wait_status & EHCI_STS_IAA) &&
                     !(wait_cmd & EHCI_CMD_IAAD)) {
                     ehci_write32(hc, op_base + EHCI_USBSTS, EHCI_STS_IAA);
-                    kfree(qh);
+                    ehci_free_qh_page(qh);
                     mutex_unlock(&hc->qh_reclaim_lock);
                     return true;
                 }
@@ -1222,6 +1289,30 @@ static int ehci_submit_address_zero(struct ehci_controller *hc,
 
 /* A child reaches address zero only after its parent Hub port was reset by
  * the same topology worker. Root ports are reset here. */
+static int ehci_capacity_command_retry(struct ehci_device *dev, uint8_t *cdb,
+                                        uint8_t cdb_length, uint8_t *data,
+                                        uint8_t data_length)
+{
+    for (int attempt = 0; attempt < 5; attempt++) {
+        memset(data, 0, data_length);
+        int ret = ehci_submit_scsi_command(dev, cdb, cdb_length, data,
+                                            data_length, 1, NULL);
+        if (ret == 0) return 0;
+        if (ret != USB_BOT_COMMAND_FAILED) return -1;
+        uint8_t sense_cdb[6] = {0x03, 0, 0, 0, 18, 0};
+        uint8_t sense[18] = {0};
+        if (ehci_submit_scsi_command(dev, sense_cdb, sizeof(sense_cdb),
+                                      sense, sizeof(sense), 1, NULL) != 0)
+            return -1;
+        wb_printf("[ EHCI  ] READ CAPACITY sense addr %d key=%#x asc=%#x ascq=%#x\n",
+                  dev->address, sense[2] & 0x0f, sense[12], sense[13]);
+        if (!usb_scsi_sense_retryable(sense) || attempt == 4)
+            return -1;
+        mdelay(100);
+    }
+    return -1;
+}
+
 static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
                                                  struct ehci_device *parent,
                                                  int port, uint8_t speed) {
@@ -1485,39 +1576,38 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
     }
 
     // 11. 读取容量。刚复位的设备可能先报告 UNIT ATTENTION。
-    uint8_t cdb10[10] = {0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    uint8_t capacity_data[8];
-    for (int attempt = 0; attempt < 5; attempt++) {
-        stage = "READ CAPACITY";
-        memset(capacity_data, 0, sizeof(capacity_data));
-        ret = ehci_submit_scsi_command(dev, cdb10, 10, capacity_data, 8, 1, NULL);
-        if (ret == 0) {
-            stage = "capacity validation";
-            if (usb_scsi_capacity10_512(capacity_data, &dev->block_count) != 0) {
-                ret = -1;
-                goto err;
-            }
-            dev->block_size = 512;
-            return dev;
-        }
-        if (ret != USB_BOT_COMMAND_FAILED) goto err;
-
-        uint8_t sense_cdb[6] = {0x03, 0, 0, 0, 18, 0};
-        uint8_t sense[18] = {0};
-        stage = "REQUEST SENSE";
-        ret = ehci_submit_scsi_command(dev, sense_cdb, 6, sense, 18, 1, NULL);
+    uint8_t cdb10[10] = {0x25};
+    uint8_t capacity10[8];
+    stage = "READ CAPACITY(10)";
+    ret = ehci_capacity_command_retry(dev, cdb10, sizeof(cdb10),
+                                      capacity10, sizeof(capacity10));
+    if (ret != 0) goto err;
+    if (capacity10[0] == 0xff && capacity10[1] == 0xff &&
+        capacity10[2] == 0xff && capacity10[3] == 0xff) {
+        uint8_t cdb16[16] = {0x9e, 0x10};
+        uint8_t capacity16[32];
+        cdb16[13] = sizeof(capacity16);
+        stage = "READ CAPACITY(16)";
+        ret = ehci_capacity_command_retry(dev, cdb16, sizeof(cdb16),
+                                          capacity16, sizeof(capacity16));
         if (ret != 0) goto err;
-        wb_printf("[ EHCI  ] READ CAPACITY sense addr %d key=%#x asc=%#x ascq=%#x\n",
-                  dev->address, sense[2] & 0x0f, sense[12], sense[13]);
-        stage = "READ CAPACITY sense";
-        if (!usb_scsi_sense_retryable(sense) || attempt == 4) {
-            ret = USB_BOT_COMMAND_FAILED;
+        stage = "capacity validation";
+        if (usb_scsi_capacity16_512(capacity16, &dev->block_count) != 0 ||
+            dev->block_count <= UINT32_MAX) {
+            ret = -1;
             goto err;
         }
-        mdelay(100);
+    } else {
+        uint32_t blocks;
+        stage = "capacity validation";
+        if (usb_scsi_capacity10_512(capacity10, &blocks) != 0) {
+            ret = -1;
+            goto err;
+        }
+        dev->block_count = blocks;
     }
-    ret = USB_BOT_COMMAND_FAILED;
-    goto err;
+    dev->block_size = 512;
+    return dev;
 
 err:
     wb_printf("[ EHCI  ] enumeration failed port %d addr %d at %s: ret=%d\n",
@@ -1539,24 +1629,42 @@ err:
     return NULL;
 }
 
-static int ehci_block_read(struct block_device* dev,uint64_t lba,uint32_t count,void* buffer){
+static int ehci_block_rw(struct block_device *dev, uint64_t lba,
+                          uint32_t count, void *buffer, int write)
+{
+    if (!count) return 0;
+    if (!buffer || lba >= dev->total_blocks ||
+        count > dev->total_blocks - lba) return -1;
     struct ehci_device *edev = dev->private_data;
-    return ehci_submit_rw_request(edev,0,lba,count,buffer);
+    uint32_t done = 0;
+    while (done < count) {
+        uint32_t chunk = count - done > EHCI_RW_CHUNK_BLOCKS ?
+                         EHCI_RW_CHUNK_BLOCKS : count - done;
+        if (ehci_submit_rw_request(edev, write, lba + done, chunk,
+                                   (uint8_t *)buffer + (size_t)done * 512) != 0)
+            return -1;
+        done += chunk;
+    }
+    return 0;
+}
+
+static int ehci_block_read(struct block_device* dev,uint64_t lba,uint32_t count,void* buffer){
+    return ehci_block_rw(dev, lba, count, buffer, 0);
 }
 
 static int ehci_block_write(struct block_device* dev,uint64_t lba,uint32_t count,const void* buffer){
-    struct ehci_device *edev = dev->private_data;
-    return ehci_submit_rw_request(edev,1,lba,count,(void *)buffer);
+    return ehci_block_rw(dev, lba, count, (void *)buffer, 1);
 }
 
 static int ehci_register_block_device(struct ehci_device *dev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
     if (!bdev) return -1;
-    bdev->total_blocks = (uint64_t)dev->block_count;
+    bdev->total_blocks = dev->block_count;
     bdev->block_size = 512;
     bdev->private_data = dev;
     bdev->type = BLOCK_DISK;
+    bdev->removable_usb = 1;
 
     bdev->read  = ehci_block_read;
     bdev->write = ehci_block_write;
@@ -1588,13 +1696,14 @@ static void ehci_retire_device_addresses(struct ehci_device *dev)
 
 /* Single topology worker owns dev. A failed unpublish leaves dev attached so
  * the worker retries without reusing the address or endpoint QHs. */
-int ehci_detach_device(struct ehci_device *dev)
+static int ehci_detach_device_ex(struct ehci_device *dev, bool *dma_stopped)
 {
+    if (dma_stopped) *dma_stopped = false;
     if (!dev) return 0;
     struct ehci_controller *hc = dev->hc;
     for (uint8_t port = 0; port < dev->hub_ports; port++) {
         if (!dev->children[port]) continue;
-        if (ehci_detach_device(dev->children[port]) != 0)
+        if (ehci_detach_device_ex(dev->children[port], NULL) != 0)
             return -1;
         dev->children[port] = NULL;
     }
@@ -1615,12 +1724,22 @@ int ehci_detach_device(struct ehci_device *dev)
             return -1;
         dev->disk = NULL;
     }
-    if (dev->qh_control) ehci_destroy_qh(hc, dev->qh_control);
-    if (dev->qh_bulk_in) ehci_destroy_qh(hc, dev->qh_bulk_in);
-    if (dev->qh_bulk_out) ehci_destroy_qh(hc, dev->qh_bulk_out);
+    bool stopped = true;
+    if (dev->qh_control)
+        stopped &= ehci_destroy_qh_checked(hc, dev->qh_control);
+    if (dev->qh_bulk_in)
+        stopped &= ehci_destroy_qh_checked(hc, dev->qh_bulk_in);
+    if (dev->qh_bulk_out)
+        stopped &= ehci_destroy_qh_checked(hc, dev->qh_bulk_out);
+    if (dma_stopped) *dma_stopped = stopped;
     ehci_retire_device_addresses(dev);
     kfree(dev);
     return 0;
+}
+
+int ehci_detach_device(struct ehci_device *dev)
+{
+    return ehci_detach_device_ex(dev, NULL);
 }
 
 /* The topology worker owns the Hub and retains it if the HC cannot prove the
@@ -1870,12 +1989,13 @@ void ehci_initial_scan(void) {
     }
 }
 
-static void ehci_poll_root_ports(struct ehci_controller *hc)
+static void ehci_poll_root_ports(struct ehci_controller *hc, bool allow_attach)
 {
     if (hc->failed) return;
     for (int port = 0; port < hc->port_num; port++) {
         uint32_t reg = hc->cap_length + EHCI_PORTSC + 4 * port;
         uint32_t status = ehci_read32(hc, reg);
+        if (!(status & EHCI_PORTSC_CCS)) hc->root_parked[port] = 0;
         if (!(status & EHCI_PORTSC_CCS))
             ehci_release_failed_address(hc, &hc->root_failed_address[port]);
         struct ehci_device *old = hc->ports[port];
@@ -1899,7 +2019,8 @@ static void ehci_poll_root_ports(struct ehci_controller *hc)
         if (status & EHCI_PORT_CHANGE_BITS)
             ehci_ack_port_change(hc, reg, status);
         status = ehci_read32(hc, reg);
-        if (hc->ports[port] || !(status & EHCI_PORTSC_CCS) ||
+        if (!allow_attach || hc->ports[port] || hc->root_parked[port] ||
+            !(status & EHCI_PORTSC_CCS) ||
             (status & EHCI_PORTSC_OWNER))
             continue;
         uint64_t now = atomic_64_read(&wall_clock_ticks);
@@ -1999,11 +2120,12 @@ static bool ehci_poll_hub_local_status(struct ehci_device *hub, uint64_t now)
     return true;
 }
 
-static void ehci_poll_hub(struct ehci_device *hub, unsigned depth)
+static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
+                          bool allow_attach)
 {
     if (depth >= 4 || hub->hc->failed)
         return;
-    if (hub->hub_scan_pending) {
+    if (hub->hub_scan_pending && allow_attach) {
         uint64_t now = atomic_64_read(&wall_clock_ticks);
         if (now < hub->hub_scan_retry_after) return;
         hub->hub_scan_retry_after = now + CLOCK_FREQ;
@@ -2041,7 +2163,8 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth)
     if (fallback_due)
         hub->hub_status_poll_after = now + CLOCK_FREQ;
 
-    bool force_scan = fallback_due || (was_polling && changed > 0);
+    bool force_scan = allow_attach || fallback_due ||
+                      (was_polling && changed > 0);
     if (ehci_hub_uncertain(hub) ||
         force_scan || (changed > 0 && (bitmap[0] & 1u))) {
         if (!ehci_poll_hub_local_status(hub, now)) return;
@@ -2095,6 +2218,7 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth)
                               USB_HUB_FEAT_C_OVER_CURRENT) != 0)
             continue;
         if (!(status & USB_HUB_PORT_CONNECTION)) {
+            hub->hub_parked[index] = 0;
             ehci_release_failed_address(hub->hc,
                                          &hub->hub_failed_address[index]);
             ehci_release_retired_addresses(hub->hc,
@@ -2107,7 +2231,15 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth)
             hub->hub_retry_after[index] = now + CLOCK_FREQ;
             continue;
         }
+        if (hub->hub_parked[index]) {
+            hub->hub_retry_after[index] = now + CLOCK_FREQ;
+            continue;
+        }
         if (hub->children[index]) {
+            hub->hub_retry_after[index] = 0;
+            continue;
+        }
+        if (!allow_attach) {
             hub->hub_retry_after[index] = 0;
             continue;
         }
@@ -2169,7 +2301,7 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth)
     for (uint8_t port = 0; port < hub->hub_ports; port++) {
         struct ehci_device *child = hub->children[port];
         if (child && child->is_hub)
-            ehci_poll_hub(child, depth + 1);
+            ehci_poll_hub(child, depth + 1, allow_attach);
     }
 }
 
@@ -2208,18 +2340,83 @@ static bool ehci_retire_failed_controller(struct ehci_controller *hc)
     return true;
 }
 
+/* The topology worker owns device links and the port park state. */
+static enum usb_unplug_result ehci_unplug_device(
+    struct ehci_device **link, uint8_t *parked, uint64_t disk_id)
+{
+    struct ehci_device *dev = *link;
+    if (!dev) return USB_UNPLUG_NOT_FOUND;
+    if (dev->disk && dev->disk->id == disk_id) {
+        block_device_t *disk = dev->disk;
+        struct ehci_controller *hc = dev->hc;
+        if (hc->failed) return USB_UNPLUG_FAILED;
+        block_get(disk);
+        if (block_disk_prepare_unplug(disk) != 0) {
+            block_put(disk);
+            return USB_UNPLUG_FAILED;
+        }
+        *parked = 1;
+        bool dma_stopped = false;
+        int detached = ehci_detach_device_ex(dev, &dma_stopped);
+        if (detached == 0) *link = NULL;
+        enum usb_unplug_result result = detached == 0 &&
+            (dma_stopped ||
+             (ehci_read32(hc, hc->cap_length + EHCI_USBSTS) &
+              EHCI_STS_HALTED)) &&
+            (!hc->failed ||
+             (ehci_read32(hc, hc->cap_length + EHCI_USBSTS) &
+              EHCI_STS_HALTED)) ?
+            USB_UNPLUG_SAFE : USB_UNPLUG_FAILED;
+        block_put(disk);
+        return result;
+    }
+    for (uint8_t port = 0; port < dev->hub_ports; port++) {
+        enum usb_unplug_result result = ehci_unplug_device(
+            &dev->children[port], &dev->hub_parked[port], disk_id);
+        if (result != USB_UNPLUG_NOT_FOUND) return result;
+    }
+    return USB_UNPLUG_NOT_FOUND;
+}
+
+static enum usb_unplug_result ehci_manual_unplug(uint64_t disk_id)
+{
+    struct ehci_controller *hc;
+    list_for_each_entry(hc, &ehci_controllers, ehci_controller_list)
+        for (int port = 0; port < hc->port_num; port++) {
+            enum usb_unplug_result result = ehci_unplug_device(
+                &hc->ports[port], &hc->root_parked[port], disk_id);
+            if (result != USB_UNPLUG_NOT_FOUND) return result;
+        }
+    return USB_UNPLUG_NOT_FOUND;
+}
+
 void ehci_topology_thread(void)
 {
+    uint64_t scanned = 0;
+    uint64_t unplug_seen = 0;
     while (1) {
+        uint64_t unplug = usb_unplug_generation();
+        if (unplug != unplug_seen) {
+            enum usb_unplug_result result =
+                ehci_manual_unplug(usb_unplug_disk_id());
+            usb_unplug_finished(USB_SCAN_EHCI, unplug, result);
+            unplug_seen = unplug;
+        }
+        uint64_t requested = usb_scan_generation(USB_SCAN_EHCI);
+        bool allow_attach = requested != scanned;
         struct ehci_controller *hc;
         list_for_each_entry(hc, &ehci_controllers, ehci_controller_list) {
             if (ehci_retire_failed_controller(hc)) continue;
-            ehci_poll_root_ports(hc);
+            ehci_poll_root_ports(hc, allow_attach);
             for (int port = 0; port < hc->port_num; port++) {
                 struct ehci_device *dev = hc->ports[port];
                 if (dev && dev->is_hub)
-                    ehci_poll_hub(dev, 0);
+                    ehci_poll_hub(dev, 0, allow_attach);
             }
+        }
+        if (allow_attach) {
+            scanned = requested;
+            usb_scan_finished(USB_SCAN_EHCI, scanned);
         }
         mdelay(10);
     }
@@ -2231,7 +2428,7 @@ static int ehci_submit_control_request_detail(struct ehci_controller *hc,
                                                 void *data, int len, int dir,
                                                 uint32_t *error_token) {
     if (error_token) *error_token = 0;
-    ehci_request_t *req = kmalloc(sizeof(ehci_request_t));
+    ehci_request_t *req = ehci_alloc_request();
     if (!req) return -1;
 
     memset(req, 0, sizeof(ehci_request_t));
@@ -2253,14 +2450,14 @@ static int ehci_submit_control_request_detail(struct ehci_controller *hc,
         req->qh = dev->qh_control;
     }
     if (!req->qh) {
-        kfree(req);
+        ehci_free_request(req);
         return -1;
     }
 
     init_wait_queue(&req->wq);
 
     if (ehci_enqueue_request(hc, req) != 0) {
-        kfree(req);
+        ehci_free_request(req);
         return -1;
     }
 
@@ -2270,7 +2467,7 @@ static int ehci_submit_control_request_detail(struct ehci_controller *hc,
     int status = req->status < 0 ? req->status :
                  (int)req->control.actual_length;
     if (error_token) *error_token = req->error_token;
-    kfree(req);
+    ehci_free_request(req);
     return status;
 }
 
@@ -2422,7 +2619,7 @@ static int ehci_retry_csw_locked(struct ehci_device *dev,
         else
             dev->bulk_out_toggle = 0;
 
-        ehci_request_t *retry = kmalloc(sizeof(*retry));
+        ehci_request_t *retry = ehci_alloc_request();
         if (!retry) return EHCI_BOT_RETRY_UNAVAILABLE;
         memset(retry, 0, sizeof(*retry));
         retry->type = EHCI_REQ_BULK_CSW;
@@ -2435,7 +2632,7 @@ static int ehci_retry_csw_locked(struct ehci_device *dev,
         memcpy(retry->bulk.cbw, original->bulk.cbw, USB_BOT_CBW_LENGTH);
         init_wait_queue(&retry->wq);
         if (ehci_enqueue_request(dev->hc, retry) != 0) {
-            kfree(retry);
+            ehci_free_request(retry);
             return EHCI_BOT_RETRY_UNAVAILABLE;
         }
         sleep_on_locked(&retry->wq);
@@ -2443,17 +2640,17 @@ static int ehci_retry_csw_locked(struct ehci_device *dev,
             (retry->error_token & EHCI_QTD_HALTED) &&
             ehci_clear_tt_bulk_locked(dev, retry) != 0) {
             dev->bot_reset_required = 1;
-            kfree(retry);
+            ehci_free_request(retry);
             return EHCI_BOT_RETRY_UNAVAILABLE;
         }
         if (attempt + 1 < attempts &&
             ehci_bot_stall_can_read_csw(retry)) {
-            kfree(retry);
+            ehci_free_request(retry);
             endpoint = dev->bulk_in_ep;
             continue;
         }
         int result = ehci_bot_complete(dev, retry, ehci_bot_control, dev);
-        kfree(retry);
+        ehci_free_request(retry);
         return result;
     }
     return EHCI_BOT_RETRY_UNAVAILABLE;
@@ -2466,13 +2663,13 @@ static int ehci_bot_finish_locked(struct ehci_device *dev,
         (req->error_token & EHCI_QTD_HALTED) &&
         ehci_clear_tt_bulk_locked(dev, req) != 0) {
         dev->bot_reset_required = 1;
-        return -1;
+        return USB_BOT_TRANSPORT_FAILED;
     }
     if (ehci_bot_stall_can_read_csw(req)) {
         int result = ehci_retry_csw_locked(dev, req);
         if (result != EHCI_BOT_RETRY_UNAVAILABLE)
             return result;
-        if (dev->bot_reset_required) return -1;
+        if (dev->bot_reset_required) return USB_BOT_TRANSPORT_FAILED;
     }
     return ehci_bot_complete(dev, req, ehci_bot_control, dev);
 }
@@ -2509,19 +2706,19 @@ static int ehci_bot_complete(struct ehci_device *dev, ehci_request_t *req,
         else
             dev->bulk_in_toggle = dev->bulk_out_toggle = 0;
     }
-    return result;
+    return transport_status != 0 ? USB_BOT_TRANSPORT_FAILED : result;
 }
 
 static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int cdb_len,void *data, int data_len, int dir,ehci_request_t **tmp) {
     if (!cdb || cdb_len < 1 || cdb_len > 16 || data_len < 0 ||
-        (data_len && !data)) return -1;
+        (data_len && !data)) return USB_BOT_TRANSPORT_FAILED;
     if (ehci_bot_enter(dev) != 0)
-        return -1;
+        return USB_BOT_TRANSPORT_FAILED;
     struct ehci_controller *hc = dev->hc;
-    ehci_request_t *req = kmalloc(sizeof(ehci_request_t));
+    ehci_request_t *req = ehci_alloc_request();
     if (!req) {
         ehci_bot_leave(dev);
-        return -1;
+        return USB_BOT_TRANSPORT_FAILED;
     }
 
     memset(req, 0, sizeof(ehci_request_t));
@@ -2544,9 +2741,9 @@ static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int c
 
     // 将请求加入控制器队列
     if (ehci_enqueue_request(hc, req) != 0) {
-        kfree(req);
+        ehci_free_request(req);
         ehci_bot_leave(dev);
-        return -1;
+        return USB_BOT_TRANSPORT_FAILED;
     }
 
     sleep_on_locked(&req->wq);   // 等待完成
@@ -2555,19 +2752,20 @@ static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int c
     if (tmp)
         *tmp = req;               // 返回请求指针，由调用者负责释放
     else
-        kfree(req);
+        ehci_free_request(req);
     ehci_bot_leave(dev);
     return status;
 }
 
 static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t lba, uint32_t count, void *buffer) {
     if (count == 0) return 0;
-    if (!buffer || count > 65535 || lba > UINT32_MAX ||
-        lba + count > dev->block_count) return -1;
+    if (!buffer || count > EHCI_RW_CHUNK_BLOCKS ||
+        lba >= dev->block_count ||
+        count > dev->block_count - lba) return -1;
     if (ehci_bot_enter(dev) != 0)
         return -1;
     struct ehci_controller *hc = dev->hc;
-    ehci_request_t *req = kmalloc(sizeof(ehci_request_t));
+    ehci_request_t *req = ehci_alloc_request();
     if (!req) {
         ehci_bot_leave(dev);
         return -1;
@@ -2585,17 +2783,19 @@ static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t l
     req->finished = 0;
     init_wait_queue(&req->wq);
 
-    uint8_t cdb[10] = {0};
-    cdb[0] = write ? 0x2A : 0x28;
-    cdb[2] = lba >> 24; cdb[3] = lba >> 16;
-    cdb[4] = lba >> 8; cdb[5] = lba;
-    cdb[7] = count >> 8; cdb[8] = count;
+    uint8_t cdb[16], cdb_length;
+    if (usb_scsi_rw_cdb(cdb, &cdb_length, lba, count, write) != 0) {
+        ehci_free_request(req);
+        ehci_bot_leave(dev);
+        return -1;
+    }
     uint32_t tag = atomic_inc_return(&hc->next_tag);
-    usb_bot_make_cbw(req->bulk.cbw, tag, count * 512, 0, !write, cdb, 10);
+    usb_bot_make_cbw(req->bulk.cbw, tag, count * 512, 0, !write,
+                     cdb, cdb_length);
 
     // 加入队列并等待
     if (ehci_enqueue_request(hc, req) != 0) {
-        kfree(req);
+        ehci_free_request(req);
         ehci_bot_leave(dev);
         return -1;
     }
@@ -2603,7 +2803,7 @@ static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t l
     sleep_on_locked(&req->wq);
 
     int status = ehci_bot_finish_locked(dev, req);
-    kfree(req);
+    ehci_free_request(req);
     ehci_bot_leave(dev);
     return status;
 }
@@ -2612,7 +2812,7 @@ static int ehci_build_request(ehci_request_t *req) {
     if (req->type == EHCI_REQ_BULK_CSW) {
         ehci_device_t *dev = req->dev;
         if (!dev || !dev->qh_bulk_in) return -1;
-        uint64_t phy_mem = alloc_n_pages_4k(1);
+        uint64_t phy_mem = alloc_n_pages_4k_dma32(1);
         if (!phy_mem) return -1;
         struct ehci_qtd *csw = easy_phy2linear(phy_mem);
         memset(csw, 0, 4096);
@@ -2649,13 +2849,16 @@ static int ehci_build_request(ehci_request_t *req) {
         if (!qh) return -1;
 
         int len = req->control.data_len;
-        if (len < 0 || (len && !req->control.data)) return -1;
+        if (len < 0 || len > USB_CONFIG_MAX_LENGTH ||
+            (len && !req->control.data)) return -1;
 
         // 分配一页物理连续内存（4KB）存放 qTD 链
-        uint64_t phy_mem = alloc_n_pages_4k(1);
+        uint64_t phy_mem = alloc_n_pages_4k_dma32(1);
         if (!phy_mem) return -1;
         uint64_t vir_mem = (uint64_t)easy_phy2linear(phy_mem);
         memset((void *)vir_mem, 0, 4096);
+        req->qtd_head = (struct ehci_qtd *)vir_mem;
+        req->page_num = 1;
 
         // qTD 链布局：setup, data (if any), status
         struct ehci_qtd *qtd_setup = (struct ehci_qtd *)vir_mem;
@@ -2675,7 +2878,6 @@ static int ehci_build_request(ehci_request_t *req) {
         // 缓冲区：setup 包在 request 结构中的物理地址
         if (ehci_map_control_buffer(qtd_setup, (uint64_t)req->control.setup,
                                     8, (uint64_t)vir_ptable4) != 0) {
-            free_n_pages_4k(1, phy_mem);
             return -1;
         }
         // 其余 buffer 保持 0
@@ -2687,11 +2889,18 @@ static int ehci_build_request(ehci_request_t *req) {
         if (len > 0) {
             uint8_t pid = req->control.dir ? EHCI_PID_IN : EHCI_PID_OUT;
             qtd_data->token = EHCI_BUILD_TOKEN(len, 0, 1, pid, 3);
-            if (ehci_map_control_buffer(qtd_data, (uint64_t)req->control.data,
+            req->control.dma_phy = alloc_n_pages_4k_dma32(1);
+            if (!req->control.dma_phy) return -1;
+            void *dma = easy_phy2linear(req->control.dma_phy);
+            if (req->control.dir)
+                memset(dma, 0, len);
+            else
+                memcpy(dma, req->control.data, len);
+            if (ehci_map_control_buffer(qtd_data, (uint64_t)dma,
                                         len, (uint64_t)vir_ptable4) != 0) {
-                free_n_pages_4k(1, phy_mem);
                 return -1;
             }
+            clflush_range(dma, len);
             /* On an IN short packet, proceed to the control status stage. */
             qtd_data->alt_next_qtd = req->control.dir ?
                                       (uint32_t)(phy_mem + offset) : EHCI_PTR_TERM;
@@ -2723,7 +2932,6 @@ static int ehci_build_request(ehci_request_t *req) {
             clflush(qtd_data);
         clflush(qtd_status);
         clflush_range(req->control.setup, 8);
-        if (len > 0) clflush_range(req->control.data, len);
 
         return 0;
     }
@@ -2738,11 +2946,14 @@ static int ehci_build_request(ehci_request_t *req) {
         } else {
             data_len = (int)req->bulk.data_len;        // SCSI 命令
         }
+        if (data_len < 0 || data_len > EHCI_RW_CHUNK_BLOCKS * 512 ||
+            (data_len && !req->bulk.buffer)) return -1;
         int dir = req->bulk.write ? 0 : 1;              // 0=OUT (主机到设备), 1=IN (设备到主机)
         req->bulk.data_expected_bytes = data_len;
         req->bulk.data_actual_bytes = 0;
         req->bulk.data_accounted = data_len == 0;
         int max_packet = dir ? dev->bulk_in_packet : dev->bulk_out_packet;
+        if (max_packet <= 0 || max_packet > 512) return -1;
         int remaining = data_len;
 
         // 计算所需数据包数量及总 qTD 数
@@ -2754,10 +2965,24 @@ static int ehci_build_request(ehci_request_t *req) {
         req->page_num = (total_size + 4095) / 4096;      // 所需页数
 
         // 分配物理连续页，并获取虚拟地址
-        uint64_t phy_mem = alloc_n_pages_4k(req->page_num);
+        uint64_t phy_mem = alloc_n_pages_4k_dma32(req->page_num);
         if (!phy_mem) return -1;
         uint64_t vir_mem = (uint64_t)easy_phy2linear(phy_mem);
         memset((void*)vir_mem, 0, req->page_num << 12);
+        req->qtd_head = (struct ehci_qtd *)vir_mem;
+        if (data_len && ehci_data_uses_high_memory(
+                (uint64_t)req->bulk.buffer, req->bulk.cr3, data_len)) {
+            req->bulk.dma_pages = (data_len + 4095) / 4096;
+            req->bulk.dma_phy = alloc_n_pages_4k_dma32(req->bulk.dma_pages);
+            if (!req->bulk.dma_phy) return -1;
+            void *dma = easy_phy2linear(req->bulk.dma_phy);
+            if (req->bulk.write)
+                ehci_copy_data((uint64_t)req->bulk.buffer, req->bulk.cr3,
+                               dma, data_len, false);
+            else
+                memset(dma, 0, data_len);
+            clflush_range(dma, data_len);
+        }
 
         int offset = 0;  // 当前 qTD 在内存中的偏移（字节）
 
@@ -2777,7 +3002,11 @@ static int ehci_build_request(ehci_request_t *req) {
         // ---------- 2. DATA 阶段（可能多个 qTD） ----------
         bool toggle = dir ? dev->bulk_in_toggle : dev->bulk_out_toggle;
         uint8_t pid = dir ? EHCI_PID_IN : EHCI_PID_OUT;
-        uint64_t data_va = (uint64_t)req->bulk.buffer;
+        uint64_t data_va = req->bulk.dma_phy ?
+                           (uint64_t)easy_phy2linear(req->bulk.dma_phy) :
+                           (uint64_t)req->bulk.buffer;
+        uint64_t data_cr3 = req->bulk.dma_phy ?
+                            (uint64_t)vir_ptable4 : req->bulk.cr3;
         uint32_t data_remaining = data_len;
 
         struct ehci_qtd *first_data = NULL;
@@ -2790,11 +3019,12 @@ static int ehci_build_request(ehci_request_t *req) {
             // 一个 USB 包也可能从物理页尾跨到下一页；qTD 的第二个
             // buffer 指针必须指向下一页的实际物理地址。
             uint64_t data_pa, next_pa;
-            uint32_t first_len = ehci_map_data_packet(qtd_data, data_va,
-                                                       chunk, req->bulk.cr3,
-                                                       &data_pa, &next_pa);
+            int first_len = ehci_map_data_packet(qtd_data, data_va,
+                                                 chunk, data_cr3,
+                                                 &data_pa, &next_pa);
+            if (first_len < 0) return -1;
             clflush_range(easy_phy2linear(data_pa), first_len);
-            if (first_len < (uint32_t)chunk) {
+            if (first_len < chunk) {
                 clflush_range(easy_phy2linear(next_pa), chunk - first_len);
             }
             qtd_data->next_qtd = EHCI_PTR_TERM;
@@ -3152,6 +3382,7 @@ void ehci_kernel_thread(void) {
                             if (qh) ehci_reset_qh_overlay(qh);
                         }
                     }
+                    ehci_release_request_dma(retired, retired->status == 0);
                     free_n_pages_4k(retired->page_num,
                                     (uint64_t)easy_linear2phy(retired->qtd_head));
                     retired->finished = 1;
@@ -3284,6 +3515,7 @@ ehci_request_done:
                 } else {
                 fail:
                     // 构建失败或缺少 QH
+                    ehci_release_request_dma(req, false);
                     if (req->qtd_head && req->page_num)
                         free_n_pages_4k(req->page_num,
                             (uint64_t)easy_linear2phy(req->qtd_head));

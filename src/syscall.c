@@ -6,6 +6,7 @@
 #include "lib/string.h"
 #include "mm/mm.h"
 #include "task.h"
+#include "machine/usb/scan.h"
 
 uint64_t sys_time(void);
 int sys_open(const char *path, int flags, int mode);
@@ -118,6 +119,15 @@ static int user_umount(const char *path)
     int ret = sys_umount(snapshot);
     kfree(snapshot);
     return ret;
+}
+
+static int user_usb_unplug(const char *path)
+{
+    char *snapshot = user_path_snapshot(path);
+    if (!snapshot) return -1;
+    int result = sys_usb_unplug(snapshot);
+    kfree(snapshot);
+    return result;
 }
 
 static int user_truncate(const char *path, off_t length)
@@ -238,4 +248,6 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     sys_pipe,
     sys_fstat,
     user_uuid_config,
+    sys_usb_scan,
+    user_usb_unplug,
 };

@@ -71,11 +71,13 @@ void ehci_kernel_thread(void);
 void ehci_initial_scan(void);
 void ehci_topology_thread(void);
 void xhci_topology_thread(void);
+void usb_scan_init(void);
 
 void init(void){
     wb_printf("[SYSTEM ] enter init progress!\n");
     
     init_fs_mem();
+    usb_scan_init();
     enumerate_pcie_devices();
 
     kernel_thread_link_init("ahci",ahci_kernel_thread,NULL);

@@ -147,6 +147,7 @@ typedef struct uhci_controller {
     int port_num;
     struct usb_device *ports[2];
     uint64_t root_retry_after[2];
+    uint8_t root_parked[2]; /* manual unplug: wait for a physical disconnect */
     uint8_t root_failed_address[2];
     uint8_t root_retired_addresses[2][UHCI_ADDRESS_BITMAP_BYTES];
     
@@ -194,6 +195,7 @@ typedef struct usb_device {
     uint8_t hub_status_polling; /* interrupt endpoint failed; poll via control */
     uint64_t hub_status_poll_after;
     uint64_t hub_retry_after[USB_HUB_MAX_PORTS];
+    uint8_t hub_parked[USB_HUB_MAX_PORTS];
     uint8_t hub_failed_address[USB_HUB_MAX_PORTS];
     uint8_t hub_retired_addresses[USB_HUB_MAX_PORTS][UHCI_ADDRESS_BITMAP_BYTES];
 
@@ -211,7 +213,7 @@ typedef struct usb_device {
     struct block_device *disk;         // 已发布的 BOT 整盘；离线撤销后清空
 
     // 存储设备容量 (简化)
-    uint32_t block_count;
+    uint64_t block_count;
     uint32_t block_size;
 } usb_device_t;
 
@@ -266,6 +268,10 @@ typedef struct uhci_request {
             uint32_t data_expected_bytes;
             uint32_t short_data_bytes; // 短包前及短包本身实际收到的字节
             uint64_t cr3;
+            uint64_t dma_phy;           // 高物理页时整段数据的 DMA32 暂存区
+            uint32_t dma_pages;
+            uint64_t bounce_phy;        // 页边界包共享的一页 DMA32 暂存区
+            uint8_t bounce_count;
         } bulk;
         struct {
             uint8_t *data;

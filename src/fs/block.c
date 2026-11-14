@@ -48,6 +48,7 @@ int block_register(block_device_t *dev,bool locked)
     dev->fs_dentry = NULL;
     __atomic_store_n(&dev->state, BLOCK_ONLINE, __ATOMIC_SEQ_CST);
     __atomic_store_n(&dev->in_flight_io, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dev->open_files, 0, __ATOMIC_SEQ_CST);
     atomic_set(&dev->refcount, 1); /* registering owner */
     INIT_LIST_HEAD(&dev->global_list);
     if (dev->type == BLOCK_DISK)
@@ -205,6 +206,39 @@ int block_disk_quiesce(block_device_t *disk)
     return 0;
 }
 
+int block_disk_prepare_unplug(block_device_t *disk)
+{
+    if (!disk || disk->type != BLOCK_DISK)
+        return -1;
+
+    real_device_t *real = (real_device_t *)disk;
+    int result = -1;
+    /* sys_open, mount, and umount all hold mount_lock. Namespace changes
+     * also hold namespace_lock, which protects the child partition list. */
+    write_lock(&vfs_mgr.mount_lock);
+    write_lock(&vfs_mgr.namespace_lock);
+    if (__atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_ONLINE ||
+        __atomic_load_n(&disk->open_files, __ATOMIC_SEQ_CST) != 0)
+        goto out;
+    list_head_t *pos;
+    list_for_each(pos, &real->childs.list) {
+        partition_t *part = container_of(pos, partition_t, childs_list_item);
+        if (part->mounted_sb ||
+            __atomic_load_n(&part->device.open_files, __ATOMIC_SEQ_CST) != 0)
+            goto out;
+    }
+    /* A successful preflight also closes the admission gate. Existing
+     * callbacks are drained by the HCD before it stops and frees DMA. */
+    uint32_t online = BLOCK_ONLINE;
+    if (__atomic_compare_exchange_n(&disk->state, &online, BLOCK_QUIESCING,
+                                    false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        result = 0;
+out:
+    write_unlock(&vfs_mgr.namespace_lock);
+    write_unlock(&vfs_mgr.mount_lock);
+    return result;
+}
+
 int block_disk_finish_offline(block_device_t *disk)
 {
     if (!disk || disk->type != BLOCK_DISK)
@@ -300,11 +334,28 @@ int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *bu
     return ret;
 }
 
-static int block_file_open(UNUSED struct inode *inode,UNUSED struct file *file){
+static int block_file_open(struct inode *inode, UNUSED struct file *file){
+    if (!inode || !inode->private_data)
+        return -1;
+    block_device_t *dev = inode->private_data;
+    block_device_t *disk = dev->type == BLOCK_PARTITION ?
+                            ((partition_t *)dev)->parent : dev;
+    if (!disk || disk->type != BLOCK_DISK ||
+        __atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_ONLINE)
+        return -1;
+    __atomic_add_fetch(&dev->open_files, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_ONLINE) {
+        __atomic_sub_fetch(&dev->open_files, 1, __ATOMIC_SEQ_CST);
+        return -1;
+    }
     return 0;
 }
 
-static int block_file_release(UNUSED struct inode *inode,UNUSED struct file *file){
+static int block_file_release(struct inode *inode, UNUSED struct file *file){
+    if (!inode || !inode->private_data)
+        return -1;
+    block_device_t *dev = inode->private_data;
+    __atomic_sub_fetch(&dev->open_files, 1, __ATOMIC_SEQ_CST);
     return 0;
 }
 

@@ -585,6 +585,7 @@ static int ahci_register_block_device(ahci_device_t *adev)
     bdev->block_size = 512;
     bdev->private_data = adev;
     bdev->type = BLOCK_DISK;
+    bdev->removable_usb = 0;
 
     bdev->read  = ahci_block_read;
     bdev->write = ahci_block_write;

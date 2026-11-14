@@ -41,6 +41,8 @@ static int bash_uuid_read(char* argv[], int length);
 static int bash_uuid_write(char* argv[], int length);
 static int bash_truncate(char* argv[], int length);
 static int bash_file_info(char* argv[], int length);
+static int bash_scan(UNUSED char* argv[], int length);
+static int bash_unplug(char* argv[], int length);
 
 static shell_function_t functions[] = {
     { "cd", bash_cd },
@@ -65,6 +67,8 @@ static shell_function_t functions[] = {
     { "uuid_read", bash_uuid_read },
     { "uuid_write", bash_uuid_write },
     { "file_info", bash_file_info },
+    { "scan", bash_scan },
+    { "unplug", bash_unplug },
     { (void*)0, (void*)0 }
 };
 
@@ -548,6 +552,29 @@ static int bash_sync(UNUSED char* argv[], int length){
         printf("sync\nwrite back all superblocks and group descriptors\n");
         return -1;
     }
+}
+
+static int bash_scan(UNUSED char* argv[], int length)
+{
+    if (length != 0) {
+        printf("scan\nscan connected USB ports\n");
+        return -1;
+    }
+    int result = usb_scan();
+    printf(result == 0 ? "USB scan complete\n" : "USB scan timed out\n");
+    return result;
+}
+
+static int bash_unplug(char* argv[], int length)
+{
+    if (length != 1) {
+        printf("unplug /dev/sdX\nsafely detach an unmounted USB disk\n");
+        return -1;
+    }
+    int result = usb_unplug(argv[0]);
+    printf(result == 0 ? "USB disk safe to remove\n" :
+                         "USB disk busy or detach failed\n");
+    return result;
 }
 
 static int bash_exit(UNUSED char* argv[], int length)

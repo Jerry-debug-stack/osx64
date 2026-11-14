@@ -30,6 +30,8 @@ typedef struct block_device {
     uint64_t total_blocks;
     uint32_t state;           // 仅通过原子操作访问；0 初始化即为 ONLINE
     uint32_t in_flight_io;    // I/O 门控内的请求数，含复查 state 前的请求
+    uint32_t open_files;      // 已打开的块设备 file 对象数；共享 FD 只计一次
+    uint8_t removable_usb;    // USB 拓扑线程拥有的整盘
     atomic_t refcount;        // 注册所有者、devfs inode、子分区持有的引用
 
     list_head_t global_list;
@@ -79,6 +81,10 @@ int block_devfs_inode_delete(struct inode *inode);
  * return; it does not unregister or free the disk, partitions, or driver data.
  * Callers must preserve their lifetime while any VFS user can reach them. */
 int block_disk_quiesce(block_device_t *disk);
+/* Manual removal: fail while the disk or a partition is open or mounted.
+ * On success, new I/O is gated; the caller must still drain in-flight I/O
+ * and stop controller DMA before unpublishing the disk. */
+int block_disk_prepare_unplug(block_device_t *disk);
 int block_disk_finish_offline(block_device_t *disk);
 /* Remove an OFFLINE disk and its partitions from /dev and the block lists.
  * Old open or mounted nodes keep their objects alive until final inode put. */

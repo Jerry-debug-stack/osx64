@@ -67,6 +67,25 @@ static uint32_t read_be32(const uint8_t *bytes)
            ((uint32_t)bytes[2] << 8) | bytes[3];
 }
 
+static uint64_t read_be64(const uint8_t *bytes)
+{
+    return ((uint64_t)read_be32(bytes) << 32) | read_be32(bytes + 4);
+}
+
+static void write_be32(uint8_t *bytes, uint32_t value)
+{
+    bytes[0] = value >> 24;
+    bytes[1] = value >> 16;
+    bytes[2] = value >> 8;
+    bytes[3] = value;
+}
+
+static void write_be64(uint8_t *bytes, uint64_t value)
+{
+    write_be32(bytes, value >> 32);
+    write_be32(bytes + 4, value);
+}
+
 int usb_scsi_capacity10_512(const uint8_t response[8],
                             uint32_t *block_count)
 {
@@ -75,6 +94,39 @@ int usb_scsi_capacity10_512(const uint8_t response[8],
     uint32_t block_size = read_be32(response + 4);
     if (last_lba == UINT32_MAX || block_size != 512) return -1;
     *block_count = last_lba + 1;
+    return 0;
+}
+
+int usb_scsi_capacity16_512(const uint8_t response[32],
+                            uint64_t *block_count)
+{
+    if (!response || !block_count) return -1;
+    uint64_t last_lba = read_be64(response);
+    if (last_lba == UINT64_MAX || read_be32(response + 8) != 512)
+        return -1;
+    *block_count = last_lba + 1;
+    return 0;
+}
+
+int usb_scsi_rw_cdb(uint8_t cdb[16], uint8_t *cdb_length,
+                    uint64_t lba, uint32_t count, int write)
+{
+    if (!cdb || !cdb_length || !count || count > 65535 ||
+        lba > UINT64_MAX - (count - 1) || (write != 0 && write != 1))
+        return -1;
+    for (unsigned i = 0; i < 16; i++) cdb[i] = 0;
+    if (lba + count - 1 <= UINT32_MAX) {
+        cdb[0] = write ? 0x2a : 0x28;
+        write_be32(cdb + 2, (uint32_t)lba);
+        cdb[7] = count >> 8;
+        cdb[8] = count;
+        *cdb_length = 10;
+    } else {
+        cdb[0] = write ? 0x8a : 0x88;
+        write_be64(cdb + 2, lba);
+        write_be32(cdb + 10, count);
+        *cdb_length = 16;
+    }
     return 0;
 }
 

@@ -75,7 +75,7 @@ typedef struct xhci_probe_result {
     usb_hub_descriptor_t hub;
     uint8_t hub_protocol; /* 0=full-speed, 1=single TT, 2=multi TT */
     uint8_t inquiry_ok;
-    uint32_t block_count; /* 512-byte blocks after successful capacity read */
+    uint64_t block_count; /* 512-byte blocks after successful capacity read */
 } xhci_probe_result_t;
 
 struct xhci_dma_state;
@@ -163,7 +163,7 @@ int xhci_close_slot(volatile void *mmio, const xhci_caps_t *caps,
 int xhci_bot_rw_4k(volatile void *mmio, const xhci_caps_t *caps,
                     struct xhci_dma_state *dma,
                     struct xhci_device_dma *device, uint8_t slot,
-                    uint32_t block_count, uint32_t lba, uint8_t sectors,
+                    uint64_t block_count, uint64_t lba, uint8_t sectors,
                     void *buffer, int write, uint32_t tag);
 /* BOT Reset Recovery after a completed transfer requiring resynchronization,
  * or after a matched CBW/CSW STALL. Other pending TDs are not recoverable here.

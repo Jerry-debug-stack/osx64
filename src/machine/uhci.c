@@ -1,6 +1,7 @@
 #include "machine/usb/uhci.h"
 #include "machine/usb/config.h"
 #include "machine/usb/bot.h"
+#include "machine/usb/scan.h"
 #include "machine/usb/timeout.h"
 #include "machine/usb/hub.h"
 #include "machine/pcie/pcie.h"
@@ -25,6 +26,24 @@ static int uhci_submit_scsi_command(struct usb_device *dev, uint8_t *cdb, int cd
 static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lba, uint32_t count, void *buffer);
 
 #define UHCI_BOUNCE_PACKET_MAX 64
+/* At full speed, 128 sectors need at most 1024 data TDs plus CBW/CSW. */
+#define UHCI_RW_CHUNK_BLOCKS 128
+_Static_assert(sizeof(struct uhci_qh) <= 32 &&
+               sizeof(struct uhci_td) <= 4096 - 32,
+               "UHCI root schedule fits in one page");
+_Static_assert(sizeof(uhci_request_t) <= 4096,
+               "UHCI request and BOT status fit in one DMA32 page");
+
+static uhci_request_t *uhci_alloc_request(void)
+{
+    uint64_t phy = alloc_n_pages_4k_dma32(1);
+    return phy ? easy_phy2linear(phy) : NULL;
+}
+
+static void uhci_free_request(uhci_request_t *req)
+{
+    free_n_pages_4k(1, (uint64_t)easy_linear2phy(req));
+}
 
 typedef struct uhci_bounce {
     list_head_t list;
@@ -33,7 +52,7 @@ typedef struct uhci_bounce {
     uint8_t data[UHCI_BOUNCE_PACKET_MAX] __attribute__((aligned(64)));
 } uhci_bounce_t;
 
-/* kmalloc(128) uses 128-byte slab slots, so this packet stays in one page. */
+/* Up to 32 crossing packets share one DMA32 page. */
 _Static_assert(sizeof(uhci_bounce_t) == 128, "UHCI bounce packet layout");
 
 static void uhci_copy_user_packet(uint64_t va, uint64_t cr3, void *data,
@@ -53,6 +72,20 @@ static void uhci_copy_user_packet(uint64_t va, uint64_t cr3, void *data,
     }
 }
 
+static bool uhci_data_uses_high_memory(uint64_t va, uint64_t cr3,
+                                       uint32_t length)
+{
+    while (length) {
+        uint64_t pa = mem_linear2phy_get(va, cr3);
+        uint32_t part = 4096 - (pa & 0xfff);
+        if (part > length) part = length;
+        if (pa > UINT32_MAX - (part - 1)) return true;
+        va += part;
+        length -= part;
+    }
+    return false;
+}
+
 static void uhci_release_bounces(uhci_request_t *req, bool copy_back)
 {
     while (!list_empty(&req->bounce_list)) {
@@ -64,7 +97,20 @@ static void uhci_release_bounces(uhci_request_t *req, bool copy_back)
             uhci_copy_user_packet(bounce->user_va, req->bulk.cr3,
                                   bounce->data, bounce->length, true);
         }
-        kfree(bounce);
+    }
+    if (req->type == UHCI_REQ_BULK && req->bulk.bounce_phy) {
+        free_n_pages_4k(1, req->bulk.bounce_phy);
+        req->bulk.bounce_phy = 0;
+    }
+    if (req->type == UHCI_REQ_BULK && req->bulk.dma_phy) {
+        void *dma = easy_phy2linear(req->bulk.dma_phy);
+        if (copy_back && !req->bulk.write) {
+            clflush_range(dma, req->bulk.data_expected_bytes);
+            uhci_copy_user_packet((uint64_t)req->bulk.buffer, req->bulk.cr3,
+                                  dma, req->bulk.data_expected_bytes, true);
+        }
+        free_n_pages_4k(req->bulk.dma_pages, req->bulk.dma_phy);
+        req->bulk.dma_phy = 0;
     }
 }
 
@@ -72,23 +118,30 @@ static int uhci_prepare_data_td(uhci_request_t *req, struct uhci_td *td,
                                 uint64_t data_va, uint32_t chunk)
 {
     uint64_t data_pa = mem_linear2phy_get(data_va, req->bulk.cr3);
-    if ((data_pa & 0xfff) + chunk <= 4096) {
+    if ((data_pa & 0xfff) + chunk <= 4096 &&
+        data_pa <= UINT32_MAX - (chunk - 1)) {
         td->buffer = (uint32_t)data_pa;
         clflush_range(easy_phy2linear(data_pa), chunk);
         return 0;
     }
 
-    /* UHCI has only one TD buffer pointer: bounce a crossing packet. */
-    uhci_bounce_t *bounce = kmalloc(sizeof(*bounce));
-    if (!bounce) return -1;
+    /* UHCI has one TD buffer pointer; keep crossing packets in one low page. */
+    if (req->bulk.bounce_count == 4096 / sizeof(uhci_bounce_t)) return -1;
+    if (!req->bulk.bounce_phy) {
+        req->bulk.bounce_phy = alloc_n_pages_4k_dma32(1);
+        if (!req->bulk.bounce_phy) return -1;
+    }
+    uint32_t offset = req->bulk.bounce_count++ * sizeof(uhci_bounce_t);
+    uhci_bounce_t *bounce = (void *)((uint8_t *)easy_phy2linear(
+                                    req->bulk.bounce_phy) + offset);
     bounce->user_va = data_va;
     bounce->length = chunk;
     if (req->bulk.write)
         uhci_copy_user_packet(data_va, req->bulk.cr3,
                               bounce->data, chunk, false);
     clflush_range(bounce->data, chunk);
-    td->buffer = (uint32_t)mem_linear2phy_get(
-        (uint64_t)bounce->data, (uint64_t)vir_ptable4);
+    td->buffer = (uint32_t)(req->bulk.bounce_phy + offset +
+                            ((uintptr_t)bounce->data - (uintptr_t)bounce));
     list_add_tail(&bounce->list, &req->bounce_list);
     return 0;
 }
@@ -198,21 +251,18 @@ static int uhci_hw_init(struct uhci_controller *hc) {
     }
     
     // 分配帧列表
-    hc->frame_list = kmalloc(4096);
-    if (!hc->frame_list) return -1;
+    uint64_t frame_phy = alloc_n_pages_4k_dma32(1);
+    if (!frame_phy) return -1;
+    hc->frame_list = easy_phy2linear(frame_phy);
 
-    // === 新增：分配全局 QH 和空闲 TD ===
-    hc->global_qh = kmalloc(sizeof(struct uhci_qh));      // 16字节对齐由kmalloc保证
+    /* Keep both 16-byte-aligned schedule nodes in one DMA32 page. */
+    uint64_t schedule_phy = alloc_n_pages_4k_dma32(1);
+    hc->global_qh = schedule_phy ? easy_phy2linear(schedule_phy) : NULL;
     if (!hc->global_qh) {
-        kfree(hc->frame_list);
+        free_n_pages_4k(1, frame_phy);
         return -1;
     }
-    hc->idle_td = kmalloc(sizeof(struct uhci_td));
-    if (!hc->idle_td) {
-        kfree(hc->global_qh);
-        kfree(hc->frame_list);
-        return -1;
-    }
+    hc->idle_td = (struct uhci_td *)((uint8_t *)hc->global_qh + 32);
     // 初始化空闲 TD（不活动）
     memset(hc->idle_td, 0, sizeof(struct uhci_td));
     hc->idle_td->link = UHCI_PTR_TERM;               // 终止
@@ -222,9 +272,9 @@ static int uhci_hw_init(struct uhci_controller *hc) {
     memset(hc->global_qh, 0, sizeof(struct uhci_qh));
     hc->global_qh->horiz_link = UHCI_PTR_TERM;       // 水平链表终止
     clflush(hc->global_qh);
-    hc->idle_td_phy = hc->global_qh->vert_link   = (uint32_t)mem_linear2phy_get((uint64_t)hc->idle_td,(uint64_t)vir_ptable4); // 指向空闲 TD（不加 Q 位）
+    hc->idle_td_phy = hc->global_qh->vert_link = (uint32_t)(schedule_phy + 32);
     // 将所有帧列表项指向 global_qh（带 Q 位）
-    uint32_t qh_phys = (uint32_t)mem_linear2phy_get((uint64_t)hc->global_qh,(uint64_t)vir_ptable4) | UHCI_PTR_QH;
+    uint32_t qh_phys = (uint32_t)schedule_phy | UHCI_PTR_QH;
     for (int i = 0; i < UHCI_FRAMES; i++) {
         hc->frame_list->link[i] = qh_phys;
     }
@@ -232,16 +282,15 @@ static int uhci_hw_init(struct uhci_controller *hc) {
     // === 新增结束 ===
 
     // 设置帧列表基址
-    io_outdword(io + UHCI_FLBASEADD, (uint32_t)(uintptr_t)easy_linear2phy(hc->frame_list));
+    io_outdword(io + UHCI_FLBASEADD, (uint32_t)frame_phy);
 
     io_outword(io + UHCI_USBCMD, CMD_MAX64 | CMD_CF | CMD_RUN);
     
     if (uhci_wait_running(io) != 0) {
         if (uhci_stop_after_failed_start(io) != 0)
             return -2; // 可能仍在 DMA，不能释放帧列表和 TD/QH
-        kfree(hc->idle_td);
-        kfree(hc->global_qh);
-        kfree(hc->frame_list);
+        free_n_pages_4k(1, schedule_phy);
+        free_n_pages_4k(1, frame_phy);
         return -1;
     }
 
@@ -335,6 +384,30 @@ static void uhci_note_failed_address(struct usb_device *dev)
                   dev->address, *slot);
     else
         *slot = dev->address;
+}
+
+static int uhci_capacity_command_retry(struct usb_device *dev, uint8_t *cdb,
+                                        uint8_t cdb_length, uint8_t *data,
+                                        uint8_t data_length)
+{
+    for (int attempt = 0; attempt < 5; attempt++) {
+        memset(data, 0, data_length);
+        int ret = uhci_submit_scsi_command(dev, cdb, cdb_length,
+                                            data, data_length, 1, NULL);
+        if (ret == 0) return 0;
+        if (ret != USB_BOT_COMMAND_FAILED) return -1;
+        uint8_t sense_cdb[6] = {0x03, 0, 0, 0, 18, 0};
+        uint8_t sense[18] = {0};
+        if (uhci_submit_scsi_command(dev, sense_cdb, 6, sense,
+                                      sizeof(sense), 1, NULL) != 0)
+            return -1;
+        wb_printf("[ UHCI  ] READ CAPACITY sense addr %d key=%#x asc=%#x ascq=%#x\n",
+                  dev->address, sense[2] & 0x0f, sense[12], sense[13]);
+        if (!usb_scsi_sense_retryable(sense) || attempt == 4)
+            return -1;
+        mdelay(100);
+    }
+    return -1;
 }
 
 static struct usb_device *uhci_enumerate_device(struct uhci_controller *hc,
@@ -542,23 +615,37 @@ static struct usb_device *uhci_enumerate_device(struct uhci_controller *hc,
     }
 
     // 10. 读取大小
-    uint8_t cdb10[10] = {0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    uint8_t capacity_data[8];  // 返回 8 字节数据
-
-    ret = uhci_submit_scsi_command(dev, cdb10, 10, capacity_data, 8, 1, NULL);
-    if (ret < 0) {
-        wb_printf("[ UHCI  ] READ CAPACITY failed: address %d ret=%d\n",
-                  dev->address, ret);
-        goto failed;
-    }
-
-    if (usb_scsi_capacity10_512(capacity_data, &dev->block_count) != 0) {
-        wb_printf("[ UHCI  ] unsupported READ CAPACITY: address %d\n",
+    uint8_t cdb10[10] = {0x25};
+    uint8_t capacity10[8];
+    if (uhci_capacity_command_retry(dev, cdb10, sizeof(cdb10), capacity10,
+                                     sizeof(capacity10)) != 0) {
+        wb_printf("[ UHCI  ] READ CAPACITY(10) failed: address %d\n",
                   dev->address);
         goto failed;
     }
+    if (capacity10[0] == 0xff && capacity10[1] == 0xff &&
+        capacity10[2] == 0xff && capacity10[3] == 0xff) {
+        uint8_t cdb16[16] = {0x9e, 0x10};
+        uint8_t capacity16[32];
+        cdb16[13] = sizeof(capacity16);
+        if (uhci_capacity_command_retry(dev, cdb16, sizeof(cdb16),
+                                         capacity16, sizeof(capacity16)) != 0 ||
+            usb_scsi_capacity16_512(capacity16, &dev->block_count) != 0 ||
+            dev->block_count <= UINT32_MAX) {
+            wb_printf("[ UHCI  ] READ CAPACITY(16) failed: address %d\n",
+                      dev->address);
+            goto failed;
+        }
+    } else {
+        uint32_t blocks;
+        if (usb_scsi_capacity10_512(capacity10, &blocks) != 0) {
+            wb_printf("[ UHCI  ] unsupported READ CAPACITY: address %d\n",
+                      dev->address);
+            goto failed;
+        }
+        dev->block_count = blocks;
+    }
     dev->block_size = 512;
-
     return dev;
 
 failed:
@@ -584,24 +671,42 @@ int init_uhci_controller(uint8_t bus, uint8_t dev, uint8_t func) {
     return 0;
 }
 
-static int uhci_block_read(struct block_device* dev,uint64_t lba,uint32_t count,void* buffer){
+static int uhci_block_rw(struct block_device *dev, uint64_t lba,
+                          uint32_t count, void *buffer, int write)
+{
+    if (!count) return 0;
+    if (!buffer || lba >= dev->total_blocks ||
+        count > dev->total_blocks - lba) return -1;
     struct usb_device *udev = dev->private_data;
-    return uhci_submit_rw_request(udev,0,lba,count,buffer);
+    uint32_t done = 0;
+    while (done < count) {
+        uint32_t chunk = count - done > UHCI_RW_CHUNK_BLOCKS ?
+                         UHCI_RW_CHUNK_BLOCKS : count - done;
+        if (uhci_submit_rw_request(udev, write, lba + done, chunk,
+                                   (uint8_t *)buffer + (size_t)done * 512) != 0)
+            return -1;
+        done += chunk;
+    }
+    return 0;
+}
+
+static int uhci_block_read(struct block_device* dev,uint64_t lba,uint32_t count,void* buffer){
+    return uhci_block_rw(dev, lba, count, buffer, 0);
 }
 
 static int uhci_block_write(struct block_device* dev,uint64_t lba,uint32_t count,const void* buffer){
-    struct usb_device *udev = dev->private_data;
-    return uhci_submit_rw_request(udev,1,lba,count,(void *)buffer);
+    return uhci_block_rw(dev, lba, count, (void *)buffer, 1);
 }
 
 static int uhci_register_block_device(struct usb_device *udev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
     if (!bdev) return -1;
-    bdev->total_blocks = (uint64_t)udev->block_count;
+    bdev->total_blocks = udev->block_count;
     bdev->block_size = 512;
     bdev->private_data = udev;
     bdev->type = BLOCK_DISK;
+    bdev->removable_usb = 1;
 
     bdev->read  = uhci_block_read;
     bdev->write = uhci_block_write;
@@ -869,10 +974,11 @@ void uhci_initial_scan(void) {
     }
 }
 
-static void uhci_poll_root_ports(struct uhci_controller *hc)
+static void uhci_poll_root_ports(struct uhci_controller *hc, bool allow_attach)
 {
     for (int port = 0; port < hc->port_num; port++) {
         uint16_t status = uhci_port_read(hc->io_base, port);
+        if (!(status & PORT_CCS)) hc->root_parked[port] = 0;
         if (!(status & PORT_CCS))
             uhci_release_failed_address(hc,
                                          &hc->root_failed_address[port]);
@@ -892,7 +998,8 @@ static void uhci_poll_root_ports(struct uhci_controller *hc)
         if (status & (PORT_CSC | PORT_PEC))
             uhci_port_write(hc->io_base, port,
                             status | PORT_CSC | PORT_PEC);
-        if (hc->ports[port] || !(status & PORT_CCS) || (status & PORT_LS))
+        if (!allow_attach || hc->ports[port] || hc->root_parked[port] ||
+            !(status & PORT_CCS) || (status & PORT_LS))
             continue;
         uint64_t now = atomic_64_read(&wall_clock_ticks);
         if (now < hc->root_retry_after[port])
@@ -914,7 +1021,8 @@ static void uhci_poll_root_ports(struct uhci_controller *hc)
     }
 }
 
-static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
+static void uhci_poll_hub(struct usb_device *hub, unsigned depth,
+                          bool allow_attach)
 {
     if (depth >= 4)
         return;
@@ -944,7 +1052,8 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
     if (fallback_due)
         hub->hub_status_poll_after = now + CLOCK_FREQ;
 
-    bool force_scan = fallback_due || (was_polling && changed > 0);
+    bool force_scan = allow_attach || fallback_due ||
+                      (was_polling && changed > 0);
     if (hub->hub_status_uncertain ||
         force_scan || (changed > 0 && (bitmap[0] & 1u))) {
         uint16_t status = 0, change = 0;
@@ -1031,6 +1140,7 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
                              USB_HUB_FEAT_C_OVER_CURRENT) != 0)
             continue;
         if (!(status & USB_HUB_PORT_CONNECTION)) {
+            hub->hub_parked[index] = 0;
             uhci_release_failed_address(hub->hc,
                                          &hub->hub_failed_address[index]);
             uhci_release_retired_addresses(hub->hc,
@@ -1044,6 +1154,14 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
             continue;
         }
         if (hub->children[index]) {
+            hub->hub_retry_after[index] = 0;
+            continue;
+        }
+        if (hub->hub_parked[index]) {
+            hub->hub_retry_after[index] = now + CLOCK_FREQ;
+            continue;
+        }
+        if (!allow_attach) {
             hub->hub_retry_after[index] = 0;
             continue;
         }
@@ -1109,7 +1227,7 @@ static void uhci_poll_hub(struct usb_device *hub, unsigned depth)
     for (uint8_t port = 0; port < hub->hub_ports; port++) {
         struct usb_device *child = hub->children[port];
         if (child && child->is_hub)
-            uhci_poll_hub(child, depth + 1);
+            uhci_poll_hub(child, depth + 1, allow_attach);
     }
 }
 
@@ -1148,18 +1266,81 @@ static bool uhci_retire_failed_controller(struct uhci_controller *hc)
     return true;
 }
 
+/* Only the topology thread traverses and replaces these device links. */
+static enum usb_unplug_result uhci_unplug_device(
+    struct usb_device **link, uint8_t retired[UHCI_ADDRESS_BITMAP_BYTES],
+    uint8_t *parked, uint64_t disk_id)
+{
+    struct usb_device *dev = *link;
+    if (!dev) return USB_UNPLUG_NOT_FOUND;
+    if (dev->disk && dev->disk->id == disk_id) {
+        block_device_t *disk = dev->disk;
+        struct uhci_controller *hc = dev->hc;
+        if (hc->failed) return USB_UNPLUG_FAILED;
+        block_get(disk); /* Unpublish may release the registering owner. */
+        if (block_disk_prepare_unplug(disk) != 0) {
+            block_put(disk);
+            return USB_UNPLUG_FAILED;
+        }
+        *parked = 1;
+        int detached = uhci_detach_device(dev, retired);
+        if (detached == 0) *link = NULL;
+        enum usb_unplug_result result = detached == 0 &&
+            (!hc->failed ||
+             (io_inword(hc->io_base + UHCI_USBSTS) & STS_HCHALTED)) ?
+            USB_UNPLUG_SAFE : USB_UNPLUG_FAILED;
+        block_put(disk);
+        return result;
+    }
+    for (uint8_t port = 0; port < dev->hub_ports; port++) {
+        enum usb_unplug_result result = uhci_unplug_device(
+            &dev->children[port], dev->hub_retired_addresses[port],
+            &dev->hub_parked[port], disk_id);
+        if (result != USB_UNPLUG_NOT_FOUND) return result;
+    }
+    return USB_UNPLUG_NOT_FOUND;
+}
+
+static enum usb_unplug_result uhci_manual_unplug(uint64_t disk_id)
+{
+    struct uhci_controller *hc;
+    list_for_each_entry(hc, &uhci_controllers, uhci_controller_list)
+        for (int port = 0; port < hc->port_num; port++) {
+            enum usb_unplug_result result = uhci_unplug_device(
+                &hc->ports[port], hc->root_retired_addresses[port],
+                &hc->root_parked[port], disk_id);
+            if (result != USB_UNPLUG_NOT_FOUND) return result;
+        }
+    return USB_UNPLUG_NOT_FOUND;
+}
+
 void uhci_topology_thread(void)
 {
+    uint64_t scanned = 0;
+    uint64_t unplug_seen = 0;
     while (1) {
+        uint64_t unplug = usb_unplug_generation();
+        if (unplug != unplug_seen) {
+            enum usb_unplug_result result =
+                uhci_manual_unplug(usb_unplug_disk_id());
+            usb_unplug_finished(USB_SCAN_UHCI, unplug, result);
+            unplug_seen = unplug;
+        }
+        uint64_t requested = usb_scan_generation(USB_SCAN_UHCI);
+        bool allow_attach = requested != scanned;
         struct uhci_controller *hc;
         list_for_each_entry(hc, &uhci_controllers, uhci_controller_list) {
             if (uhci_retire_failed_controller(hc)) continue;
-            uhci_poll_root_ports(hc);
+            uhci_poll_root_ports(hc, allow_attach);
             for (int port = 0; port < hc->port_num; port++) {
                 struct usb_device *dev = hc->ports[port];
                 if (dev && dev->is_hub)
-                    uhci_poll_hub(dev, 0);
+                    uhci_poll_hub(dev, 0, allow_attach);
             }
+        }
+        if (allow_attach) {
+            scanned = requested;
+            usb_scan_finished(USB_SCAN_UHCI, scanned);
         }
         mdelay(10);
     }
@@ -1173,7 +1354,7 @@ static int uhci_submit_control_request(struct uhci_controller *hc, uint8_t dev_a
         (max_packet != 8 && max_packet != 16 &&
          max_packet != 32 && max_packet != 64))
         return -1;
-    uhci_request_t *req = kmalloc(sizeof(uhci_request_t));
+    uhci_request_t *req = uhci_alloc_request();
     if (!req) return -1;
 
     memset(req, 0, sizeof(uhci_request_t));
@@ -1189,7 +1370,7 @@ static int uhci_submit_control_request(struct uhci_controller *hc, uint8_t dev_a
     init_wait_queue(&req->wq);
 
     if (uhci_enqueue_request(hc, req) != 0) {
-        kfree(req);
+        uhci_free_request(req);
         return -1;
     }
 
@@ -1198,7 +1379,7 @@ static int uhci_submit_control_request(struct uhci_controller *hc, uint8_t dev_a
     /* Control callers receive the actual data length, or a negative error. */
     int status = req->status < 0 ? req->status :
                  (int)req->control.actual_length;
-    kfree(req);
+    uhci_free_request(req);
     return status;
 }
 
@@ -1208,7 +1389,7 @@ int uhci_hub_status_once(usb_device_t *hub, uint8_t *buffer, uint8_t length)
         length > hub->hub_interrupt_packet ||
         length > UHCI_BOUNCE_PACKET_MAX)
         return -1;
-    uhci_request_t *req = kmalloc(sizeof(*req));
+    uhci_request_t *req = uhci_alloc_request();
     if (!req) return -1;
     memset(req, 0, sizeof(*req));
     req->type = UHCI_REQ_INTERRUPT_IN;
@@ -1220,7 +1401,7 @@ int uhci_hub_status_once(usb_device_t *hub, uint8_t *buffer, uint8_t length)
 
     struct uhci_controller *hc = hub->hc;
     if (uhci_enqueue_request(hc, req) != 0) {
-        kfree(req);
+        uhci_free_request(req);
         return -1;
     }
     sleep_on_locked(&req->wq);
@@ -1228,7 +1409,7 @@ int uhci_hub_status_once(usb_device_t *hub, uint8_t *buffer, uint8_t length)
     int status = req->status == 0 ? req->interrupt.actual_length : req->status;
     if (status >= 0)
         hub->hub_interrupt_toggle ^= 1;
-    kfree(req);
+    uhci_free_request(req);
     return status;
 }
 
@@ -1277,20 +1458,21 @@ static int uhci_bot_complete(struct usb_device *dev, uhci_request_t *req,
         else
             dev->bulk_in_toggle = dev->bulk_out_toggle = 0;
     }
-    return result;
+    return transport_status != 0 ? USB_BOT_TRANSPORT_FAILED : result;
 }
 
 static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lba, uint32_t count, void *buffer) {
     if (count == 0) return 0;
-    if (!buffer || count > 65535 || lba > UINT32_MAX ||
-        lba + count > dev->block_count) return -1;
+    if (!buffer || count > UHCI_RW_CHUNK_BLOCKS ||
+        lba >= dev->block_count ||
+        count > dev->block_count - lba) return -1;
     mutex_lock(&dev->bot_lock);
     if (dev->bot_reset_required) {
         mutex_unlock(&dev->bot_lock);
         return -1;
     }
     struct uhci_controller *hc = dev->hc;
-    uhci_request_t *req = kmalloc(sizeof(uhci_request_t));
+    uhci_request_t *req = uhci_alloc_request();
     if (!req) {
         mutex_unlock(&dev->bot_lock);
         return -1;
@@ -1309,18 +1491,19 @@ static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lb
 
     init_wait_queue(&req->wq);
 
-    // READ/WRITE(10) 使用 32 位 LBA 和 16 位块数。
-    uint8_t cdb[10] = {0};
-    cdb[0] = write ? 0x2A : 0x28;
-    cdb[2] = lba >> 24; cdb[3] = lba >> 16;
-    cdb[4] = lba >> 8; cdb[5] = lba;
-    cdb[7] = count >> 8; cdb[8] = count;
+    uint8_t cdb[16], cdb_length;
+    if (usb_scsi_rw_cdb(cdb, &cdb_length, lba, count, write) != 0) {
+        uhci_free_request(req);
+        mutex_unlock(&dev->bot_lock);
+        return -1;
+    }
     uint32_t tag = atomic_inc_return(&hc->next_tag);
-    usb_bot_make_cbw(req->bulk.cbw, tag, count * 512, 0, !write, cdb, 10);
+    usb_bot_make_cbw(req->bulk.cbw, tag, count * 512, 0, !write,
+                     cdb, cdb_length);
 
     // ----- 将请求加入控制器队列并等待完成 -----
     if (uhci_enqueue_request(hc, req) != 0) {
-        kfree(req);
+        uhci_free_request(req);
         mutex_unlock(&dev->bot_lock);
         return -1;
     }
@@ -1328,7 +1511,7 @@ static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lb
     sleep_on_locked(&req->wq);      // 等待请求完成
 
     int status = uhci_bot_complete(dev, req, uhci_bot_control, dev);
-    kfree(req);
+    uhci_free_request(req);
     mutex_unlock(&dev->bot_lock);
     return status;
 }
@@ -1336,17 +1519,17 @@ static int uhci_submit_rw_request(struct usb_device *dev, int write, uint64_t lb
 static int uhci_submit_scsi_command(struct usb_device *dev, uint8_t *cdb, int cdb_len,void *data, int data_len, int dir,uhci_request_t **tmp)  // dir: 1=IN, 0=OUT
 {
     if (!cdb || cdb_len < 1 || cdb_len > 16 || data_len < 0 ||
-        (data_len && !data)) return -1;
+        (data_len && !data)) return USB_BOT_TRANSPORT_FAILED;
     mutex_lock(&dev->bot_lock);
     if (dev->bot_reset_required) {
         mutex_unlock(&dev->bot_lock);
-        return -1;
+        return USB_BOT_TRANSPORT_FAILED;
     }
     struct uhci_controller *hc = dev->hc;
-    uhci_request_t *req = kmalloc(sizeof(uhci_request_t));
+    uhci_request_t *req = uhci_alloc_request();
     if (!req) {
         mutex_unlock(&dev->bot_lock);
-        return -1;
+        return USB_BOT_TRANSPORT_FAILED;
     }
 
     memset(req, 0, sizeof(uhci_request_t));
@@ -1370,9 +1553,9 @@ static int uhci_submit_scsi_command(struct usb_device *dev, uint8_t *cdb, int cd
 
     // 将请求加入队列
     if (uhci_enqueue_request(hc, req) != 0) {
-        kfree(req);
+        uhci_free_request(req);
         mutex_unlock(&dev->bot_lock);
-        return -1;
+        return USB_BOT_TRANSPORT_FAILED;
     }
 
     sleep_on_locked(&req->wq);   // 等待完成
@@ -1381,7 +1564,7 @@ static int uhci_submit_scsi_command(struct usb_device *dev, uint8_t *cdb, int cd
     if (tmp)
         *tmp = req;
     else
-        kfree(req);
+        uhci_free_request(req);
     mutex_unlock(&dev->bot_lock);
     return status;
 }
@@ -1400,23 +1583,12 @@ static int uhci_build_control_request(uhci_request_t *req) {
 
     req->page_num = (td_count + NUM_OF_TD_IN_4K_PAGE - 1) /
                     NUM_OF_TD_IN_4K_PAGE;
-    uint64_t td_phy = alloc_n_pages_4k(req->page_num);
+    uint64_t td_phy = alloc_n_pages_4k_dma32(req->page_num);
     if (!td_phy) return -1;
-    if (td_phy + (req->page_num << 12) - 1 > 0xffffffffULL) {
-        free_n_pages_4k(req->page_num, td_phy);
-        return -1;
-    }
     req->control.dma_pages = (len + 8 + 4095) / 4096;
-    req->control.dma_phy = alloc_n_pages_4k(req->control.dma_pages);
+    req->control.dma_phy = alloc_n_pages_4k_dma32(req->control.dma_pages);
     if (!req->control.dma_phy) {
         free_n_pages_4k(req->page_num, td_phy);
-        return -1;
-    }
-    if (req->control.dma_phy +
-        (req->control.dma_pages << 12) - 1 > 0xffffffffULL) {
-        free_n_pages_4k(req->control.dma_pages, req->control.dma_phy);
-        free_n_pages_4k(req->page_num, td_phy);
-        req->control.dma_phy = 0;
         return -1;
     }
     struct uhci_td *tds = easy_phy2linear(td_phy);
@@ -1466,19 +1638,10 @@ static int uhci_build_interrupt_request(uhci_request_t *req)
         req->interrupt.length > UHCI_BOUNCE_PACKET_MAX)
         return -1;
 
-    uint64_t td_phy = alloc_n_pages_4k(1);
+    uint64_t td_phy = alloc_n_pages_4k_dma32(1);
     if (!td_phy) return -1;
-    if (td_phy + 4095 > 0xffffffffULL) {
-        free_n_pages_4k(1, td_phy);
-        return -1;
-    }
-    uint64_t dma_phy = alloc_n_pages_4k(1);
+    uint64_t dma_phy = alloc_n_pages_4k_dma32(1);
     if (!dma_phy) {
-        free_n_pages_4k(1, td_phy);
-        return -1;
-    }
-    if (dma_phy + 4095 > 0xffffffffULL) {
-        free_n_pages_4k(1, dma_phy);
         free_n_pages_4k(1, td_phy);
         return -1;
     }
@@ -1518,6 +1681,9 @@ static int uhci_build_request(uhci_request_t *req) {
         }else{
             data_len = (int)req->bulk.data_len;
         }
+        if (data_len < 0 || data_len > UHCI_RW_CHUNK_BLOCKS * 512 ||
+            (data_len && !req->bulk.buffer))
+            return -1;
         int dir = req->bulk.write ? 0 : 1;
         req->bulk.data_expected_bytes = data_len;
         req->bulk.short_data_bytes = 0;
@@ -1531,9 +1697,25 @@ static int uhci_build_request(uhci_request_t *req) {
         int td_count = (remaining + max_packet - 1) / max_packet; // 需要的数据 TD 数量
         req->page_num = (td_count + 2 + NUM_OF_TD_IN_4K_PAGE - 1) / NUM_OF_TD_IN_4K_PAGE;
 
-        uint64_t phy_mem = alloc_n_pages_4k(req->page_num);
+        uint64_t phy_mem = alloc_n_pages_4k_dma32(req->page_num);
         if (!phy_mem)
             return -1;
+        if (data_len && uhci_data_uses_high_memory(
+                (uint64_t)req->bulk.buffer, req->bulk.cr3, data_len)) {
+            req->bulk.dma_pages = (data_len + 4095) / 4096;
+            req->bulk.dma_phy = alloc_n_pages_4k_dma32(req->bulk.dma_pages);
+            if (!req->bulk.dma_phy) {
+                free_n_pages_4k(req->page_num, phy_mem);
+                return -1;
+            }
+            void *dma = easy_phy2linear(req->bulk.dma_phy);
+            if (req->bulk.write)
+                uhci_copy_user_packet((uint64_t)req->bulk.buffer,
+                                      req->bulk.cr3, dma, data_len, false);
+            else
+                memset(dma, 0, data_len);
+            clflush_range(dma, data_len);
+        }
         uint64_t vir_mem = (uint64_t)easy_phy2linear(phy_mem);
         memset((void *)vir_mem, 0, req->page_num << 12);
 
@@ -1557,11 +1739,16 @@ static int uhci_build_request(uhci_request_t *req) {
 
             td_data->ctrl_status = TD_CTL_NORMAL_BULK_USE;
             td_data->packed_header = TD_PH(chunk,toggle,bulk_ep,pid,dev_addr);
-            uint64_t data_va = (uint64_t)req->bulk.buffer + (data_len - remaining);
-            if (uhci_prepare_data_td(req, td_data, data_va, chunk) != 0) {
-                uhci_release_bounces(req, false);
-                free_n_pages_4k(req->page_num, phy_mem);
-                return -1;
+            uint32_t data_offset = data_len - remaining;
+            if (req->bulk.dma_phy) {
+                td_data->buffer = (uint32_t)(req->bulk.dma_phy + data_offset);
+            } else {
+                uint64_t data_va = (uint64_t)req->bulk.buffer + data_offset;
+                if (uhci_prepare_data_td(req, td_data, data_va, chunk) != 0) {
+                    uhci_release_bounces(req, false);
+                    free_n_pages_4k(req->page_num, phy_mem);
+                    return -1;
+                }
             }
             prev_td->link = (uint32_t)(uintptr_t)easy_linear2phy(td_data);
             

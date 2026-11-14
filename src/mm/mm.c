@@ -159,15 +159,17 @@ uint64_t alloc_page_4k(void)
 }
 
 /// @return 正常的话返回获取到的地址，没有找到就返回0
-static uint64_t __alloc_n_pages_4k_locked(uint32_t n)
+static uint64_t __alloc_n_pages_4k_locked(uint32_t n, uint64_t end_addr)
 {
     if (n == 0)
         return 0;
     for (uint32_t i = 0; i < mm.npai; i++) {
         if (pais[i].fpp >= n) {
+            uint64_t end_page = pais[i].epa < end_addr ?
+                                pais[i].epa >> 12 : end_addr >> 12;
             uint64_t ret;
             uint32_t m = 0;
-            for (uint64_t j = pais[i].nfpa >> 12; j < pais[i].epa >> 12; j++) {
+            for (uint64_t j = pais[i].nfpa >> 12; j < end_page; j++) {
                 if (!_mrt_start[j]) {
                     if (!m)
                         ret = j;
@@ -196,7 +198,14 @@ static uint64_t __alloc_n_pages_4k_locked(uint32_t n)
 
 uint64_t alloc_n_pages_4k(uint32_t n){
     spin_lock(&mm.lock);
-    uint64_t phy_addr = __alloc_n_pages_4k_locked(n);
+    uint64_t phy_addr = __alloc_n_pages_4k_locked(n, UINT64_MAX);
+    spin_unlock(&mm.lock);
+    return phy_addr;
+}
+
+uint64_t alloc_n_pages_4k_dma32(uint32_t n){
+    spin_lock(&mm.lock);
+    uint64_t phy_addr = __alloc_n_pages_4k_locked(n, UINT64_C(0x100000000));
     spin_unlock(&mm.lock);
     return phy_addr;
 }

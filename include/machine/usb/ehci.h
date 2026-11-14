@@ -260,6 +260,7 @@ typedef struct ehci_controller {
     uint8_t root_failed_address[16];
     uint8_t root_retired_addresses[16][16]; /* 128 address bits per port */
     uint64_t root_retry_after[16];
+    uint8_t root_parked[16]; /* manual unplug: wait for disconnect */
 
     atomic_t next_tag;
 
@@ -300,6 +301,7 @@ typedef struct ehci_request {
             int data_len;
             int dir;
             uint32_t actual_length;          // qTD 数据阶段实收字节数
+            uint64_t dma_phy;                 // 控制数据的 DMA32 暂存页
         } control;
         struct {
             int write;                       // 数据方向：0=主机到设备（OUT），1=设备到主机（IN）
@@ -316,6 +318,8 @@ typedef struct ehci_request {
             uint8_t phase_switching;
             uint64_t phase_switch_started_ticks;
             uint64_t cr3;                        // 进程页表（用于地址转换）
+            uint64_t dma_phy;                    // 高物理页时的 DMA32 数据区
+            uint32_t dma_pages;
 
             int phase;                           // 当前阶段：0=CBW, 1=DATA, 2=CSW, 3=已完成
             struct {
@@ -354,6 +358,7 @@ typedef struct ehci_device {
     bool hub_status_polling; /* interrupt endpoint failed; poll via control */
     uint64_t hub_status_poll_after;
     uint64_t hub_retry_after[USB_HUB_MAX_PORTS];
+    uint8_t hub_parked[USB_HUB_MAX_PORTS];
     uint8_t hub_failed_address[USB_HUB_MAX_PORTS];
     uint8_t hub_retired_addresses[USB_HUB_MAX_PORTS][16];
     struct ehci_controller *hc;
@@ -365,7 +370,7 @@ typedef struct ehci_device {
     struct ehci_qh *qh_bulk_out;      // 批量输出端点 QH
     uint64_t qh_bulk_out_phy;
 
-    uint32_t block_count;
+    uint64_t block_count;
     uint32_t block_size;
     uint16_t max_packet_size;          // 控制端点最大包长
     uint16_t bulk_in_packet;

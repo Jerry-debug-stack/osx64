@@ -8,6 +8,8 @@
 
 #define USB_BOT_COMMAND_FAILED -1
 #define USB_BOT_RESET_REQUIRED -2
+/* Host submission/transport failed without a valid CSW; do not request sense. */
+#define USB_BOT_TRANSPORT_FAILED -8
 
 int usb_bot_make_cbw(uint8_t cbw[USB_BOT_CBW_LENGTH], uint32_t tag,
                      uint32_t transfer_length, uint8_t lun, int data_in,
@@ -22,9 +24,14 @@ int usb_bot_check_csw_fields(uint32_t tag, uint32_t expected_bytes,
                               const uint8_t csw[USB_BOT_CSW_LENGTH],
                               uint8_t actual_length);
 
-/* Current block driver supports only 512-byte sectors and READ(10)'s range. */
+/* Capacity parsers keep the current 512-byte logical-block requirement. */
 int usb_scsi_capacity10_512(const uint8_t response[8],
                             uint32_t *block_count);
+int usb_scsi_capacity16_512(const uint8_t response[32],
+                            uint64_t *block_count);
+/* Select READ/WRITE(10) or (16) without truncating the addressed range. */
+int usb_scsi_rw_cdb(uint8_t cdb[16], uint8_t *cdb_length,
+                    uint64_t lba, uint32_t count, int write);
 
 /* Fixed-format REQUEST SENSE: retry only transient attention/readiness. */
 int usb_scsi_sense_retryable(const uint8_t response[18]);
