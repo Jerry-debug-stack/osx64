@@ -2227,7 +2227,9 @@ int sys_uuid_config(char *path, char uuid[37], bool read){
     partition_t *part = dev->inode->private_data;
     if (part->device.type != BLOCK_PARTITION)
         goto out_put_dev;
-    if (part->mounted_sb != NULL)
+    /* Reading the cached UUID is safe while mounted; changing the on-disk
+     * superblock UUID would leave the mounted filesystem's identity stale. */
+    if (!read && part->mounted_sb != NULL)
         goto out_put_dev;
     if (read){
         if (part->uuid){

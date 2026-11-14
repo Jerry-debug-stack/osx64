@@ -4,6 +4,7 @@
 #include "ustring.h"
 #include "sysapi.h"
 #include "uconst.h"
+#include "uinput.h"
 
 // 缓冲区大小（窗口大小）
 #define BUF_SIZE 256
@@ -17,16 +18,20 @@ static int dirty;                     // 是否已修改
 
 // 读取一行用户输入（动态分配，调用者需free）
 static char *read_line(void) {
+    static input_line_reader_t reader = {.fd = 0};
     char *line = (char *)malloc(BUF_SIZE);
     if (!line) return NULL;
-
-    int ret = read(0, line, BUF_SIZE - 1);
-    if (ret <= 0) {
+    for (;;) {
+        int ret = input_line_next(&reader, line, BUF_SIZE);
+        if (ret == INPUT_LINE_INVALID || ret == INPUT_LINE_TTY_OVERFLOW) {
+            printf("input line too long or contains NUL\n: ");
+            continue;
+        }
+        if (ret == INPUT_LINE_READY)
+            return line;
         free(line);
         return NULL;
     }
-    line[ret] = '\0';
-    return line;
 }
 
 // 将当前缓冲区内容写回文件

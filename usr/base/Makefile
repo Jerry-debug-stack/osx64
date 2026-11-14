@@ -14,6 +14,10 @@ $(eval $(call user_program,rm,usr/base/rm.c,os/rm,base))
 $(eval $(call user_program,mv,usr/base/mv.c,os/mv,base))
 $(eval $(call user_program,file_info,usr/base/file_info.c,os/file_info,base))
 $(eval $(call user_program,cp,usr/base/cp.c,os/cp,base))
+$(eval $(call user_program,sync,usr/base/sync.c,os/sync,base))
+$(eval $(call user_program,truncate,usr/base/truncate.c,os/truncate,base))
+$(eval $(call user_program,reboot,usr/base/reboot.c,os/reboot,base))
+$(eval $(call user_program,poweroff,usr/base/poweroff.c,os/poweroff,base))
 
 # Preset-specific installed data does not require relinking the commands.
 $(STAGE_P1)/os/etc/base-version: usr/base/Makefile $(PRESET_FILE) $(STAGE_READY)

@@ -14,19 +14,32 @@ int main(char *argv[])
         printf("Open failed\n");
         exit(1);
     }
-    char buffer[129];
-    int size = read(fd, buffer, 128);
-    if (size < 0) {
-        printf("read failed\n");
-        close(fd);
-        exit(1);
+    char buffer[512];
+    int has_content = 0;
+    for (;;) {
+        ssize_t size = read(fd, buffer, sizeof(buffer));
+        if (size < 0) {
+            printf("read failed\n");
+            close(fd);
+            exit(1);
+        }
+        if (size == 0)
+            break;
+        if (!has_content) {
+            printf("content:\n");
+            has_content = 1;
+        }
+        for (ssize_t sent = 0; sent < size;) {
+            ssize_t written = write(1, buffer + sent, (size_t)(size - sent));
+            if (written <= 0) {
+                printf("write failed\n");
+                close(fd);
+                exit(1);
+            }
+            sent += written;
+        }
     }
-    if (size > 0) {
-        buffer[size] = '\0';
-        printf("content:\n%s\n", buffer);
-    } else {
-        printf("\n");
-    }
+    printf("\n");
     close(fd);
     exit(0);
 }

@@ -5,6 +5,9 @@
 #define USER_IO_MAX_BYTES   (64UL * 1024 * 1024)
 #define USER_PATH_MAX_BYTES 4096
 
+/* A canonical PTY read reports a discarded overlong input line. */
+#define TTY_READ_LINE_TOO_LONG (-2)
+
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2

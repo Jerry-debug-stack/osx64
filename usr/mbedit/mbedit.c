@@ -3,6 +3,7 @@
 #include "uconst.h"
 #include "sysapi.h"
 #include "mem.h"
+#include "uinput.h"
 
 #define NULL ((void *)0)
 
@@ -81,20 +82,21 @@ static void print_parts(partition_t *parts) {
 }
 
 static char *read_line(void) {
+    static input_line_reader_t reader = {.fd = 0};
     char buf[256];
-    int n = read(0, buf, sizeof(buf) - 1);
-    if (n <= 0) return NULL;
-
-    if (n > 0 && buf[n-1] == '\n') {
-        buf[n-1] = '\0';
-    } else {
-        buf[n] = '\0';
+    for (;;) {
+        int result = input_line_next(&reader, buf, sizeof(buf));
+        if (result == INPUT_LINE_INVALID || result == INPUT_LINE_TTY_OVERFLOW) {
+            printf("input line too long or contains NUL\nmbr> ");
+            continue;
+        }
+        if (result != INPUT_LINE_READY)
+            return NULL;
+        char *line = (char*)malloc(strlen(buf) + 1);
+        if (!line) return NULL;
+        strcpy(line, buf);
+        return line;
     }
-
-    char *line = (char*)malloc(strlen(buf) + 1);
-    if (!line) return NULL;
-    strcpy(line, buf);
-    return line;
 }
 
 // ---------- 主程序 ----------

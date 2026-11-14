@@ -6,6 +6,7 @@
 #include "uprintf.h"
 #include "ustring.h"
 #include "sysapi.h"
+#include "uinput.h"
 
 // 行结构
 typedef struct line {
@@ -114,17 +115,20 @@ line_t *find_line_by_num(uint32_t num) {
 }
 
 char *read_line(void) {
+    static input_line_reader_t reader = {.fd = 0};
     char buf[256];
     while (1) {
-        int ret = read(0, buf, sizeof(buf) - 1);
-        if (ret > 0) {
-            buf[ret] = '\0';
-            char *line = malloc(ret + 1);
+        int ret = input_line_next(&reader, buf, sizeof(buf));
+        if (ret == INPUT_LINE_INVALID || ret == INPUT_LINE_TTY_OVERFLOW) {
+            printf("input line too long or contains NUL\n: ");
+            continue;
+        }
+        if (ret == INPUT_LINE_READY) {
+            char *line = malloc(strlen(buf) + 1);
             if (line) strcpy(line, buf);
             return line;
-        } else {
-            return NULL;
         }
+        return NULL;
     }
 }
 
@@ -352,10 +356,9 @@ int main(char *argv[]) {
     while (1) {
         printf(": ");
         char *cmd = read_line();
-        if (cmd) {
-            handle_command(cmd);
-            free(cmd);
-        }
+        if (!cmd) break;
+        handle_command(cmd);
+        free(cmd);
     }
     return 0;
 }

@@ -5,6 +5,7 @@
 #include "uprintf.h"
 #include "ustring.h"
 #include "shell_path.h"
+#include "uinput.h"
 
 #define MAX_ARGS (EXEC_MAX_ARGS + 1)
 #define MAX_INPUT_LENGTH 1024
@@ -21,34 +22,14 @@ typedef struct shell_function {
 } shell_function_t;
 
 static int bash_cd(char* argv[], int length);
-static int bash_mount(char* argv[], int length);
-static int bash_umount(char* argv[], int length);
 static int bash_setname(char* argv[], int length);
-static int bash_reboot(UNUSED char* argv[], int length);
-static int bash_poweroff(UNUSED char* argv[], int length);
 static int bash_exit(UNUSED char* argv[], int length);
-static int bash_sync(UNUSED char* argv[], int length);
-static int bash_uuid_read(char* argv[], int length);
-static int bash_uuid_write(char* argv[], int length);
-static int bash_truncate(char* argv[], int length);
-static int bash_scan(UNUSED char* argv[], int length);
-static int bash_unplug(char* argv[], int length);
 static int bash_path(char* argv[], int length);
 
 static shell_function_t functions[] = {
     { "cd", bash_cd },
-    { "mount", bash_mount },
-    { "umount", bash_umount },
     { "setname", bash_setname },
-    { "reboot", bash_reboot },
-    { "poweroff", bash_poweroff },
     { "exit", bash_exit },
-    { "sync", bash_sync },
-    { "truncate", bash_truncate },
-    { "uuid_read", bash_uuid_read },
-    { "uuid_write", bash_uuid_write },
-    { "scan", bash_scan },
-    { "unplug", bash_unplug },
     { "path", bash_path },
     { (void*)0, (void*)0 }
 };
@@ -56,17 +37,39 @@ static shell_function_t functions[] = {
 static int do_bash(struct command_line* cmd);
 static int parse_command(const char* input, struct command_line* cmd);
 static void free_command(struct command_line* cmd);
+static const char* skip_whitespace(const char* str);
 
 char* non_argv[] = { 0 };
 char name[64];
 static shell_path_t command_path;
 
-int main(UNUSED char* argv[])
+int main(char* argv[])
 {
     name[0] = 0;
-    char* buffer = malloc(1024);
-    char* path = malloc(256);
-    if (!buffer || !path) {
+    if (argv && argv[0] && argv[1]) {
+        printf("usage: bash [script]\n");
+        exit(1);
+    }
+    int script_fd = -1;
+    int input_fd = 0;
+    if (argv && argv[0]) {
+        script_fd = open(argv[0], O_RDONLY, 0);
+        if (script_fd < 0) {
+            printf("bash: cannot open script: %s\n", argv[0]);
+            exit(1);
+        }
+        input_fd = script_fd;
+    }
+    stat_t input_stat;
+    if (fstat(input_fd, &input_stat) < 0) {
+        printf("bash: cannot inspect input\n");
+        exit(1);
+    }
+    int interactive = script_fd < 0 &&
+                      (input_stat.mode & S_IFMT) == S_IFCHR;
+    char* buffer = malloc(MAX_INPUT_LENGTH);
+    char* path = interactive ? malloc(256) : NULL;
+    if (!buffer || (interactive && !path)) {
         printf("shell: out of memory\n");
         exit(1);
     }
@@ -74,29 +77,54 @@ int main(UNUSED char* argv[])
     if (shell_path_load(&command_path) != 0)
         printf("shell: settings unavailable; using PATH=%s\n",
                SHELL_PATH_DEFAULT);
-    buffer[1023] = 0;
+    input_line_reader_t reader = {
+        .fd = input_fd,
+        /* A child command may read the same redirected fd 0. */
+        .read_size = input_fd == 0 && !interactive ? 1 : 0,
+    };
     struct command_line cmd;
-    int ret;
+    int last_status = 0;
     while (1) {
-        getcwd(path, 256);
-        printf("[root %s %s]$", &name[0], path);
-        ret = read(0,buffer,1023);
-        while (ret < 0)
-        {
-            ret = read(0,buffer,1023);
+        if (interactive) {
+            if (getcwd(path, 256) < 0)
+                path[0] = '\0';
+            printf("[root %s %s]$", &name[0], path);
         }
-        buffer[ret] = '\0';
+        int ret = input_line_next(&reader, buffer, MAX_INPUT_LENGTH);
+        if (ret == INPUT_LINE_EOF)
+            break;
+        if (ret == INPUT_LINE_ERROR) {
+            printf("bash: input read failed\n");
+            last_status = 1;
+            break;
+        }
+        if (ret == INPUT_LINE_INVALID) {
+            printf("bash: input line too long or contains NUL\n");
+            last_status = 1;
+            continue;
+        }
+        if (ret == INPUT_LINE_TTY_OVERFLOW) {
+            printf("bash: terminal input line too long\n");
+            last_status = 1;
+            continue;
+        }
+        const char *first = skip_whitespace(buffer);
+        if (!*first || *first == '#')
+            continue;
         ret = parse_command(buffer, &cmd);
-        if (ret == -1)
+        if (ret == -1) {
             printf("syntax error!\n");
-        else {
-            ret = do_bash(&cmd);
-            if (ret != 0)
-                __asm__ __volatile__("nop" :::);
+            last_status = 1;
+        } else {
+            last_status = do_bash(&cmd);
         }
         free_command(&cmd);
     }
-    exit(0);
+    if (script_fd >= 0)
+        close(script_fd);
+    free(path);
+    free(buffer);
+    exit(last_status);
 }
 
 static int do_bash(struct command_line* cmd)
@@ -157,32 +185,6 @@ static int bash_cd(char* argv[], int length)
     }
 }
 
-static int bash_mount(char* argv[], int length)
-{
-    if (length == 2) {
-        int ret = mount(argv[0], argv[1]);
-        if (ret)
-            printf("target failed!\n");
-        return ret;
-    } else {
-        printf("mount [target] [mount_point]\nto mount the want things\n");
-        return -1;
-    }
-}
-
-static int bash_umount(char* argv[], int length)
-{
-    if (length == 1) {
-        int ret = umount(argv[0]);
-        if (ret)
-            printf("target failed!\n");
-        return ret;
-    } else {
-        printf("umount [target]\nto umount the things\n");
-        return -1;
-    }
-}
-
 static int bash_setname(char* argv[], int length)
 {
     if (length == 0) {
@@ -201,59 +203,6 @@ static int bash_setname(char* argv[], int length)
         printf("setname [name]\njust enter a name for this tty\n");
         return -1;
     }
-}
-
-static int bash_reboot(UNUSED char* argv[], int length)
-{
-    if (length == 0)
-        reboot(REBOOT_CMD_RESTART);
-    else
-        printf("reboot\nto restart your computer\n");
-    return -1;
-}
-
-static int bash_poweroff(UNUSED char* argv[], int length)
-{
-    if (length == 0)
-        reboot(REBOOT_CMD_POWER_OFF);
-    else
-        printf("poweroff\nto power off your computer\n");
-    return -1;
-}
-
-static int bash_sync(UNUSED char* argv[], int length){
-    if (length == 0){
-        int ret = sync();
-        if (ret < 0)
-            printf("sync: writeback failed\n");
-        return ret;
-    }else{
-        printf("sync\nwrite back filesystems and flush device caches\n");
-        return -1;
-    }
-}
-
-static int bash_scan(UNUSED char* argv[], int length)
-{
-    if (length != 0) {
-        printf("scan\nscan connected USB ports\n");
-        return -1;
-    }
-    int result = usb_scan();
-    printf(result == 0 ? "USB scan complete\n" : "USB scan timed out\n");
-    return result;
-}
-
-static int bash_unplug(char* argv[], int length)
-{
-    if (length != 1) {
-        printf("unplug /dev/sdX\nsafely detach an unmounted USB disk\n");
-        return -1;
-    }
-    int result = usb_unplug(argv[0]);
-    printf(result == 0 ? "USB disk safe to remove\n" :
-                         "USB disk busy or detach failed\n");
-    return result;
 }
 
 static int bash_path(char* argv[], int length)
@@ -285,56 +234,6 @@ static int bash_exit(UNUSED char* argv[], int length)
         printf("exit\nexit this bash\n");
     }
     return -1;
-}
-
-static int bash_uuid_read(char* argv[], int length){
-    if (length != 1){
-        printf("uuid_read [path]\nto read the uuid\n");
-        return -1;
-    } else {
-        char temp[37];
-        int ret = uuid_config(argv[0],temp,true);
-        if (!ret){
-            printf("read %s,UUID:%s\n",argv[0],temp);
-        } else {
-            printf("UUID read failed");
-        }
-        return ret;
-    }
-}
-
-static int bash_uuid_write(char* argv[], int length){
-    if (length != 2){
-        printf("uuid_config [path] [new_uuid]\nto set the uuid\n");
-        return -1;
-    } else {
-        int ret = uuid_config(argv[0],argv[1],false);
-        if (!ret){
-            printf("successfully set %s,UUID:%s\n",argv[0],argv[1]);
-        }else{
-            printf("set failed\n");
-        }
-        return ret;
-    }
-}
-
-static int bash_truncate(char* argv[], int length){
-    if (length != 2){
-        printf("truncate [path] [length]\n to truncate a file\n");
-        return -1;
-    } else {
-        uint64_t length;
-        if (sscanf((void *)argv[1], "%ld", &length) != 1){
-            printf("length not valid\n");
-            return -1;
-        }
-        if (truncate(argv[0], length)){
-            printf("truncate failed\n");
-            return -1;
-        } else {
-            return 0;
-        }
-    }
 }
 
 // 判断字符是否为空白字符

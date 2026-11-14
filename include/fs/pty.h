@@ -2,6 +2,7 @@
 #define PTY_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "lib/safelist.h"
 #include "lib/wait_queue.h"
 
@@ -9,7 +10,7 @@
 #define PTY_COUNT       9
 #define PTY_BUFSIZE     4096
 
-#define LINE_MAX        256
+#define LINE_MAX        1024
 #define LINE_QUEUE_SIZE 16
 
 // 本地模式标志 (c_lflag)
@@ -29,7 +30,10 @@ typedef struct termios {
 struct line_discipline {
     char line_buf[LINE_MAX];         // 当前编辑行
     int line_pos;                    // 当前行长度
+    bool line_overflow;              // 超长行丢弃至下一个换行
     char *completed_lines[LINE_QUEUE_SIZE]; // 已完成行队列（指针）
+    size_t completed_lengths[LINE_QUEUE_SIZE];
+    size_t completed_offsets[LINE_QUEUE_SIZE];
     int completed_head;
     int completed_tail;
     spinlock_t lock;

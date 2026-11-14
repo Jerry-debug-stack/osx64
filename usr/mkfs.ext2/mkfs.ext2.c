@@ -4,6 +4,7 @@
 #include "ustring.h"
 #include "mem.h"
 #include "uext2.h"
+#include "uinput.h"
 
 #define EXT2_1024_MAX_SECTOR_COUNT (1UL << 32)
 #define EXT2_2048_MAX_SECTOR_COUNT (2UL << 32)
@@ -98,12 +99,20 @@ static void generate_and_print_uuid(uint64_t part_sectors,uint8_t uuid[16]) {
 static void get_block_size(void){
     int n;
     char input_buf[32];
+    input_line_reader_t reader = {.fd = 0};
     while (1)
     {
         printf("Enter block size (1024, 2048, 4096) [default 1024]: ");
-        n = read(0, input_buf, sizeof(input_buf) - 1);
-        if (n > 0){
-            input_buf[n] = '\0';
+        n = input_line_next(&reader, input_buf, sizeof(input_buf));
+        if (n == INPUT_LINE_INVALID || n == INPUT_LINE_TTY_OVERFLOW) {
+            printf("input line too long or contains NUL\n");
+            continue;
+        }
+        if (n != INPUT_LINE_READY) {
+            printf("input read failed\n");
+            exit(1);
+        }
+        if (n == INPUT_LINE_READY){
             if (sscanf(input_buf, "%u", &g_params.block_size) != 1) {
                 printf("Invalid input.\n");
             } else {

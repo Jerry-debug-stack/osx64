@@ -4,6 +4,8 @@
 
 `make` 生成带 GRUB 和 ext2 分区的 raw 硬盘镜像 `target/images/<配置>/default/hdd.img`；内核 ELF 在 `target/build/<配置>/kernel/kernel.elf`。`usr/pkglist` 登记可构建包，`usr/presets/default.mk` 选择正常镜像中的包。`make run` 同时打开图形窗口和 COM1 终端；`make run_headless` 只用当前终端连接 COM1 的独立 shell，可直接输入命令。图形键盘使用 PTY 0–7（Alt+F1 至 Alt+F8），串口使用 PTY 8，输入和 shell 输出互不混用。显存初始化后的启动日志会同时写到 COM1 和图形终端 0 的缓冲区，图形服务完成首次切屏后停止复制；内核诊断仍会输出到 COM1。两个目标都会先增量构建镜像。
 
+shell 内建命令只处理当前 shell 的状态：`cd`、`setname`、`path` 和 `exit`。`usr/devmgr` 安装 `mount`、`umount`、`scan`、`unplug`、`uuid_read`、`uuid_write`；`usr/base` 安装 `sync`、`truncate`、`reboot`、`poweroff` 等基础命令。这些命令由 shell 通过 PATH 启动，仍使用原来的命令名。`uuid_read` 可读取已挂载分区的 UUID，`uuid_write` 只允许修改未挂载分区。
+
 用户虚拟地址布局由 `usr/include/user_layout.h` 共享：ELF 位于 `0x400000000000` 以下，堆从该地址起至 `0x700000000000`，其上至 `0x800000000000` 为可按需增长的栈区域。缺页处理只给堆/栈区域的数据页分配并清零新页。用户程序编译只需搜索 `usr/include`；双方共用的头文件在内核 `include` 中有同名符号链接，内核仍只搜索 `include`。
 
 当前 ELF 装载器接受静态 x86-64 `ET_EXEC` 文件，程序头最多 128 个，装载段内存总量最多 64 MiB；需要解释器或动态链接的 ELF 会被拒绝。

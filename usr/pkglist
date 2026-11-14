@@ -1,6 +1,7 @@
 # Buildable user packages.
 bash
 base
+devmgr
 dd
 ed
 hexeditor
