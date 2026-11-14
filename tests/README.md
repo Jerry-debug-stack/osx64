@@ -1,0 +1,13 @@
+# 串口交互验证
+
+先运行 `make`，再把生成的 `target/images/<配置>/default/hdd.img` 传给脚本。脚本使用临时 qcow2 覆盖层，不改动原始镜像。
+
+```sh
+python3 tests/qemu_serial_dialogue.py \
+  --image path/to/hdd.img \
+  --out-dir "$(mktemp -d)" \
+  --step '@prompt::whoami' \
+  --step 'root::'
+```
+
+每个 `--step` 是 `预期串口文本::随后输入的命令`；`@prompt` 匹配 shell 提示符。

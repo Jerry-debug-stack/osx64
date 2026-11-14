@@ -8,34 +8,34 @@ SECTIONS
 {
     . = 0x100000;
     .multiboot : {
-        target/boot.o(.multiboot)
+        target/build/*/kernel/obj/boot.o(.multiboot)
     }
     .enter : {
-        target/boot.o(.text32)
-        target/boot.o(.text64low)
+        target/build/*/kernel/obj/boot.o(.text32)
+        target/build/*/kernel/obj/boot.o(.text64low)
     }
     .bss : ALIGN(4K){
-        target/boot.o(.bss)
+        target/build/*/kernel/obj/boot.o(.bss)
     }
     .data : ALIGN(4K){
-        target/boot.o(.data)
+        target/build/*/kernel/obj/boot.o(.data)
     }
     .ap_code : {
         ap_code_data_start = .;
-        target/boot.o(.apboot16)
-        target/boot.o(.apdata)
+        target/build/*/kernel/obj/boot.o(.apboot16)
+        target/build/*/kernel/obj/boot.o(.apdata)
     }
     . = VIRTUAL_BASE;
     .bit64enter : AT(ADDR(.bit64enter) - VIRTUAL_ADDR_0){
-        target/boot.o(.text64high)
-        target/boot.o(.data64)
+        target/build/*/kernel/obj/boot.o(.text64high)
+        target/build/*/kernel/obj/boot.o(.data64)
     }
     .kernel : AT(ADDR(.kernel) - VIRTUAL_ADDR_0) {
         *(.text)
     }
     . = ALIGN(4K);
     .bss_k :  AT(ADDR(.bss_k) - VIRTUAL_ADDR_0){
-        target/boot.o(.kernel.bss)
+        target/build/*/kernel/obj/boot.o(.kernel.bss)
         *(.bss)
     }
     . = ALIGN(4K);

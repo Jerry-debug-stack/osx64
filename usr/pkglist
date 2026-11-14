@@ -1,0 +1,8 @@
+# Buildable user packages.
+bash
+base
+dd
+ed
+hexeditor
+mbedit
+mkfs.ext2

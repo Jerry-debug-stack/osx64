@@ -3,9 +3,18 @@ set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
 
-img="target/hdd.img"
-kernel="target/kernel.elf"
-config="grub.cfg"
+if (( $# != 3 )); then
+    echo "Usage: $0 STAGED_PARTITION_1 STAGED_PARTITION_2 OUTPUT_IMAGE" >&2
+    exit 2
+fi
+stage_p1=$1
+stage_p2=$2
+img=$3
+config="$stage_p1/boot/grub/grub.cfg"
+if [[ ! -f "$stage_p1/boot/kernel.elf" || ! -f "$config" || ! -d "$stage_p2" ]]; then
+    echo "Incomplete staged partitions" >&2
+    exit 1
+fi
 grub_dir="/usr/lib/grub/i386-pc"
 work_dir=""
 tmp_img=""
@@ -26,22 +35,14 @@ if [[ ! "$root_uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
     exit 1
 fi
 
-mkdir -p target
+mkdir -p "$(dirname -- "$img")"
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/osx64-image.XXXXXX")
 tmp_img=$(mktemp "${img}.XXXXXX")
 
-# The first partition contains the kernel, GRUB configuration, and programs.
-mkdir -p "$work_dir/root/boot/grub" "$work_dir/root/os"
-cp -- "$kernel" "$work_dir/root/boot/kernel.elf"
-cp -- "$config" "$work_dir/root/boot/grub/grub.cfg"
-if (( $# > 0 )); then
-    cp -- "$@" "$work_dir/root/os/"
-fi
-
 truncate -s 19M "$work_dir/p1.img"
 truncate -s 60M "$work_dir/p2.img"
-mke2fs -q -F -t ext2 -U "$root_uuid" -d "$work_dir/root" "$work_dir/p1.img"
-mke2fs -q -F -t ext2 "$work_dir/p2.img"
+mke2fs -q -F -t ext2 -U "$root_uuid" -d "$stage_p1" "$work_dir/p1.img"
+mke2fs -q -F -t ext2 -d "$stage_p2" "$work_dir/p2.img"
 
 # GRUB's core image occupies the gap between the MBR and partition 1.
 cat > "$work_dir/load.cfg" <<'EOF'

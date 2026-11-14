@@ -1,0 +1,23 @@
+# One package can install several independently linked commands.
+ifndef BASE_VERSION
+$(error Preset selecting base must define BASE_VERSION)
+endif
+
+$(eval $(call user_program,ls,usr/base/ls.c,os/ls,base))
+$(eval $(call user_program,cat,usr/base/cat.c,os/cat,base))
+$(eval $(call user_program,clear,usr/base/clear.c,os/clear,base))
+$(eval $(call user_program,whoami,usr/base/whoami.c,os/whoami,base))
+$(eval $(call user_program,mkdir,usr/base/mkdir.c,os/mkdir,base))
+$(eval $(call user_program,rmdir,usr/base/rmdir.c,os/rmdir,base))
+$(eval $(call user_program,touch,usr/base/touch.c,os/touch,base))
+$(eval $(call user_program,rm,usr/base/rm.c,os/rm,base))
+$(eval $(call user_program,mv,usr/base/mv.c,os/mv,base))
+$(eval $(call user_program,file_info,usr/base/file_info.c,os/file_info,base))
+$(eval $(call user_program,cp,usr/base/cp.c,os/cp,base))
+
+# Preset-specific installed data does not require relinking the commands.
+$(STAGE_P1)/os/etc/base-version: usr/base/Makefile $(PRESET_FILE) $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(BASE_VERSION)' > $@
+
+PACKAGE_INSTALLED += $(STAGE_P1)/os/etc/base-version

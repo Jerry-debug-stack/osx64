@@ -1,90 +1,147 @@
 .DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
 
-# tools are here.
-nasm 			= nasm
-ld   			= ld
-gcc  			= gcc -O0 -o
-objcopy			= objcopy
+nasm            = nasm
+ld              = ld
+gcc             = gcc -O0 -o
+objcopy         = objcopy
+kinc            = include
+uinc            = usr/include
 
-kinc			= include
-uinc			= usr/include
+k_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -mno-red-zone -Wall -Wextra -I$(kinc) -c -g \
+    -mgeneral-regs-only -mno-mmx -mno-sse -mno-sse2 -mno-avx -mno-80387 -MMD -MP
+u_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -Wall -Wextra -mno-avx -mmmx -msse -mstackrealign -I$(uinc) -c -g -MMD -MP
 
-# Shared user-visible headers are linked into include for kernel builds.
-k_cflags 		= -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -mno-red-zone -Wall -Wextra -I$(kinc) -c -g \
-	-mgeneral-regs-only -mno-mmx -mno-sse -mno-sse2  -mno-avx -mno-80387 -MMD -MP
-u_cflags		= -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -Wall -Wextra -mno-avx -mmmx -msse -mstackrealign -I$(uinc) -c -g -MMD -MP
+# Flags and tools that affect shared build artifacts determine their cache key.
+BUILD_CONFIG := o0-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '$(ld)' '$(gcc)' '$(objcopy)' | sha256sum | cut -c1-12)
+PRESET ?= default
+ifneq ($(words $(PRESET)),1)
+$(error PRESET must be one simple name)
+endif
+ifneq ($(PRESET),$(notdir $(PRESET)))
+$(error PRESET must not contain a path)
+endif
+PRESET_FILE := usr/presets/$(PRESET).mk
+ifeq ($(wildcard $(PRESET_FILE)),)
+$(error Unknown preset: $(PRESET))
+endif
+include $(PRESET_FILE)
 
-# 自动收集用户公共库源文件
-PUB_C_SRCS		= $(wildcard usr/pub/*.c)
-PUB_ASM_SRCS	= $(wildcard usr/pub/*.asm)
-PUB_OBJS		= $(patsubst usr/pub/%.c, target/usr/pub/%.o, $(PUB_C_SRCS)) \
-				  $(patsubst usr/pub/%.asm, target/usr/pub/%.o, $(PUB_ASM_SRCS))
+ALL_PACKAGES := $(shell sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$$/d' usr/pkglist)
+ifneq ($(words $(ALL_PACKAGES)),$(words $(sort $(ALL_PACKAGES))))
+$(error Duplicate package in usr/pkglist)
+endif
+ifneq ($(filter /% ../% %/../% %/.. %//%,$(ALL_PACKAGES) $(PACKAGES)),)
+$(error Package path must stay inside usr)
+endif
+ifneq ($(filter-out $(ALL_PACKAGES),$(PACKAGES)),)
+$(error Preset $(PRESET) selects an unlisted package: $(filter-out $(ALL_PACKAGES),$(PACKAGES)))
+endif
+ifneq ($(words $(PACKAGES)),$(words $(sort $(PACKAGES))))
+$(error Duplicate package in preset $(PRESET))
+endif
+PACKAGE_MAKEFILES := $(addprefix usr/,$(addsuffix /Makefile,$(PACKAGES)))
+ifeq ($(words $(PACKAGE_MAKEFILES)),$(words $(wildcard $(PACKAGE_MAKEFILES))))
+else
+$(error Selected package Makefile is missing)
+endif
 
-# 自动收集用户程序目录（排除 pub）
-EXCLUDE_SUBDIRS = usr/pub/ usr/include/
-USER_SUBDIRS    = $(filter-out $(EXCLUDE_SUBDIRS), $(wildcard usr/*/))
-USER_PROGS		= $(notdir $(patsubst %/, %, $(USER_SUBDIRS)))
-USER_ELFS		= $(addprefix target/, $(USER_PROGS))
+KERNEL_OBJ_DIR := target/build/$(BUILD_CONFIG)/kernel/obj
+KERNEL_DIR := target/build/$(BUILD_CONFIG)/kernel
+USER_OBJ_DIR := target/build/$(BUILD_CONFIG)/usr/obj
+USER_PKG_DIR := target/build/$(BUILD_CONFIG)/usr/pkg
+STAGE_DIR := target/stage/$(BUILD_CONFIG)/$(PRESET)
+STAGE_P1 := $(STAGE_DIR)/p1
+STAGE_P2 := $(STAGE_DIR)/p2
+STAGE_READY := $(STAGE_DIR)/.prepared
+IMAGE := target/images/$(BUILD_CONFIG)/$(PRESET)/hdd.img
+target_elf := $(KERNEL_DIR)/kernel.elf
+target_bin := $(KERNEL_DIR)/kernel.bin
+img := $(IMAGE)
 
-# 内核源文件
-c_srcs			= $(shell find src -name "*.c")
-u_c_srcs		= $(shell find usr -name "*.c")
-asm_objs		= target/boot.o
-c_objs			= $(patsubst src/%.c, target/%.o, $(c_srcs))
-objs			= $(asm_objs) $(c_objs)
-target_elf		= target/kernel.elf
-target			= target/kernel.bin
-img				= target/hdd.img
+KERNEL_C_SRCS := $(shell find src -name '*.c' | sort)
+KERNEL_C_OBJS := $(patsubst src/%.c,$(KERNEL_OBJ_DIR)/%.o,$(KERNEL_C_SRCS))
+KERNEL_OBJS := $(KERNEL_OBJ_DIR)/boot.o $(KERNEL_C_OBJS)
+KERNEL_SOURCES_KEY := $(shell printf '%s\n' $(KERNEL_C_SRCS) | sha256sum | cut -c1-12)
+KERNEL_SOURCES_MARKER := $(KERNEL_DIR)/sources-$(KERNEL_SOURCES_KEY).list
+PUB_C_SRCS := usr/pub/mem.c usr/pub/printf.c usr/pub/string.c
+PUB_ASM_SRCS := usr/pub/sysapi.asm
+PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
+            $(patsubst usr/%.asm,$(USER_OBJ_DIR)/%.o,$(PUB_ASM_SRCS))
 
--include $(c_objs:.o=.d) $(patsubst usr/%.c,target/usr/%.d,$(u_c_srcs))
+$(STAGE_READY): usr/pkglist $(PRESET_FILE) $(PACKAGE_MAKEFILES) makefile
+	@rm -f -- $@
+	@rm -rf -- $(STAGE_P1) $(STAGE_P2)
+	@mkdir -p $(STAGE_P1) $(STAGE_P2)
+	@touch $@
 
-# 内核编译规则
-$(target_elf): $(objs)
-	$(ld) -m elf_x86_64 -Map target/kernel.map -g -T linker.ld -o $@ $^
-
-$(target): $(target_elf)
-	$(objcopy) -O binary -S $^ $@
-
-target/boot.o: src/boot.asm include/pm.inc
+$(KERNEL_OBJ_DIR)/boot.o: src/boot.asm include/pm.inc makefile
 	@mkdir -p $(dir $@)
 	$(nasm) -f elf64 -g -I$(kinc) -o $@ $<
 
-# 通用编译规则：处理 usr/ 下所有 .c 和 .asm 文件（包括 pub 和各个程序目录）
-target/usr/%.o: usr/%.c
+$(KERNEL_SOURCES_MARKER):
 	@mkdir -p $(dir $@)
-	$(gcc) $@ $(u_cflags) $<
+	@printf '%s\n' $(KERNEL_C_SRCS) > $@
 
-target/usr/%.o: usr/%.asm
-	@mkdir -p $(dir $@)
-	$(nasm) -f elf64 -g -o $@ $^
-
-target/%.o: src/%.c
+$(KERNEL_OBJ_DIR)/%.o: src/%.c makefile
 	@mkdir -p $(dir $@)
 	$(gcc) $@ $(k_cflags) $<
 
-# 为每个用户程序生成链接规则
-define PROGRAM_template
-$(1)_SRCS_C   = $$(wildcard usr/$(1)/*.c)
-$(1)_SRCS_ASM = $$(wildcard usr/$(1)/*.asm)
-$(1)_OBJS     = $$(patsubst usr/$(1)/%.c, target/usr/$(1)/%.o, $$($(1)_SRCS_C)) \
-                $$(patsubst usr/$(1)/%.asm, target/usr/$(1)/%.o, $$($(1)_SRCS_ASM))
-target/$(1): $$($(1)_OBJS) $(PUB_OBJS)
+$(USER_OBJ_DIR)/%.o: usr/%.c makefile | $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	$(gcc) $@ $(u_cflags) $<
+
+$(USER_OBJ_DIR)/%.o: usr/%.asm makefile | $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	$(nasm) -f elf64 -g -o $@ $<
+
+$(target_elf): $(KERNEL_OBJS) linker.ld $(KERNEL_SOURCES_MARKER)
+	@mkdir -p $(dir $@)
+	$(ld) -m elf_x86_64 -Map $(KERNEL_DIR)/kernel.map -g -T linker.ld -o $@ $(KERNEL_OBJS)
+
+$(target_bin): $(target_elf)
+	$(objcopy) -O binary -S $< $@
+
+# Called from each selected package Makefile: name, C sources, p1 path, owner.
+define user_program
+USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
+$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS)
 	@mkdir -p $$(dir $$@)
 	$$(ld) -m elf_x86_64 --entry=main -o $$@ $$^
+$(STAGE_P1)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
+	@mkdir -p $$(dir $$@)
+	cp -- $$< $$@
+PACKAGE_INSTALLED += $(STAGE_P1)/$(3)
 endef
 
-$(foreach prog, $(USER_PROGS), $(eval $(call PROGRAM_template,$(prog))))
+include $(PACKAGE_MAKEFILES)
 
-# 构建带 MBR、GRUB 和 ext2 分区的 raw 硬盘镜像
-$(img): $(target_elf) $(USER_ELFS) grub.cfg makeiso.sh
-	bash ./makeiso.sh $(USER_ELFS)
+ifneq ($(words $(PACKAGE_INSTALLED)),$(words $(sort $(PACKAGE_INSTALLED))))
+$(error Two packages install to the same path)
+endif
+ifneq ($(filter-out $(STAGE_P1)/% $(STAGE_P2)/%,$(PACKAGE_INSTALLED)),)
+$(error Package installation escapes the staged partitions)
+endif
+-include $(KERNEL_C_OBJS:.o=.d) $(PUB_OBJS:.o=.d) $(USER_OBJS:.o=.d)
 
-# 编译内核和用户程序，并打包到镜像
-all: $(target) $(img)
+$(STAGE_P1)/boot/kernel.elf: $(target_elf) $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	cp -- $< $@
+
+$(STAGE_P1)/boot/grub/grub.cfg: grub.cfg $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	cp -- $< $@
+
+STAGED_FILES := $(STAGE_P1)/boot/kernel.elf $(STAGE_P1)/boot/grub/grub.cfg $(PACKAGE_INSTALLED)
+
+$(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
+	@mkdir -p $(dir $@)
+	bash ./makeiso.sh $(STAGE_P1) $(STAGE_P2) $@
+
+all: $(target_bin) $(img)
 
 clean:
 	rm -rf target
-	mkdir target
 
 run: all
 	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
@@ -110,9 +167,6 @@ usb_rerun:
 	-device usb-ehci,id=ehci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=ehci.0
 #	-device piix3-usb-uhci,id=usb-uhci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=usb-uhci.0 \
 
-test: all
-	qemu-system-x86_64 -s -S -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
-
 copy: $(target_elf)
 	@test -n "$(PARTITION)" || { echo "Usage: make copy PARTITION=/dev/your-partition" >&2; exit 1; }
 	@test -b "$(PARTITION)" || { echo "Not a block device: $(PARTITION)" >&2; exit 1; }
@@ -124,5 +178,5 @@ copy: $(target_elf)
 	  exit $$result
 	sync
 
-.PHONY: run run_headless run_headless_scratch all clean test rerun usb_rerun copy
+.PHONY: run run_headless run_headless_scratch all clean rerun usb_rerun copy
 

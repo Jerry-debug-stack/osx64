@@ -12,7 +12,6 @@ import sys
 import time
 
 
-ROOT = Path(__file__).resolve().parent.parent
 PROMPT = re.compile(rb"\[root[^\r\n]*\]\$")
 
 
@@ -33,7 +32,8 @@ def parse_step(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, default=ROOT / "target/hdd.img")
+    parser.add_argument("--image", type=Path, required=True,
+                        help="raw boot image built by make")
     parser.add_argument("--extra-drive", type=Path)
     parser.add_argument("--extra-drive-physical-block-size", type=int,
                         choices=(4096,),
