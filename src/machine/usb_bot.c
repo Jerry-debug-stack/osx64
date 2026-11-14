@@ -38,14 +38,23 @@ int usb_bot_check_csw(const uint8_t cbw[USB_BOT_CBW_LENGTH],
                       const uint8_t csw[USB_BOT_CSW_LENGTH],
                       uint8_t actual_length)
 {
-    if (!cbw || !csw || actual_length != USB_BOT_CSW_LENGTH ||
+    if (!cbw) return USB_BOT_RESET_REQUIRED;
+    return usb_bot_check_csw_fields(read_le32(cbw + 4),
+                                     read_le32(cbw + 8), csw,
+                                     actual_length);
+}
+
+int usb_bot_check_csw_fields(uint32_t tag, uint32_t expected_bytes,
+                              const uint8_t csw[USB_BOT_CSW_LENGTH],
+                              uint8_t actual_length)
+{
+    if (!csw || actual_length != USB_BOT_CSW_LENGTH ||
         read_le32(csw) != 0x53425355 ||
-        read_le32(csw + 4) != read_le32(cbw + 4))
+        read_le32(csw + 4) != tag)
         return USB_BOT_RESET_REQUIRED;
 
     uint32_t residue = read_le32(csw + 8);
-    uint32_t expected = read_le32(cbw + 8);
-    if (csw[12] == 2 || csw[12] > 2 || residue > expected)
+    if (csw[12] == 2 || csw[12] > 2 || residue > expected_bytes)
         return USB_BOT_RESET_REQUIRED;
     if (csw[12] == 1 || residue != 0)
         return USB_BOT_COMMAND_FAILED;

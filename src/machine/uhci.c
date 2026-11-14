@@ -1239,6 +1239,20 @@ static int uhci_bot_control(void *context, const uint8_t setup[8])
                                        dev->max_packet_size, setup, NULL, 0, 0);
 }
 
+/* A short IN can end DATA early, but a valid CSW cannot claim that the
+ * device processed more bytes than the host actually received. */
+static bool uhci_short_csw_consistent(const uhci_request_t *req)
+{
+    if (!req->bulk.short_seen) return true;
+    uint32_t residue = (uint32_t)req->bulk.csw[8] |
+                       ((uint32_t)req->bulk.csw[9] << 8) |
+                       ((uint32_t)req->bulk.csw[10] << 16) |
+                       ((uint32_t)req->bulk.csw[11] << 24);
+    return residue <= req->bulk.data_expected_bytes &&
+           req->bulk.data_expected_bytes - residue <=
+               req->bulk.short_data_bytes;
+}
+
 /* Caller holds dev->bot_lock until recovery and request cleanup finish. */
 static int uhci_bot_complete(struct usb_device *dev, uhci_request_t *req,
                              usb_bot_control_fn control, void *context)
@@ -1248,11 +1262,20 @@ static int uhci_bot_complete(struct usb_device *dev, uhci_request_t *req,
     if (result == 0)
         result = usb_bot_check_csw(req->bulk.cbw, req->bulk.csw,
                                    req->bulk.csw_actual_length);
+    if (transport_status == 0 && result != USB_BOT_RESET_REQUIRED &&
+        !uhci_short_csw_consistent(req))
+        result = USB_BOT_RESET_REQUIRED;
+    if (transport_status == 0) {
+        dev->bulk_in_toggle = req->bulk.next_in_toggle;
+        dev->bulk_out_toggle = req->bulk.next_out_toggle;
+    }
     if (transport_status != 0 || result == USB_BOT_RESET_REQUIRED) {
         if (usb_bot_reset_recovery(dev->bulk_interface, dev->bulk_in_ep,
                                    dev->bulk_out_ep, control,
                                    context) != 0)
             dev->bot_reset_required = 1;
+        else
+            dev->bulk_in_toggle = dev->bulk_out_toggle = 0;
     }
     return result;
 }
@@ -1496,6 +1519,8 @@ static int uhci_build_request(uhci_request_t *req) {
             data_len = (int)req->bulk.data_len;
         }
         int dir = req->bulk.write ? 0 : 1;
+        req->bulk.data_expected_bytes = data_len;
+        req->bulk.short_data_bytes = 0;
         int max_packet = dir ? dev->bulk_in_packet : dev->bulk_out_packet;
         if (max_packet <= 0 || max_packet > UHCI_BOUNCE_PACKET_MAX)
             return -1;
@@ -1515,10 +1540,12 @@ static int uhci_build_request(uhci_request_t *req) {
         prev_td = td_cbw = (void *)vir_mem;
         //td_cbw->link
         td_cbw->ctrl_status = TD_CTL_NORMAL_BULK_USE;
-        td_cbw->packed_header = TD_PH(31,0,dev->bulk_out_ep,0xE1,dev_addr);
+        td_cbw->packed_header = TD_PH(31, dev->bulk_out_toggle,
+                                     dev->bulk_out_ep, 0xE1, dev_addr);
         td_cbw->buffer = (uint32_t)mem_linear2phy_get((uint64_t)req->bulk.cbw,(uint64_t)vir_ptable4);
 
-        bool toggle = true;
+        uint8_t toggle = dir ? dev->bulk_in_toggle :
+                               (dev->bulk_out_toggle ^ 1u);
         
         uint8_t pid = dir ? 0x69 : 0xE1;        // IN or OUT
         uint8_t bulk_ep = dir ? dev->bulk_in_ep : dev->bulk_out_ep;
@@ -1540,14 +1567,16 @@ static int uhci_build_request(uhci_request_t *req) {
             
             prev_td = td_data;
             remaining -= chunk;
-            toggle = toggle ? false : true;
+            toggle ^= 1u;
         }
 
         // 3. 填充 CSW TD
         td_csw = (void *)((uintptr_t)prev_td + TD_SIZE_ALIGNED);
         td_csw->link = UHCI_PTR_TERM;
         td_csw->ctrl_status = TD_CTL_NORMAL_BULK_USE;
-        td_csw->packed_header = TD_PH(13,1,dev->bulk_in_ep,0x69,dev_addr);
+        td_csw->packed_header = TD_PH(13,
+                                      dir ? toggle : dev->bulk_in_toggle,
+                                      dev->bulk_in_ep, 0x69, dev_addr);
         td_csw->buffer = (uint32_t)mem_linear2phy_get((uint64_t)req->bulk.csw,(uint64_t)vir_ptable4);
         prev_td->link = (uint32_t)(uintptr_t)easy_linear2phy(td_csw);
         
@@ -1581,7 +1610,7 @@ UNUSED static void uhci_dump_controller_status(struct uhci_controller *hc) {
                        TD_CTL_BUBBLE_DETECTED | TD_CTL_TIMEOUT_CRC | \
                        TD_CTL_STUFF_ERROR)
 
-/* -1: error, 0: pending, 1: done, 2: control IN short packet. */
+/* -1: error, 0: pending, 1: done, 2: control IN short, 3: bulk IN short. */
 static int uhci_request_progress(uhci_request_t *req)
 {
     for (uint32_t i = 0; i < req->td_count; i++) {
@@ -1605,6 +1634,29 @@ static int uhci_request_progress(uhci_request_t *req)
             if (actual < expected) {
                 req->control.actual_length = (i - 1) * packet + actual;
                 return 2;
+            }
+        }
+    }
+    if (req->type == UHCI_REQ_BULK && !req->bulk.write &&
+        !req->bulk.short_seen) {
+        uint32_t completed_bytes = 0;
+        for (uint32_t i = 1; i + 1 < req->td_count; i++) {
+            const struct uhci_td *td = (const void *)((uintptr_t)req->td_head +
+                                                       i * TD_SIZE_ALIGNED);
+            uint32_t status = td->ctrl_status;
+            if (status & TD_CTL_ACTIVE) break;
+            uint32_t expected = ((td->packed_header >> 21) & 0x7ff) + 1;
+            uint32_t actual = (status + 1) & 0x7ff;
+            if (actual > expected ||
+                completed_bytes + actual > req->bulk.data_expected_bytes)
+                return -1;
+            completed_bytes += actual;
+            if (actual < expected) {
+                req->bulk.short_data_bytes = completed_bytes;
+                req->bulk.short_td_index = i;
+                req->bulk.short_next_toggle =
+                    ((td->packed_header >> 19) & 1u) ^ 1u;
+                return 3;
             }
         }
     }
@@ -1632,6 +1684,41 @@ static void uhci_finish_retiring_interrupt(uhci_request_t *req)
     else if (progress > 0)
         req->status = uhci_complete_interrupt(req,
                                               req->last_td->ctrl_status);
+}
+
+/* The QH has been unlinked for two frames. Count only TDs the controller
+ * actually completed; a short IN may leave later DATA TDs active. */
+static int uhci_finish_retiring_bulk(uhci_request_t *req)
+{
+    if (req->type != UHCI_REQ_BULK || req->status != 0) return 0;
+    if (!req->dev || req->td_count < 2 ||
+        (req->bulk.short_seen &&
+         (req->bulk.short_td_index == 0 ||
+          req->bulk.short_td_index + 1 >= req->td_count)))
+        return -1;
+    uint8_t in_toggle = req->dev->bulk_in_toggle;
+    uint8_t out_toggle = req->dev->bulk_out_toggle;
+    for (uint32_t i = 0; i < req->td_count; i++) {
+        const struct uhci_td *td = (const void *)((uintptr_t)req->td_head +
+                                                   i * TD_SIZE_ALIGNED);
+        uint32_t status = td->ctrl_status;
+        if (req->bulk.short_seen && i > req->bulk.short_td_index &&
+            i + 1 < req->td_count) {
+            if (!(status & TD_CTL_ACTIVE)) return -1;
+            continue;
+        }
+        if (status & (TD_CTL_ACTIVE | UHCI_TD_FATAL)) return -1;
+        uint8_t pid = td->packed_header & 0xffu;
+        uint8_t expected_pid = i == 0 ||
+            (req->bulk.write && i + 1 < req->td_count) ? 0xe1 : 0x69;
+        if (pid != expected_pid) return -1;
+        uint8_t next_toggle = ((td->packed_header >> 19) & 1u) ^ 1u;
+        if (pid == 0xe1) out_toggle = next_toggle;
+        else in_toggle = next_toggle;
+    }
+    req->bulk.next_in_toggle = in_toggle;
+    req->bulk.next_out_toggle = out_toggle;
+    return 0;
 }
 
 static int uhci_retire_ready(uint16_t start, uint16_t current, int halted)
@@ -1752,6 +1839,8 @@ void uhci_kernel_thread(void) {
                     uhci_request_t *retired = hc->retiring_req;
                     hc->retiring_req = NULL;
                     uhci_finish_retiring_interrupt(retired);
+                    if (uhci_finish_retiring_bulk(retired) != 0)
+                        retired->status = -1;
                     uhci_release_bounces(retired, retired->status == 0);
                     uhci_destroy_request(retired);
                     retired->finished = 1;
@@ -1771,6 +1860,17 @@ void uhci_kernel_thread(void) {
                 int progress = uhci_request_progress(req);
                 if (progress == 2) {
                     req->control.short_seen = 1;
+                    hc->global_qh->vert_link =
+                        (uint32_t)(uintptr_t)easy_linear2phy(req->last_td);
+                    clflush(hc->global_qh);
+                    progress = 0;
+                }
+                if (progress == 3) {
+                    req->bulk.short_seen = 1;
+                    req->last_td->packed_header =
+                        (req->last_td->packed_header & ~(1u << 19)) |
+                        ((uint32_t)req->bulk.short_next_toggle << 19);
+                    clflush(req->last_td);
                     hc->global_qh->vert_link =
                         (uint32_t)(uintptr_t)easy_linear2phy(req->last_td);
                     clflush(hc->global_qh);

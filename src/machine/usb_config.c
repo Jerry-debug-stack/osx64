@@ -1,4 +1,5 @@
 #include "machine/usb/config.h"
+#include "machine/usb/hub.h"
 
 #define USB_DESC_CONFIG 2
 #define USB_DESC_INTERFACE 4
@@ -37,6 +38,69 @@ int usb_high_speed_hub_protocol(const uint8_t *descriptor, uint16_t length)
         (descriptor[6] != 1 && descriptor[6] != 2))
         return -1;
     return descriptor[6];
+}
+
+int usb_hub_clear_tt_bulk_setup(uint8_t setup[8], uint8_t hub_protocol,
+                                uint8_t downstream_port, uint8_t address,
+                                uint8_t endpoint_address)
+{
+    if (!setup || (hub_protocol != 1 && hub_protocol != 2) ||
+        !downstream_port || downstream_port > USB_HUB_MAX_PORTS ||
+        !address || address > 127 || !(endpoint_address & 15u) ||
+        (endpoint_address & 0x70u))
+        return -1;
+    uint16_t value = (endpoint_address & 15u) |
+                     ((uint16_t)address << 4) | (2u << 11) |
+                     ((uint16_t)(endpoint_address & 0x80u) << 8);
+    setup[0] = 0x23; /* Host-to-hub, class, other (port/TT). */
+    setup[1] = USB_HUB_REQ_CLEAR_TT_BUFFER;
+    setup[2] = value;
+    setup[3] = value >> 8;
+    setup[4] = hub_protocol == 2 ? downstream_port : 1;
+    setup[5] = setup[6] = setup[7] = 0;
+    return 0;
+}
+
+int usb_hub_clear_tt_address_setup(uint8_t setup[8],
+                                   uint8_t hub_protocol,
+                                   uint8_t downstream_port)
+{
+    return usb_hub_clear_tt_control_setup(setup, hub_protocol,
+                                           downstream_port, 0, 0);
+}
+
+int usb_hub_clear_tt_control_setup(uint8_t setup[8],
+                                   uint8_t hub_protocol,
+                                   uint8_t downstream_port,
+                                   uint8_t address, uint8_t direction_in)
+{
+    if (!setup || (hub_protocol != 1 && hub_protocol != 2) ||
+        !downstream_port || downstream_port > USB_HUB_MAX_PORTS ||
+        address > 127 || direction_in > 1)
+        return -1;
+    uint16_t value = ((uint16_t)address << 4) |
+                     ((uint16_t)direction_in << 15);
+    setup[0] = 0x23;
+    setup[1] = USB_HUB_REQ_CLEAR_TT_BUFFER;
+    setup[2] = value;
+    setup[3] = value >> 8;
+    setup[4] = hub_protocol == 2 ? downstream_port : 1;
+    setup[5] = setup[6] = setup[7] = 0;
+    return 0;
+}
+
+int usb_hub_reset_tt_setup(uint8_t setup[8], uint8_t hub_protocol,
+                           uint8_t downstream_port)
+{
+    if (!setup || (hub_protocol != 1 && hub_protocol != 2) ||
+        !downstream_port || downstream_port > USB_HUB_MAX_PORTS)
+        return -1;
+    setup[0] = 0x23;
+    setup[1] = USB_HUB_REQ_RESET_TT;
+    setup[2] = setup[3] = 0;
+    setup[4] = hub_protocol == 2 ? downstream_port : 1;
+    setup[5] = setup[6] = setup[7] = 0;
+    return 0;
 }
 
 int usb_config_total_length(const uint8_t *header, uint16_t header_length,

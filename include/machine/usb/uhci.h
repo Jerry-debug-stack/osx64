@@ -201,6 +201,8 @@ typedef struct usb_device {
     uint8_t bulk_in_ep;               // 批量输入端点地址 (含方向)
     uint8_t bulk_out_ep;              // 批量输出端点地址
     uint8_t bulk_interface;           // BOT 所属接口号，用于类复位
+    uint8_t bulk_in_toggle;           // Bulk IN 下一包的 DATA PID
+    uint8_t bulk_out_toggle;          // Bulk OUT 下一包的 DATA PID
     mutex_t bot_lock;                  // 同一接口命令串行
     int bot_reset_required;            // 恢复失败后阻止后续 CBW
     uint16_t max_packet_size;         // 控制端点最大包长
@@ -256,6 +258,13 @@ typedef struct uhci_request {
             uint8_t cbw[31];          // CBW 包
             uint8_t csw[13];          // CSW 包（接收状态）
             uint8_t csw_actual_length;
+            uint8_t short_seen;        // 数据 IN 短包后直接读取 CSW
+            uint8_t short_next_toggle; // CSW 与最后一个数据包接续
+            uint8_t next_in_toggle;   // 帧退役后保存的下一 DATA PID
+            uint8_t next_out_toggle;
+            uint32_t short_td_index;  // 短包 TD；其后 DATA TD 不应完成
+            uint32_t data_expected_bytes;
+            uint32_t short_data_bytes; // 短包前及短包本身实际收到的字节
             uint64_t cr3;
         } bulk;
         struct {

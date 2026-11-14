@@ -6,6 +6,8 @@
 #define USB_HUB_REQ_CLEAR_FEATURE    1
 #define USB_HUB_REQ_SET_FEATURE      3
 #define USB_HUB_REQ_GET_DESCRIPTOR   6
+#define USB_HUB_REQ_CLEAR_TT_BUFFER   8
+#define USB_HUB_REQ_RESET_TT          9
 #define USB_HUB_DESC_TYPE            0x29
 
 #define USB_HUB_STATUS_LOCAL_POWER   (1u << 0)

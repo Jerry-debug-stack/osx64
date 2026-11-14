@@ -191,6 +191,8 @@ static void xhci_device_release_bulk(const xhci_dma_pages_t *pages,
     device->bulk_cycle[0] = device->bulk_cycle[1] = 0;
     device->bulk_pending = 0;
     device->bulk_pending_dci = 0;
+    device->bulk_stalled_dci = 0;
+    device->bot_data_actual = 0;
 }
 
 static void xhci_device_release_interrupt(const xhci_dma_pages_t *pages,
@@ -552,7 +554,8 @@ int xhci_bulk_prepare(xhci_device_dma_t *device, int in, uint16_t length,
 {
     if (!device || !transfer || !device->data ||
         !device->data_physical || (device->data_physical & 4095u) ||
-        !length || length > 4096 || device->bulk_pending)
+        !length || length > 4096 || device->bulk_pending ||
+        device->bulk_stalled_dci)
         return -1;
     unsigned direction = !!in;
     xhci_trb_t *ring = direction ? device->bulk_in : device->bulk_out;
@@ -605,6 +608,13 @@ int xhci_bulk_event(xhci_device_dma_t *device, uint8_t slot,
         return -1;
     unsigned remaining = event->status & 0xffffffu;
     unsigned code = event->status >> 24;
+    if (code == XHCI_COMPLETION_STALL_ERROR &&
+        remaining <= transfer->requested && !device->bulk_stalled_dci) {
+        /* The event length is the residue of this single-TRB TD. */
+        transfer->actual = transfer->requested - remaining;
+        device->bulk_stalled_dci = device->bulk_pending_dci;
+        return XHCI_BULK_STALL;
+    }
     if (remaining > transfer->requested ||
         !((code == XHCI_COMPLETION_SUCCESS && remaining == 0) ||
           (code == XHCI_COMPLETION_SHORT_PACKET && transfer->in)))

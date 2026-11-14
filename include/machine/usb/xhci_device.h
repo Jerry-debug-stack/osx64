@@ -29,10 +29,14 @@ typedef struct xhci_device_dma {
     uint32_t route_string;
     uint8_t tt_hub_slot;
     uint8_t tt_port;
+    int (*clear_tt_bulk)(void *context, uint8_t dci);
+    void *tt_clear_context;
     uint16_t bulk_enqueue[2]; /* index 0=OUT, 1=IN */
     uint8_t bulk_cycle[2];
     uint8_t bulk_pending; /* both endpoints share the one data DMA page */
     uint8_t bulk_pending_dci; /* endpoint to stop if its TD remains pending */
+    uint8_t bulk_stalled_dci; /* matched STALL event; TD still belongs to HC */
+    uint16_t bot_data_actual; /* data phase length retained for a CSW retry */
     uint8_t interrupt_in_dci;
     uint8_t interrupt_pending;
     uint16_t interrupt_enqueue;

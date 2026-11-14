@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "machine/usb/bot.h"
 #include "machine/usb/config.h"
 
 /* xHCI 1.2 §5.3 capability and §5.4 operational register offsets. */
@@ -72,6 +73,7 @@ typedef struct xhci_probe_result {
     usb_bot_interface_t bot; /* configuration=0 means no BOT interface */
     usb_hub_interface_t hub_interface; /* configuration=0 means no Hub */
     usb_hub_descriptor_t hub;
+    uint8_t hub_protocol; /* 0=full-speed, 1=single TT, 2=multi TT */
     uint8_t inquiry_ok;
     uint32_t block_count; /* 512-byte blocks after successful capacity read */
 } xhci_probe_result_t;
@@ -147,12 +149,44 @@ int xhci_close_slot(volatile void *mmio, const xhci_caps_t *caps,
                         const struct xhci_dma_pages *pages,
                         struct xhci_device_dma *device, uint8_t slot);
 /* One serialized 1–8 sector BOT command on an already open Slot.
- * Any error requires BOT recovery or Slot teardown before another command. */
+ * A valid CSW reporting USB_BOT_COMMAND_FAILED ends this command without
+ * losing BOT synchronization. Other transfer errors require recovery or
+ * Slot teardown before another command. Invalid arguments perform no I/O. */
+#define XHCI_BOT_INVALID_REQUEST -4
+/* A matched Bulk STALL Transfer Event left the endpoint Halted.
+ * The BOT read/write API propagates this only for CBW transport. */
+#define XHCI_BULK_STALL -5
+/* CSW read STALL: clear Bulk IN HALT and attempt one more CSW. */
+#define XHCI_BOT_CSW_STALL -6
+/* Data phase STALL: clear the data endpoint HALT, then receive CSW. */
+#define XHCI_BOT_DATA_STALL -7
 int xhci_bot_rw_4k(volatile void *mmio, const xhci_caps_t *caps,
                     struct xhci_dma_state *dma,
                     struct xhci_device_dma *device, uint8_t slot,
                     uint32_t block_count, uint32_t lba, uint8_t sectors,
                     void *buffer, int write, uint32_t tag);
+/* BOT Reset Recovery after a completed transfer requiring resynchronization,
+ * or after a matched CBW/CSW STALL. Other pending TDs are not recoverable here.
+ * A TT child supplies clear_tt_bulk before a halted endpoint is reused. */
+int xhci_bot_reset_recovery(volatile void *mmio, const xhci_caps_t *caps,
+                            struct xhci_dma_state *dma,
+                            struct xhci_device_dma *device, uint8_t slot,
+                            const usb_bot_interface_t *bot);
+/* 0 = retried CSW says the original command passed with complete data;
+ * 1 = command failed but BOT is synchronized; -1 = recovery failed. */
+int xhci_bot_retry_stalled_csw(volatile void *mmio, const xhci_caps_t *caps,
+                                struct xhci_dma_state *dma,
+                                struct xhci_device_dma *device,
+                                uint8_t slot, const usb_bot_interface_t *bot,
+                                uint32_t tag, uint16_t expected_bytes);
+/* Same result contract as xhci_bot_retry_stalled_csw. */
+int xhci_bot_finish_stalled_data(volatile void *mmio,
+                                  const xhci_caps_t *caps,
+                                  struct xhci_dma_state *dma,
+                                  struct xhci_device_dma *device,
+                                  uint8_t slot, const usb_bot_interface_t *bot,
+                                  int data_in, uint32_t tag,
+                                  uint16_t expected_bytes);
 int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func);
 
 #endif

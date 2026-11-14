@@ -153,9 +153,14 @@ typedef struct ehci_qh {
 #define EHCI_EPCHAR_EPS_FULL           0x00000000  // 全速
 #define EHCI_EPCHAR_EPS_LOW            0x00001000  // 低速
 #define EHCI_EPCHAR_EPS_HIGH           0x00002000  // 高速
-#define EHCI_EPCHAR_DTC                0x00004000  // 数据 toggle 控制（1=硬件管理）
+#define EHCI_EPCHAR_DTC                0x00004000  // 1 = 从 qTD 取得初始 data toggle
 #define EHCI_EPCHAR_HEAD               0x00008000  // 头列表标志
-#define EHCI_EPCHAR_MAX_PKT_LEN_MASK   0xFFFF0000  // 最大包长（位 16-31）
+#define EHCI_EPCHAR_MAX_PKT_LEN_MASK   0x07FF0000  // 最大包长（位 26-16）
+#define EHCI_EPCHAR_CONTROL            (1u << 27)  // FS/LS control endpoint
+
+#define EHCI_SPEED_LOW                 0u
+#define EHCI_SPEED_FULL                1u
+#define EHCI_SPEED_HIGH                2u
 
 // ep_cap
 #define EHCI_CAP_INTR_SCHEDULE_MASK 0x000000FF
@@ -239,6 +244,7 @@ typedef struct ehci_controller {
 
     struct ehci_qh *default_control_qh;
     uint64_t default_control_qh_phy;
+    mutex_t tt_lock;                      // serializes split requests and TT clear
 
     spinlock_t lock;
     mutex_t qh_reclaim_lock;           // 串行化 Async Advance 门铃
@@ -262,7 +268,8 @@ typedef struct ehci_controller {
 
 typedef enum {
     EHCI_REQ_CONTROL,   // 控制传输
-    EHCI_REQ_BULK       // 批量传输（用于 U 盘读写）
+    EHCI_REQ_BULK,      // 批量传输（用于 U 盘读写）
+    EHCI_REQ_BULK_CSW   // 清 HALT 后只重读当前命令的 CSW
 } ehci_req_type_t;
 
 // 请求结构（与 UHCI 类似，但使用 EHCI 的 qTD 和 QH）
@@ -273,6 +280,7 @@ typedef struct ehci_request {
     ehci_controller_t *hc;
     volatile int finished;
     int status;
+    uint32_t error_token;             // first inactive fatal qTD, 0 for other failures
     wait_queue_t wq;
 
     // EHCI 特有字段
@@ -302,6 +310,11 @@ typedef struct ehci_request {
             uint8_t cbw[31];                    // CBW 包
             uint8_t csw[13];                    // CSW 包
             uint8_t csw_actual_length;
+            uint8_t data_accounted;              // DATA qTD 的实收字节数已核对
+            uint32_t data_expected_bytes;
+            uint32_t data_actual_bytes;
+            uint8_t phase_switching;
+            uint64_t phase_switch_started_ticks;
             uint64_t cr3;                        // 进程页表（用于地址转换）
 
             int phase;                           // 当前阶段：0=CBW, 1=DATA, 2=CSW, 3=已完成
@@ -336,6 +349,7 @@ typedef struct ehci_device {
     ehci_periodic_qh_t *hub_status_qh;
     struct ehci_device *children[USB_HUB_MAX_PORTS];
     bool hub_status_uncertain; /* lost power, over-current or failed status */
+    bool tt_faulted; /* reject split I/O until Reset_TT or Hub replacement */
     uint64_t hub_status_retry_after;
     bool hub_status_polling; /* interrupt endpoint failed; poll via control */
     uint64_t hub_status_poll_after;
@@ -359,6 +373,8 @@ typedef struct ehci_device {
     uint8_t bulk_in_ep;
     uint8_t bulk_out_ep;
     uint8_t bulk_interface;
+    uint8_t bulk_in_toggle;  /* next DATA PID on this endpoint */
+    uint8_t bulk_out_toggle; /* next DATA PID on this endpoint */
     mutex_t bot_lock;
     int bot_reset_required;
     struct block_device *disk;

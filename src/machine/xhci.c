@@ -32,8 +32,10 @@ struct xhci_port_attachment {
     uint8_t downstream_port;
     uint8_t failed;
     uint8_t hub_active; /* A retained Hub has no block node. */
+    usb_bot_interface_t bot;
     usb_hub_interface_t hub_interface;
     usb_hub_descriptor_t hub;
+    uint8_t hub_protocol;
     xhci_hub_interrupt_transfer_t hub_interrupt;
     uint8_t hub_changes[USB_HUB_BITMAP_BYTES];
     uint8_t hub_reprobe[USB_HUB_BITMAP_BYTES];
@@ -443,15 +445,19 @@ static int xhci_poll_event(volatile uint8_t *base,
     }
 }
 
-/* Caller has started the controller and enabled PCI bus mastering. */
-static int xhci_execute_command(volatile uint8_t *base,
-                                 const xhci_caps_t *caps,
-                                 xhci_dma_state_t *dma,
-                                 const xhci_trb_t *command,
-                                 uint8_t *slot_id)
+/* Caller has started the controller and enabled PCI bus mastering. Return a
+ * completion code only after a matching command event was consumed.
+ * Timeout, wrong pointer, or a broken ring must never look like a USB error. */
+static int xhci_execute_command_completion(volatile uint8_t *base,
+                                            const xhci_caps_t *caps,
+                                            xhci_dma_state_t *dma,
+                                            const xhci_trb_t *command,
+                                            uint8_t *slot_id,
+                                            uint8_t *completion_code)
 {
     uint64_t command_physical;
-    if (xhci_command_ring_enqueue(&dma->command_ring, command,
+    if (!slot_id || !completion_code ||
+        xhci_command_ring_enqueue(&dma->command_ring, command,
                                    &command_physical) != 0)
         return -1;
     xhci_write32(base, caps->doorbell_offset, 0);
@@ -471,15 +477,26 @@ static int xhci_execute_command(volatile uint8_t *base,
                     xhci_command_ring_retire(&dma->command_ring,
                                               command_physical) != 0)
                     return -1;
-                if ((event.status >> 24) != XHCI_COMPLETION_SUCCESS)
-                    return -1;
                 *slot_id = event.control >> 24;
+                *completion_code = event.status >> 24;
                 return 0;
             }
         }
         hpet_udelay(1000);
     }
     return -1;
+}
+
+static int xhci_execute_command(volatile uint8_t *base,
+                                 const xhci_caps_t *caps,
+                                 xhci_dma_state_t *dma,
+                                 const xhci_trb_t *command,
+                                 uint8_t *slot_id)
+{
+    uint8_t code = 0;
+    return xhci_execute_command_completion(base, caps, dma, command,
+                                           slot_id, &code) == 0 &&
+           code == XHCI_COMPLETION_SUCCESS ? 0 : -1;
 }
 
 /* Stop may produce a final Transfer Event before its Command Completion.
@@ -625,7 +642,7 @@ static int xhci_wait_ep0(volatile uint8_t *base,
                 if (transfer->complete) return 0;
             }
         }
-        mdelay(1);
+        hpet_udelay(1000);
     }
     return -1;
 }
@@ -942,8 +959,14 @@ static int xhci_probe_bulk(volatile uint8_t *base,
         if (ready) {
             if (((event.control >> 10) & 0x3fu) ==
                 XHCI_TRB_TYPE_TRANSFER_EVENT) {
-                if (xhci_bulk_event(device, slot, &event, &transfer) != 0)
-                    return -1;
+                int completion = xhci_bulk_event(device, slot, &event,
+                                                  &transfer);
+                if (completion == XHCI_BULK_STALL) {
+                    if (in) clflush_range(device->data, length);
+                    *received = transfer.actual;
+                    return completion;
+                }
+                if (completion != 0) return completion;
                 if (transfer.complete) {
                     if (in) clflush_range(device->data, length);
                     *received = transfer.actual;
@@ -969,24 +992,336 @@ static int xhci_bot_command(volatile uint8_t *base,
         usb_bot_make_cbw(cbw, tag, length, 0, data_in,
                          cdb, cdb_length) != 0)
         return -3;
+    device->bot_data_actual = 0;
     memcpy(device->data, cbw, sizeof(cbw));
     uint16_t received = 0;
-    if (xhci_probe_bulk(base, caps, dma, device, slot, 0,
-                         sizeof(cbw), &received) != 0 ||
+    int cbw_status = xhci_probe_bulk(base, caps, dma, device, slot, 0,
+                                     sizeof(cbw), &received);
+    if (cbw_status == XHCI_BULK_STALL) return XHCI_BULK_STALL;
+    if (cbw_status != 0 ||
         received != sizeof(cbw))
         return -3;
     if (!data_in) memcpy(device->data, buffer, length);
-    if (xhci_probe_bulk(base, caps, dma, device, slot, data_in,
-                         length, &received) != 0)
+    int data_status = xhci_probe_bulk(base, caps, dma, device, slot, data_in,
+                                       length, &received);
+    if (data_status != 0 && data_status != XHCI_BULK_STALL)
         return -3;
     uint16_t data_bytes = received;
+    device->bot_data_actual = data_bytes;
+    /* EP0 recovery shares device->data, so preserve any Data-In bytes now. */
     if (data_in) memcpy(buffer, device->data, received);
-    if (xhci_probe_bulk(base, caps, dma, device, slot, 1,
-                         USB_BOT_CSW_LENGTH, &received) != 0)
+    if (data_status == XHCI_BULK_STALL) return XHCI_BOT_DATA_STALL;
+    int csw_status = xhci_probe_bulk(base, caps, dma, device, slot, 1,
+                                     USB_BOT_CSW_LENGTH, &received);
+    if (csw_status == XHCI_BULK_STALL) return XHCI_BOT_CSW_STALL;
+    if (csw_status != 0)
         return -3;
     int status = usb_bot_check_csw(cbw, device->data, received);
     if (status != 0) return status;
     return data_bytes == length ? 0 : USB_BOT_RESET_REQUIRED;
+}
+
+typedef struct xhci_bot_control_context {
+    volatile uint8_t *base;
+    const xhci_caps_t *caps;
+    xhci_dma_state_t *dma;
+    xhci_device_dma_t *device;
+    uint8_t slot;
+} xhci_bot_control_context_t;
+
+static int xhci_bot_control(void *context, const uint8_t setup[8])
+{
+    xhci_bot_control_context_t *request = context;
+    xhci_ep0_transfer_t transfer;
+    if (!request || !setup || setup[6] || setup[7] ||
+        xhci_ep0_prepare_no_data_type(request->device, setup[0], setup[1],
+                                       (uint16_t)setup[2] |
+                                       ((uint16_t)setup[3] << 8),
+                                       (uint16_t)setup[4] |
+                                       ((uint16_t)setup[5] << 8),
+                                       &transfer) != 0)
+        return -1;
+    return xhci_wait_ep0(request->base, request->caps, request->dma,
+                          request->device, request->slot, &transfer);
+}
+
+/* xHCI 1.2b requires clearing the HS Hub's TT after an Address Device
+ * USB Transaction Error. The child is not published yet, so use the parent
+ * Hub's EP0 directly while io_lock still protects this topology generation. */
+static int xhci_clear_tt_after_address_error(xhci_controller_state_t *state,
+                                               xhci_port_attachment_t *parent,
+                                               xhci_port_attachment_t *child)
+{
+    if (!state || !parent || !child ||
+        parent->controller != state || child->controller != state ||
+        child->parent != parent || !parent->hub_active ||
+        !parent->slot || parent->slot != child->device.tt_hub_slot ||
+        parent->device.speed_id != 3 || !child->device.speed_id ||
+        child->device.speed_id > 2 ||
+        (parent->hub_protocol != 1 && parent->hub_protocol != 2) ||
+        !parent->device.ep0 || !child->downstream_port ||
+        child->downstream_port > parent->hub.ports ||
+        child->device.tt_port != child->downstream_port)
+        return -1;
+    uint8_t setup[8];
+    if (usb_hub_clear_tt_address_setup(setup, parent->hub_protocol,
+                                       child->downstream_port) != 0)
+        return -1;
+    xhci_bot_control_context_t request = {
+        .base = state->mmio, .caps = &state->caps, .dma = &state->dma,
+        .device = &parent->device, .slot = parent->slot,
+    };
+    return xhci_bot_control(&request, setup);
+}
+
+/* The parent Hub's EP0 is a different Slot, but shares the controller event
+ * ring. io_lock keeps the parent and child generations stable here. */
+static int xhci_clear_child_tt_bulk(void *context, uint8_t dci)
+{
+    xhci_port_attachment_t *child = context;
+    if (!child || !child->controller || !child->parent || !child->slot)
+        return -1;
+    xhci_port_attachment_t *parent = child->parent;
+    xhci_controller_state_t *state = child->controller;
+    if (!parent->hub_active || !parent->slot ||
+        parent->slot != child->device.tt_hub_slot ||
+        parent->device.speed_id != 3 ||
+        (parent->hub_protocol != 1 && parent->hub_protocol != 2) ||
+        !child->downstream_port ||
+        child->downstream_port > parent->hub.ports ||
+        child->downstream_port > USB_HUB_MAX_PORTS ||
+        parent->children[child->downstream_port] != child ||
+        !child->device.output || !parent->device.ep0)
+        return -1;
+    uint8_t endpoint = dci == child->device.bulk_in_dci ?
+        child->bot.bulk_in : dci == child->device.bulk_out_dci ?
+        child->bot.bulk_out : 0;
+    clflush_range(child->device.output, state->caps.context_bytes);
+    uint8_t address = child->device.output[3] & 0xffu;
+    uint8_t setup[8];
+    if (usb_hub_clear_tt_bulk_setup(setup, parent->hub_protocol,
+                                    child->downstream_port, address,
+                                    endpoint) != 0)
+        return -1;
+    xhci_bot_control_context_t request = {
+        .base = state->mmio, .caps = &state->caps, .dma = &state->dma,
+        .device = &parent->device, .slot = parent->slot,
+    };
+    return xhci_bot_control(&request, setup);
+}
+
+static int xhci_bot_clear_tt_if_needed(xhci_device_dma_t *device,
+                                        uint8_t dci)
+{
+    if (!device->tt_hub_slot) return 0;
+    return device->clear_tt_bulk ?
+        device->clear_tt_bulk(device->tt_clear_context, dci) : -1;
+}
+
+/* Reset Endpoint alone would retry the failed packet. Move the xHC to the
+ * producer's next TRB only after the device-side HALT has been cleared. */
+static int xhci_skip_stalled_bulk(volatile uint8_t *base,
+                                   const xhci_caps_t *caps,
+                                   xhci_dma_state_t *dma,
+                                   xhci_device_dma_t *device,
+                                   uint8_t slot, uint8_t dci)
+{
+    int in = dci == device->bulk_in_dci;
+    uint64_t ring = in ? device->bulk_in_physical :
+                         device->bulk_out_physical;
+    unsigned direction = !!in;
+    uint64_t next = (ring +
+                     (uint64_t)device->bulk_enqueue[direction] * 16) |
+                    device->bulk_cycle[direction];
+    xhci_trb_t set_dequeue = {
+        .parameter = next,
+        .control = (XHCI_TRB_TYPE_SET_TR_DEQUEUE_POINTER << 10) |
+                   ((uint32_t)dci << 16) | ((uint32_t)slot << 24),
+    };
+    uint8_t returned_slot = 0;
+    if (!ring || device->bulk_enqueue[direction] >= 255 ||
+        device->bulk_cycle[direction] > 1 ||
+        xhci_execute_command(base, caps, dma, &set_dequeue,
+                              &returned_slot) != 0 || returned_slot != slot)
+        return -1;
+    uint32_t *ep = device->output +
+                   (unsigned)dci * caps->context_bytes / sizeof(uint32_t);
+    clflush_range(ep, caps->context_bytes);
+    uint64_t observed = (uint64_t)ep[2] | ((uint64_t)ep[3] << 32);
+    if ((ep[0] & 7u) != 3 || observed != next) return -1;
+    device->bulk_pending = 0;
+    device->bulk_pending_dci = 0;
+    device->bulk_stalled_dci = 0;
+    return 0;
+}
+
+static int xhci_bot_recovery_valid(volatile void *mmio,
+                                    const xhci_caps_t *caps,
+                                    xhci_dma_state_t *dma,
+                                    const xhci_device_dma_t *device,
+                                    uint8_t slot,
+                                    const usb_bot_interface_t *bot)
+{
+    return mmio && caps && dma && device && bot &&
+           slot && slot <= caps->max_slots && bot->configuration &&
+           (bot->bulk_in & 0xf0u) == 0x80u &&
+           (bot->bulk_out & 0xf0u) == 0 &&
+           (bot->bulk_in & 15u) && (bot->bulk_out & 15u) &&
+           device->output && device->bulk_in && device->bulk_out &&
+           (caps->context_bytes == 32 || caps->context_bytes == 64) &&
+           device->bulk_in_dci ==
+               (uint8_t)(2 * (bot->bulk_in & 15u) + 1) &&
+           device->bulk_out_dci ==
+               (uint8_t)(2 * (bot->bulk_out & 15u)) &&
+           !device->ep0_pending;
+}
+
+int xhci_bot_reset_recovery(volatile void *mmio, const xhci_caps_t *caps,
+                            xhci_dma_state_t *dma, xhci_device_dma_t *device,
+                            uint8_t slot, const usb_bot_interface_t *bot)
+{
+    if (!xhci_bot_recovery_valid(mmio, caps, dma, device, slot, bot))
+        return -1;
+    uint8_t stalled = device->bulk_stalled_dci;
+    if (device->bulk_pending != !!stalled ||
+        (stalled && (device->bulk_pending_dci != stalled ||
+                     (stalled != device->bulk_in_dci &&
+                      stalled != device->bulk_out_dci) ||
+                     (device->tt_hub_slot && !device->clear_tt_bulk))))
+        return -1;
+    if (stalled) {
+        uint32_t *ep = device->output +
+                       (unsigned)stalled * caps->context_bytes /
+                       sizeof(uint32_t);
+        clflush_range(ep, caps->context_bytes);
+        if ((ep[0] & 7u) != 2 ||
+            xhci_quiesce_pending_endpoint(mmio, caps, dma, device,
+                                           slot, stalled) != 0 ||
+            xhci_bot_clear_tt_if_needed(device, stalled) != 0)
+            return -1;
+    }
+    xhci_bot_control_context_t request = {
+        .base = mmio, .caps = caps, .dma = dma,
+        .device = device, .slot = slot,
+    };
+    if (usb_bot_reset_recovery(bot->interface_number, bot->bulk_in,
+                                bot->bulk_out, xhci_bot_control,
+                                &request) != 0)
+        return -1;
+    return stalled ? xhci_skip_stalled_bulk(mmio, caps, dma, device,
+                                            slot, stalled) : 0;
+}
+
+static int xhci_bot_finish_csw(volatile void *mmio, const xhci_caps_t *caps,
+                                xhci_dma_state_t *dma,
+                                xhci_device_dma_t *device, uint8_t slot,
+                                const usb_bot_interface_t *bot,
+                                uint32_t tag, uint16_t expected_bytes,
+                                uint16_t received)
+{
+    int status = usb_bot_check_csw_fields(tag, expected_bytes,
+                                           device->data, received);
+    if (status == USB_BOT_RESET_REQUIRED ||
+        (status == 0 && device->bot_data_actual != expected_bytes))
+        return xhci_bot_reset_recovery(mmio, caps, dma, device, slot, bot) ==
+               0 ? 1 : -1;
+    return status == 0 ? 0 : 1;
+}
+
+int xhci_bot_retry_stalled_csw(volatile void *mmio, const xhci_caps_t *caps,
+                                xhci_dma_state_t *dma,
+                                xhci_device_dma_t *device, uint8_t slot,
+                                const usb_bot_interface_t *bot,
+                                uint32_t tag, uint16_t expected_bytes)
+{
+    if (!xhci_bot_recovery_valid(mmio, caps, dma, device, slot, bot) ||
+        !expected_bytes || expected_bytes > 4096 ||
+        (device->tt_hub_slot && !device->clear_tt_bulk) ||
+        !device->bulk_pending ||
+        device->bulk_pending_dci != device->bulk_in_dci ||
+        device->bulk_stalled_dci != device->bulk_in_dci)
+        return -1;
+    uint32_t *ep = device->output +
+                   (unsigned)device->bulk_in_dci * caps->context_bytes /
+                   sizeof(uint32_t);
+    clflush_range(ep, caps->context_bytes);
+    if ((ep[0] & 7u) != 2 ||
+        xhci_quiesce_pending_endpoint(mmio, caps, dma, device, slot,
+                                      device->bulk_in_dci) != 0 ||
+        xhci_bot_clear_tt_if_needed(device, device->bulk_in_dci) != 0)
+        return -1;
+
+    xhci_bot_control_context_t request = {
+        .base = mmio, .caps = caps, .dma = dma,
+        .device = device, .slot = slot,
+    };
+    uint8_t clear_in[8] = {0x02, 0x01, 0, 0, bot->bulk_in, 0, 0, 0};
+    if (xhci_bot_control(&request, clear_in) != 0 ||
+        xhci_skip_stalled_bulk(mmio, caps, dma, device, slot,
+                                device->bulk_in_dci) != 0)
+        return -1;
+
+    uint16_t received = 0;
+    int result = xhci_probe_bulk(mmio, caps, dma, device, slot, 1,
+                                  USB_BOT_CSW_LENGTH, &received);
+    if (result == XHCI_BULK_STALL)
+        return xhci_bot_reset_recovery(mmio, caps, dma, device, slot, bot) ==
+               0 ? 1 : -1;
+    if (result != 0) return -1;
+    return xhci_bot_finish_csw(mmio, caps, dma, device, slot, bot, tag,
+                                expected_bytes, received);
+}
+
+int xhci_bot_finish_stalled_data(volatile void *mmio,
+                                  const xhci_caps_t *caps,
+                                  xhci_dma_state_t *dma,
+                                  xhci_device_dma_t *device, uint8_t slot,
+                                  const usb_bot_interface_t *bot,
+                                  int data_in, uint32_t tag,
+                                  uint16_t expected_bytes)
+{
+    if (!xhci_bot_recovery_valid(mmio, caps, dma, device, slot, bot) ||
+        !expected_bytes || expected_bytes > 4096 ||
+        (data_in != 0 && data_in != 1) ||
+        (device->tt_hub_slot && !device->clear_tt_bulk) ||
+        device->bot_data_actual > expected_bytes ||
+        !device->bulk_pending)
+        return -1;
+    uint8_t dci = data_in ? device->bulk_in_dci : device->bulk_out_dci;
+    if (device->bulk_pending_dci != dci ||
+        device->bulk_stalled_dci != dci)
+        return -1;
+    uint32_t *ep = device->output +
+                   (unsigned)dci * caps->context_bytes / sizeof(uint32_t);
+    clflush_range(ep, caps->context_bytes);
+    if ((ep[0] & 7u) != 2 ||
+        xhci_quiesce_pending_endpoint(mmio, caps, dma, device,
+                                      slot, dci) != 0 ||
+        xhci_bot_clear_tt_if_needed(device, dci) != 0)
+        return -1;
+
+    xhci_bot_control_context_t request = {
+        .base = mmio, .caps = caps, .dma = dma,
+        .device = device, .slot = slot,
+    };
+    uint8_t clear_data[8] = {
+        0x02, 0x01, 0, 0, data_in ? bot->bulk_in : bot->bulk_out, 0, 0, 0,
+    };
+    if (xhci_bot_control(&request, clear_data) != 0 ||
+        xhci_skip_stalled_bulk(mmio, caps, dma, device, slot, dci) != 0)
+        return -1;
+
+    /* A data STALL can be an ordinary command failure; CSW decides whether
+     * the BOT command completed or needs full Reset Recovery. */
+    uint16_t received = 0;
+    int result = xhci_probe_bulk(mmio, caps, dma, device, slot, 1,
+                                  USB_BOT_CSW_LENGTH, &received);
+    if (result == XHCI_BULK_STALL)
+        return xhci_bot_retry_stalled_csw(mmio, caps, dma, device, slot,
+                                           bot, tag, expected_bytes);
+    if (result != 0) return -1;
+    return xhci_bot_finish_csw(mmio, caps, dma, device, slot, bot, tag,
+                                expected_bytes, received);
 }
 
 static int xhci_probe_bot_command_in(volatile uint8_t *base,
@@ -1011,7 +1346,7 @@ int xhci_bot_rw_4k(volatile void *mmio, const xhci_caps_t *caps,
         !sectors || sectors > 8 || lba >= block_count ||
         sectors > block_count - lba ||
         !(device->bulk_in && device->bulk_out && device->data))
-        return -1;
+        return XHCI_BOT_INVALID_REQUEST;
     uint8_t cdb[10] = {
         write ? 0x2a : 0x28, 0,
         lba >> 24, lba >> 16, lba >> 8, lba,
@@ -1044,11 +1379,46 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
     int result = 0;
     while (done < count) {
         uint8_t chunk = count - done > 8 ? 8 : count - done;
+        uint32_t tag = attached->next_tag++;
         result = xhci_bot_rw_4k(state->mmio, &state->caps, &state->dma,
                                  &attached->device, attached->slot,
                                  attached->block_count, (uint32_t)lba + done,
                                  chunk, bytes + (size_t)done * 512,
-                                 write, attached->next_tag++);
+                                 write, tag);
+        /* A valid CSW with Command Failed completes this BOT transaction.
+         * Report the I/O error, but keep the Slot available for later I/O. */
+        if (result == USB_BOT_COMMAND_FAILED) break;
+        if (result == XHCI_BOT_CSW_STALL && !xhci_unrecoverable(state)) {
+            int retry = xhci_bot_retry_stalled_csw(state->mmio,
+                        &state->caps, &state->dma, &attached->device,
+                        attached->slot, &attached->bot, tag,
+                        (uint16_t)chunk * 512);
+            if (retry == 0) {
+                result = 0;
+                done += chunk;
+                continue;
+            }
+            if (retry == 1) break;
+        }
+        if (result == XHCI_BOT_DATA_STALL && !xhci_unrecoverable(state)) {
+            int recovered = xhci_bot_finish_stalled_data(state->mmio,
+                              &state->caps, &state->dma, &attached->device,
+                              attached->slot, &attached->bot, !write,
+                              tag, (uint16_t)chunk * 512);
+            if (recovered == 0) {
+                result = 0;
+                done += chunk;
+                continue;
+            }
+            if (recovered == 1) break;
+        }
+        if ((result == USB_BOT_RESET_REQUIRED ||
+             result == XHCI_BULK_STALL) &&
+            !xhci_unrecoverable(state) &&
+            xhci_bot_reset_recovery(state->mmio, &state->caps, &state->dma,
+                                    &attached->device, attached->slot,
+                                    &attached->bot) == 0)
+            break;
         if (result != 0) {
             __atomic_store_n(&attached->failed, 1, __ATOMIC_RELEASE);
             block_disk_quiesce(disk);
@@ -1418,6 +1788,7 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
     clflush_range(&state->dma.dcbaa[slot], sizeof(state->dma.dcbaa[slot]));
     uint16_t vendor = 0, product = 0, config_bytes = 0;
     int described = 0;
+    int tt_clear_failed = 0;
     if (xhci_device_route_usb2_child(&state->caps, &child->device,
                                       parent->slot, parent->device.speed_id,
                                       port) == 0) {
@@ -1427,9 +1798,17 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
                        ((uint32_t)slot << 24),
         };
         uint8_t returned = 0;
-        if (xhci_execute_command(state->mmio, &state->caps, &state->dma,
-                                  &address, &returned) == 0 &&
-            returned == slot) {
+        uint8_t completion = 0;
+        int command_done = xhci_execute_command_completion(
+            state->mmio, &state->caps, &state->dma, &address,
+            &returned, &completion);
+        if (command_done == 0 && returned == slot &&
+            completion == XHCI_COMPLETION_USB_TRANSACTION_ERROR &&
+            child->device.tt_hub_slot &&
+            xhci_clear_tt_after_address_error(state, parent, child) != 0)
+            tt_clear_failed = 1;
+        if (command_done == 0 && returned == slot &&
+            completion == XHCI_COMPLETION_SUCCESS) {
             clflush_range(child->device.output, state->caps.context_bytes);
             uint16_t received = 0;
             uint16_t packet = speed == 3 ? 64 : 8;
@@ -1498,8 +1877,13 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
         }
     }
     if (ready) {
+        child->bot = bot;
         child->next_tag = 0x10000;
         parent->children[port] = child;
+        if (child->device.tt_hub_slot) {
+            child->device.clear_tt_bulk = xhci_clear_child_tt_bulk;
+            child->device.tt_clear_context = child;
+        }
         wb_printf("[ xHCI  ] hub slot %d port %d child slot %d device %x:%x BOT %d IN %#x OUT %#x blocks %d, Slot retained\n",
                   parent->slot, port, slot, vendor, product,
                   bot.configuration, bot.bulk_in, bot.bulk_out,
@@ -1521,7 +1905,7 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
     }
     wb_printf("[ xHCI  ] hub slot %d port %d child unbound, Disable Slot completed\n",
               parent->slot, port);
-    return 1;
+    return tt_clear_failed ? -1 : 1;
 }
 
 /* A port keeps one generation until its disk or Hub Slot is retired. */
@@ -1570,6 +1954,7 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
                 attached->hub_active = 1;
                 attached->hub_interface = probe.hub_interface;
                 attached->hub = probe.hub;
+                attached->hub_protocol = probe.hub_protocol;
                 uint16_t bitmap_bytes = (probe.hub.ports + 1 + 7) / 8;
                 if (xhci_hub_interrupt_prepare(&attached->device,
                         bitmap_bytes, &attached->hub_interrupt) == 0) {
@@ -1593,6 +1978,7 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
                 attached->hub_active = 0;
                 result = -1;
             } else {
+                attached->bot = probe.bot;
                 attached->block_count = probe.block_count;
                 attached->next_tag = 0x10000;
                 state->attached[port] = attached;
@@ -2043,12 +2429,14 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
                                ((uint16_t)device->data[9] << 8);
                 found.product = (uint16_t)device->data[10] |
                                 ((uint16_t)device->data[11] << 8);
+                int high_speed_hub = speed == 3 ?
+                    usb_high_speed_hub_protocol(device->data, 18) : -1;
                 int usb2_hub = device->data[4] == 9 &&
                                device->data[5] == 0 &&
                                ((speed == 1 && device->data[6] == 0) ||
-                                (speed == 3 &&
-                                 usb_high_speed_hub_protocol(device->data,
-                                                              18) > 0));
+                                high_speed_hub > 0);
+                if (high_speed_hub > 0)
+                    found.hub_protocol = high_speed_hub;
                 if (speed <= 2)
                     wb_printf("[ xHCI  ] root port %d speed-id %d EP0 %d bytes device %x:%x\n",
                               chosen, speed, ep0_packet,

@@ -21,6 +21,28 @@ extern uint64_t *vir_ptable4;
 
 static list_head_t ehci_controllers = LIST_HEAD_INIT(ehci_controllers);
 
+/* BOT I/O can report a TT failure while the topology worker scans a Hub. */
+static void ehci_mark_hub_uncertain(struct ehci_device *hub)
+{
+    __atomic_store_n(&hub->hub_status_uncertain, true, __ATOMIC_RELEASE);
+}
+
+static bool ehci_hub_uncertain(const struct ehci_device *hub)
+{
+    return __atomic_load_n(&hub->hub_status_uncertain, __ATOMIC_ACQUIRE);
+}
+
+static void ehci_mark_tt_faulted(struct ehci_device *hub)
+{
+    __atomic_store_n(&hub->tt_faulted, true, __ATOMIC_RELEASE);
+    ehci_mark_hub_uncertain(hub);
+}
+
+static bool ehci_tt_faulted(const struct ehci_device *hub)
+{
+    return __atomic_load_n(&hub->tt_faulted, __ATOMIC_ACQUIRE);
+}
+
 /* Address zero is serialized by the topology scanner. A nonzero address is
  * reusable only after the old device can no longer answer on its port. */
 static uint8_t ehci_reserve_address(struct ehci_controller *hc)
@@ -106,6 +128,7 @@ void ehci_cancel_address(struct ehci_controller *hc, uint8_t address)
         if (ehci_request_address(req) != address) continue;
         list_del_init(pos);
         req->status = -1;
+        req->error_token = 0;
         req->finished = 1;
         wake_up_all(&req->wq);
     }
@@ -114,16 +137,24 @@ void ehci_cancel_address(struct ehci_controller *hc, uint8_t address)
         ehci_request_t *req = hc->active_req;
         hc->active_req = NULL;
         req->status = -1;
+        req->error_token = 0;
         hc->retiring_req = req;
         hc->retire_started_ticks = atomic_64_read(&wall_clock_ticks);
     }
     if (hc->retiring_req &&
-        ehci_request_address(hc->retiring_req) == address)
+        ehci_request_address(hc->retiring_req) == address) {
         hc->retiring_req->status = -1;
+        hc->retiring_req->error_token = 0;
+    }
     spin_unlock(&hc->lock);
 }
 
 static int ehci_submit_control_request(struct ehci_controller *hc, struct ehci_device *dev,const uint8_t *setup, void *data, int len, int dir);
+static int ehci_submit_control_request_detail(struct ehci_controller *hc,
+                                                struct ehci_device *dev,
+                                                const uint8_t *setup,
+                                                void *data, int len, int dir,
+                                                uint32_t *error_token);
 static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int cdb_len,void *data, int data_len, int dir,ehci_request_t **tmp);
 static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t lba, uint32_t count, void *buffer);
 
@@ -322,6 +353,7 @@ static struct ehci_controller *ehci_alloc_controller(uint8_t bus, uint8_t dev, u
     hc->companion_count = (hcsparams >> 12) & 0xf;
     INIT_LIST_HEAD(&hc->periodic_qhs);
     mutex_init(&hc->periodic_lock);
+    mutex_init(&hc->tt_lock);
 
     uint16_t cmd = read_pcie(MAKE_PCIE_ADDR_1(pcie_addr, 0, STATUS_COMMAND));
     cmd |= PCI_CMD_BUS_MASTER | PCI_CMD_MEM_SPACE;
@@ -953,23 +985,57 @@ int ehci_interrupt_in_once(ehci_periodic_qh_t *entry, void *buffer,
     }
 }
 
-struct ehci_qh *ehci_create_qh(struct ehci_controller *hc, uint8_t dev_addr,uint8_t ep_num, uint16_t max_packet) {
+/* EHCI 1.0 §§3.6.2-3.6.3, 4.12.1: async FS/LS QHs identify the TT;
+ * their S/C microframe masks remain zero. qTDs supply the data toggles. */
+static int ehci_async_endpoint_fields(uint8_t address, uint8_t endpoint,
+                                       uint16_t max_packet, uint8_t speed,
+                                       uint8_t hub_address, uint8_t hub_port,
+                                       uint32_t *characteristics,
+                                       uint32_t *capabilities)
+{
+    if (!characteristics || !capabilities || address > 127 ||
+        endpoint > 15 || !max_packet || max_packet > 1024)
+        return -1;
+    uint32_t eps;
+    uint32_t control = 0;
+    if (speed == EHCI_SPEED_HIGH) {
+        if (hub_address || hub_port) return -1;
+        eps = EHCI_EPCHAR_EPS_HIGH;
+    } else if (speed == EHCI_SPEED_FULL || speed == EHCI_SPEED_LOW) {
+        if (!hub_address || hub_address > 127 || !hub_port ||
+            hub_port > USB_HUB_MAX_PORTS ||
+            max_packet > (speed == EHCI_SPEED_LOW ? 8 : 64) ||
+            (speed == EHCI_SPEED_LOW && endpoint))
+            return -1;
+        eps = speed == EHCI_SPEED_LOW ? EHCI_EPCHAR_EPS_LOW :
+                                        EHCI_EPCHAR_EPS_FULL;
+        if (!endpoint) control = EHCI_EPCHAR_CONTROL;
+    } else {
+        return -1;
+    }
+    *characteristics = address | ((uint32_t)endpoint << 8) | eps |
+                       EHCI_EPCHAR_DTC | control |
+                       ((uint32_t)max_packet << 16);
+    *capabilities = (1u << 30) | ((uint32_t)hub_address << 16) |
+                    ((uint32_t)hub_port << 23);
+    return 0;
+}
+
+struct ehci_qh *ehci_create_qh(struct ehci_controller *hc, uint8_t dev_addr,
+                               uint8_t ep_num, uint16_t max_packet,
+                               uint8_t speed, uint8_t hub_address,
+                               uint8_t hub_port) {
+    uint32_t ep_char0, ep_cap;
+    if (ehci_async_endpoint_fields(dev_addr, ep_num, max_packet,
+                                   speed, hub_address, hub_port,
+                                   &ep_char0, &ep_cap) != 0)
+        return NULL;
     uint64_t page_phys;
     struct ehci_qh *qh = ehci_alloc_qh_page(&page_phys);
     if (!qh) return NULL;
 
-    // ---- 设置端点特性字 ep_char[0] ----
-    uint32_t ep_char0 = 0;
-    ep_char0 |= (dev_addr & 0x7F);
-    ep_char0 |= ((ep_num & 0x0F) << 8);
-    ep_char0 |= (2 << 12);
-    ep_char0 |= (1 << 14);
-    ep_char0 |= ((uint32_t)max_packet << 16);
     qh->ep_char = ep_char0;
-
-    // ---- 设置 ep_char[1] ----
-    // 假设设备直接连接在主控制器，无需分拆事务，所以全部清零
-    qh->ep_cap = 1 << 30;
+    qh->ep_cap = ep_cap;
 
     // ---- 垂直链接：指向空闲 qTD ----
     qh->next_qtd = qh->alt_qtd = EHCI_PTR_TERM;
@@ -994,8 +1060,9 @@ struct ehci_qh *ehci_create_qh(struct ehci_controller *hc, uint8_t dev_addr,uint
     return qh;
 }
 
-void ehci_destroy_qh(struct ehci_controller *hc, struct ehci_qh *qh) {
-    if (!qh || !hc) return;
+static bool ehci_destroy_qh_checked(struct ehci_controller *hc,
+                                    struct ehci_qh *qh) {
+    if (!qh || !hc) return false;
 
     mutex_lock(&hc->qh_reclaim_lock);
     spin_lock(&hc->lock);
@@ -1027,7 +1094,7 @@ void ehci_destroy_qh(struct ehci_controller *hc, struct ehci_qh *qh) {
     spin_unlock(&hc->lock);
     if (!found) {
         mutex_unlock(&hc->qh_reclaim_lock);
-        return;
+        return false;
     }
 
     uint32_t op_base = hc->cap_length;
@@ -1037,12 +1104,12 @@ void ehci_destroy_qh(struct ehci_controller *hc, struct ehci_qh *qh) {
         if (status & EHCI_STS_HALTED) {
             kfree(qh);
             mutex_unlock(&hc->qh_reclaim_lock);
-            return;
+            return true;
         }
         if (!(cmd & EHCI_CMD_ASE) && !(status & EHCI_STS_ASS)) {
             kfree(qh);
             mutex_unlock(&hc->qh_reclaim_lock);
-            return;
+            return true;
         }
         if ((cmd & EHCI_CMD_ASE) && (status & EHCI_STS_ASS)) {
             /* Acknowledge stale IAA before ringing a new doorbell. */
@@ -1056,7 +1123,7 @@ void ehci_destroy_qh(struct ehci_controller *hc, struct ehci_qh *qh) {
                     ehci_write32(hc, op_base + EHCI_USBSTS, EHCI_STS_IAA);
                     kfree(qh);
                     mutex_unlock(&hc->qh_reclaim_lock);
-                    return;
+                    return true;
                 }
                 mdelay(1);
             }
@@ -1066,13 +1133,98 @@ void ehci_destroy_qh(struct ehci_controller *hc, struct ehci_qh *qh) {
     }
     wb_printf("[ EHCI  ] Async Advance timeout; retaining unlinked QH\n");
     mutex_unlock(&hc->qh_reclaim_lock);
+    return false;
+}
+
+void ehci_destroy_qh(struct ehci_controller *hc, struct ehci_qh *qh) {
+    (void)ehci_destroy_qh_checked(hc, qh);
+}
+
+/* Caller holds hc->tt_lock and has waited for the failed qTD to retire. */
+static int ehci_clear_tt_control_locked(struct ehci_controller *hc,
+                                         struct ehci_device *parent,
+                                         uint8_t port, uint8_t address,
+                                         uint32_t error_token)
+{
+    uint8_t setup[8];
+    uint8_t direction_in =
+        (error_token & EHCI_QTD_PID_MASK) == EHCI_QTD_PID_IN;
+    if (usb_hub_clear_tt_control_setup(setup, parent->hub_protocol, port,
+                                       address, direction_in) != 0 ||
+        ehci_submit_control_request_detail(hc, parent, setup,
+                                            NULL, 0, 0, NULL) != 0) {
+        ehci_mark_tt_faulted(parent);
+        return -1;
+    }
+    return 0;
+}
+
+/* The root-port address-zero QH is high-speed. A child behind a HS Hub
+ * needs its own TT route, and the address-zero request must finish before
+ * this temporary QH can be unlinked and reclaimed. */
+static int ehci_submit_address_zero(struct ehci_controller *hc,
+                                     struct ehci_device *parent,
+                                     uint8_t port, uint8_t speed,
+                                     uint16_t max_packet,
+                                     const uint8_t setup[8], void *data,
+                                     int length, int direction,
+                                     uint32_t *error_token)
+{
+    if (error_token) *error_token = 0;
+    if (!hc || !setup) return -1;
+    if (speed == EHCI_SPEED_HIGH) {
+        if (parent && (parent->hc != hc || !parent->is_hub ||
+                       parent->speed != EHCI_SPEED_HIGH || !port ||
+                       port > parent->hub_ports))
+            return -1;
+        return ehci_submit_control_request_detail(hc, NULL, setup, data,
+                                                   length, direction,
+                                                   error_token);
+    }
+    if (!parent || parent->hc != hc || !parent->is_hub ||
+        parent->speed != EHCI_SPEED_HIGH ||
+        (parent->hub_protocol != 1 && parent->hub_protocol != 2) ||
+        !parent->address || !port || port > parent->hub_ports)
+        return -1;
+    mutex_lock(&hc->tt_lock);
+    if (ehci_tt_faulted(parent)) {
+        mutex_unlock(&hc->tt_lock);
+        return -1;
+    }
+    struct ehci_qh *qh = ehci_create_qh(hc, 0, 0, max_packet, speed,
+                                        parent->address, port);
+    if (!qh) {
+        mutex_unlock(&hc->tt_lock);
+        return -1;
+    }
+    struct ehci_device address_zero = {
+        .hc = hc, .qh_control = qh,
+        .qh_control_phy = (uint64_t)easy_linear2phy(qh),
+    };
+    uint32_t halted_token = 0;
+    int result = ehci_submit_control_request_detail(
+        hc, &address_zero, setup, data, length, direction,
+        &halted_token);
+    if (error_token) *error_token = halted_token;
+    if (!ehci_destroy_qh_checked(hc, qh)) {
+        if (error_token) *error_token = 0;
+        ehci_mark_tt_faulted(parent);
+        mutex_unlock(&hc->tt_lock);
+        return -1;
+    }
+    if (halted_token & EHCI_QTD_HALTED) {
+        (void)ehci_clear_tt_control_locked(hc, parent, port, 0,
+                                            halted_token);
+    }
+    mutex_unlock(&hc->tt_lock);
+    return result;
 }
 
 /* A child reaches address zero only after its parent Hub port was reset by
  * the same topology worker. Root ports are reset here. */
 static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
                                                  struct ehci_device *parent,
-                                                 int port) {
+                                                 int port, uint8_t speed) {
     uint8_t setup[8];
     uint8_t buf[64];
     int ret;
@@ -1111,9 +1263,12 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
     setup[7] = 0;
 
     memset(buf, 0, sizeof(buf));
-    ret = ehci_submit_control_request(hc, NULL, setup, buf, 8, 1); // dev=NULL 表示地址0
+    ret = ehci_submit_address_zero(hc, parent, port, speed,
+                                   speed == EHCI_SPEED_HIGH ? 64 : 8,
+                                   setup, buf, 8, 1, NULL);
     uint8_t first_packet_size;
-    if (ret != 8 || usb_device_ep0_packet_size(buf, 8, 1,
+    if (ret != 8 || usb_device_ep0_packet_size(buf, 8,
+                                               speed == EHCI_SPEED_HIGH,
                                                &first_packet_size) != 0) {
         wb_printf("[ EHCI  ] enumeration failed port %d at %s: ret=%d\n",
                   port, stage, ret);
@@ -1135,7 +1290,10 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
     dev->parent = parent;
     dev->parent_port = parent ? port : 0;
     dev->max_packet_size = max_packet_size;
-    dev->speed = 2;                        // 2 表示高速（根据你的定义）
+    dev->speed = speed;
+    uint8_t tt_address = parent && speed != EHCI_SPEED_HIGH ?
+                         parent->address : 0;
+    uint8_t tt_port = tt_address ? port : 0;
 
     // 4. 分配新地址
     dev->address = ehci_reserve_address(hc);
@@ -1154,9 +1312,11 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
     setup[5] = 0;
     setup[6] = 0;
     setup[7] = 0;
-    ret = ehci_submit_control_request(hc, NULL, setup, NULL, 0, 0);
+    ret = ehci_submit_address_zero(hc, parent, port, speed,
+                                   max_packet_size, setup, NULL, 0, 0,
+                                   NULL);
     if (ret != 0) {
-        wb_printf("[ EHCI  ] SET_ADDRESS %d failed on root port %d: ret=%d\n",
+        wb_printf("[ EHCI  ] SET_ADDRESS %d failed on port %d: ret=%d\n",
                   dev->address, port, ret);
         ehci_note_failed_address(failed, dev->address);
         kfree(dev);
@@ -1165,7 +1325,9 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
     mdelay(2);                              // 等待地址生效
 
     // 5. 为设备创建控制端点 QH（使用新地址，端点0，最大包长）
-    dev->qh_control = ehci_create_qh(hc, dev->address, 0, max_packet_size);
+    dev->qh_control = ehci_create_qh(hc, dev->address, 0,
+                                     max_packet_size, speed,
+                                     tt_address, tt_port);
     if (!dev->qh_control) {
         wb_printf("[ EHCI  ] enumeration failed port %d addr %d: control QH allocation\n",
                   port, dev->address);
@@ -1173,6 +1335,7 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
         kfree(dev);
         return NULL;
     }
+    dev->qh_control_phy = (uint64_t)easy_linear2phy(dev->qh_control);
 
     // 6. 获取完整设备描述符（18字节）
     setup[0] = 0x80;
@@ -1262,16 +1425,20 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
         dev->bulk_interface = bot.interface_number;
         dev->bulk_in_packet = bot.bulk_in_packet;
         dev->bulk_out_packet = bot.bulk_out_packet;
-        dev->qh_bulk_in = ehci_create_qh(hc, dev->address, bot.bulk_in & 0x0f,
-                                         bot.bulk_in_packet);
+        dev->qh_bulk_in = ehci_create_qh(hc, dev->address,
+                                         bot.bulk_in & 0x0f,
+                                         bot.bulk_in_packet, speed,
+                                         tt_address, tt_port);
         stage = "bulk IN QH";
         if (!dev->qh_bulk_in) {
             ret = -1;
             goto err;
         }
         dev->qh_bulk_in_phy = (uint64_t)easy_linear2phy(dev->qh_bulk_in);
-        dev->qh_bulk_out = ehci_create_qh(hc, dev->address, bot.bulk_out & 0x0f,
-                                          bot.bulk_out_packet);
+        dev->qh_bulk_out = ehci_create_qh(hc, dev->address,
+                                          bot.bulk_out & 0x0f,
+                                          bot.bulk_out_packet, speed,
+                                          tt_address, tt_port);
         stage = "bulk OUT QH";
         if (!dev->qh_bulk_out) {
             ret = -1;
@@ -1621,7 +1788,8 @@ static int ehci_scan_hub(struct ehci_device *hub, unsigned depth,
             hub->hub_retry_after[port - 1] = 0;
             continue;
         }
-        struct ehci_device *child = ehci_enumerate_device(hub->hc, hub, port);
+        struct ehci_device *child = ehci_enumerate_device(
+            hub->hc, hub, port, EHCI_SPEED_HIGH);
         if (!child) continue;
         hub->children[port - 1] = child;
         hub->hub_retry_after[port - 1] = 0;
@@ -1690,7 +1858,8 @@ void ehci_initial_scan(void) {
             if (portsc & EHCI_PORTSC_CCS) {
                 __asm__ __volatile__("nop");
                 // 枚举设备
-                struct ehci_device *dev = ehci_enumerate_device(hc, NULL, port);
+                struct ehci_device *dev = ehci_enumerate_device(
+                    hc, NULL, port, EHCI_SPEED_HIGH);
                 if (dev) {
                     hc->ports[port] = dev;
                     ehci_attach_device(dev, 0, false);
@@ -1739,7 +1908,8 @@ static void ehci_poll_root_ports(struct ehci_controller *hc)
         status = ehci_read32(hc, reg);
         if (!(status & EHCI_PORTSC_CCS) || (status & EHCI_PORTSC_OWNER))
             continue;
-        struct ehci_device *dev = ehci_enumerate_device(hc, NULL, port);
+        struct ehci_device *dev = ehci_enumerate_device(
+            hc, NULL, port, EHCI_SPEED_HIGH);
         if (!dev) {
             hc->root_retry_after[port] =
                 atomic_64_read(&wall_clock_ticks) + CLOCK_FREQ;
@@ -1752,6 +1922,25 @@ static void ehci_poll_root_ports(struct ehci_controller *hc)
         wb_printf("[ EHCI  ] root port %d attached address %d\n",
                   port, dev->address);
     }
+}
+
+/* No split request may start while tt_faulted is set. Call only after every
+ * child has passed its offline barrier, while holding the controller TT lock. */
+static int ehci_reset_hub_tts_locked(struct ehci_device *hub)
+{
+    if (hub->speed != EHCI_SPEED_HIGH || !hub->is_hub ||
+        !hub->hub_ports || hub->hub_ports > USB_HUB_MAX_PORTS ||
+        (hub->hub_protocol != 1 && hub->hub_protocol != 2))
+        return -1;
+    uint8_t last_port = hub->hub_protocol == 2 ? hub->hub_ports : 1;
+    for (uint8_t port = 1; port <= last_port; port++) {
+        uint8_t setup[8];
+        if (usb_hub_reset_tt_setup(setup, hub->hub_protocol, port) != 0 ||
+            ehci_submit_control_request_detail(hub->hc, hub, setup,
+                                                NULL, 0, 0, NULL) != 0)
+            return -1;
+    }
+    return 0;
 }
 
 /* Keep the subtree offline until both local status and its detach barrier
@@ -1772,8 +1961,12 @@ static bool ehci_poll_hub_local_status(struct ehci_device *hub, uint64_t now)
                    hub, USB_HUB_FEAT_C_HUB_OVER_CURRENT) == 0;
     good = good && !(status & (USB_HUB_STATUS_LOCAL_POWER |
                               USB_HUB_STATUS_OVER_CURRENT));
-    if (!good) hub->hub_status_uncertain = true;
-    if (hub->hub_status_uncertain) {
+    /* Consume the previous report before detaching. A concurrent new report
+     * remains set for the next scan instead of being lost by a final clear. */
+    bool uncertain = __atomic_exchange_n(&hub->hub_status_uncertain, false,
+                                          __ATOMIC_ACQ_REL);
+    if (!good || ehci_tt_faulted(hub)) uncertain = true;
+    if (uncertain) {
         bool detached = true;
         for (uint8_t port = 0; port < hub->hub_ports; port++) {
             struct ehci_device *child = hub->children[port];
@@ -1784,8 +1977,22 @@ static bool ehci_poll_hub_local_status(struct ehci_device *hub, uint64_t now)
             }
             hub->children[port] = NULL;
         }
-        if (!good || !detached) return false;
-        hub->hub_status_uncertain = false;
+        if (!good || !detached) {
+            ehci_mark_hub_uncertain(hub);
+            return false;
+        }
+        if (ehci_tt_faulted(hub)) {
+            mutex_lock(&hub->hc->tt_lock);
+            int reset = ehci_reset_hub_tts_locked(hub);
+            if (reset == 0)
+                __atomic_store_n(&hub->tt_faulted, false,
+                                  __ATOMIC_RELEASE);
+            mutex_unlock(&hub->hc->tt_lock);
+            if (reset != 0) {
+                ehci_mark_hub_uncertain(hub);
+                return false;
+            }
+        }
     }
     wb_printf("[ EHCI  ] Hub %d local status %#x change %#x\n",
               hub->address, status, change);
@@ -1807,14 +2014,14 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth)
     }
     if (!hub->hub_status_qh) return;
     uint64_t now = atomic_64_read(&wall_clock_ticks);
-    if (hub->hub_status_uncertain && now < hub->hub_status_retry_after)
+    if (ehci_hub_uncertain(hub) && now < hub->hub_status_retry_after)
         return;
     bool fallback_due = hub->hub_status_polling &&
                         now >= hub->hub_status_poll_after;
     bool was_polling = hub->hub_status_polling;
     uint8_t bitmap[USB_HUB_BITMAP_BYTES] = {0};
     uint8_t length = (hub->hub_ports + 1 + 7) / 8;
-    int changed = (hub->hub_status_uncertain ||
+    int changed = (ehci_hub_uncertain(hub) ||
                    (was_polling && !fallback_due)) ? -2 :
                   ehci_hub_status_once(hub, bitmap, length);
     if (changed == -3 && !was_polling)
@@ -1835,7 +2042,7 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth)
         hub->hub_status_poll_after = now + CLOCK_FREQ;
 
     bool force_scan = fallback_due || (was_polling && changed > 0);
-    if (hub->hub_status_uncertain ||
+    if (ehci_hub_uncertain(hub) ||
         force_scan || (changed > 0 && (bitmap[0] & 1u))) {
         if (!ehci_poll_hub_local_status(hub, now)) return;
         force_scan = true;
@@ -1949,7 +2156,8 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth)
             continue;
         }
 
-        struct ehci_device *child = ehci_enumerate_device(hub->hc, hub, port);
+        struct ehci_device *child = ehci_enumerate_device(
+            hub->hc, hub, port, EHCI_SPEED_HIGH);
         if (!child) continue;
         hub->children[index] = child;
         hub->hub_retry_after[index] = 0;
@@ -2017,7 +2225,12 @@ void ehci_topology_thread(void)
     }
 }
 
-static int ehci_submit_control_request(struct ehci_controller *hc, struct ehci_device *dev,const uint8_t *setup, void *data, int len, int dir) {
+static int ehci_submit_control_request_detail(struct ehci_controller *hc,
+                                                struct ehci_device *dev,
+                                                const uint8_t *setup,
+                                                void *data, int len, int dir,
+                                                uint32_t *error_token) {
+    if (error_token) *error_token = 0;
     ehci_request_t *req = kmalloc(sizeof(ehci_request_t));
     if (!req) return -1;
 
@@ -2056,14 +2269,212 @@ static int ehci_submit_control_request(struct ehci_controller *hc, struct ehci_d
     /* Control callers receive the actual data length, or a negative error. */
     int status = req->status < 0 ? req->status :
                  (int)req->control.actual_length;
+    if (error_token) *error_token = req->error_token;
     kfree(req);
     return status;
+}
+
+static bool ehci_tt_device_valid(const struct ehci_device *dev)
+{
+    const struct ehci_device *parent = dev->parent;
+    return dev->hc && dev->address && parent &&
+           parent->hc == dev->hc && parent->is_hub &&
+           parent->speed == EHCI_SPEED_HIGH &&
+           (parent->hub_protocol == 1 || parent->hub_protocol == 2) &&
+           parent->address && !ehci_tt_faulted(parent) &&
+           dev->parent_port &&
+           dev->parent_port <= parent->hub_ports;
+}
+
+static int ehci_submit_control_request(struct ehci_controller *hc,
+                                        struct ehci_device *dev,
+                                        const uint8_t *setup, void *data,
+                                        int len, int dir)
+{
+    if (!dev || dev->speed == EHCI_SPEED_HIGH)
+        return ehci_submit_control_request_detail(hc, dev, setup, data,
+                                                   len, dir, NULL);
+    if (dev->hc != hc || !ehci_tt_device_valid(dev))
+        return -1;
+
+    struct ehci_device *parent = dev->parent;
+    /* The address-zero path uses this lock too. No other child split request
+     * may run between a halted qTD and clearing its TT buffer. */
+    mutex_lock(&hc->tt_lock);
+    if (ehci_tt_faulted(parent)) {
+        mutex_unlock(&hc->tt_lock);
+        return -1;
+    }
+    uint32_t error_token = 0;
+    int result = ehci_submit_control_request_detail(hc, dev, setup, data,
+                                                     len, dir, &error_token);
+    if (error_token & EHCI_QTD_HALTED) {
+        if (ehci_clear_tt_control_locked(hc, parent, dev->parent_port,
+                                          dev->address, error_token) != 0)
+            result = -1;
+    }
+    mutex_unlock(&hc->tt_lock);
+    return result;
 }
 
 static int ehci_bot_control(void *context, const uint8_t setup[8])
 {
     struct ehci_device *dev = context;
-    return ehci_submit_control_request(dev->hc, dev, setup, NULL, 0, 0);
+    if (dev->speed == EHCI_SPEED_HIGH)
+        return ehci_submit_control_request_detail(dev->hc, dev, setup,
+                                                   NULL, 0, 0, NULL);
+    /* BOT callers hold tt_lock through recovery; do not take it again. */
+    uint32_t error_token = 0;
+    int result = ehci_submit_control_request_detail(dev->hc, dev, setup,
+                                                     NULL, 0, 0,
+                                                     &error_token);
+    if ((error_token & EHCI_QTD_HALTED) &&
+        ehci_clear_tt_control_locked(dev->hc, dev->parent,
+                                      dev->parent_port, dev->address,
+                                      error_token) != 0)
+        return -1;
+    return result;
+}
+
+/* dev->bot_lock precedes hc->tt_lock. The latter remains held until BOT
+ * recovery has finished, so no other split request can reuse the TT. */
+static int ehci_bot_enter(struct ehci_device *dev)
+{
+    mutex_lock(&dev->bot_lock);
+    if (dev->bot_reset_required ||
+        (dev->speed != EHCI_SPEED_HIGH && !ehci_tt_device_valid(dev))) {
+        mutex_unlock(&dev->bot_lock);
+        return -1;
+    }
+    if (dev->speed != EHCI_SPEED_HIGH)
+        mutex_lock(&dev->hc->tt_lock);
+    if (dev->speed != EHCI_SPEED_HIGH &&
+        ehci_tt_faulted(dev->parent)) {
+        mutex_unlock(&dev->hc->tt_lock);
+        mutex_unlock(&dev->bot_lock);
+        return -1;
+    }
+    return 0;
+}
+
+static void ehci_bot_leave(struct ehci_device *dev)
+{
+    if (dev->speed != EHCI_SPEED_HIGH)
+        mutex_unlock(&dev->hc->tt_lock);
+    mutex_unlock(&dev->bot_lock);
+}
+
+/* The worker has retired the failed bulk TD before waking the caller. */
+static int ehci_clear_tt_bulk_locked(struct ehci_device *dev,
+                                      const ehci_request_t *req)
+{
+    uint8_t endpoint = req->bulk.phase == 0 ? dev->bulk_out_ep :
+                       req->bulk.phase == 1 ?
+                       (req->bulk.write ? dev->bulk_out_ep :
+                                          dev->bulk_in_ep) :
+                       dev->bulk_in_ep;
+    uint8_t setup[8];
+    if (req->bulk.phase > 2 ||
+        usb_hub_clear_tt_bulk_setup(setup, dev->parent->hub_protocol,
+                                     dev->parent_port, dev->address,
+                                     endpoint) != 0 ||
+        ehci_submit_control_request_detail(dev->hc, dev->parent,
+                                            setup, NULL, 0, 0, NULL) != 0) {
+        ehci_mark_tt_faulted(dev->parent);
+        return -1;
+    }
+    return 0;
+}
+
+static int ehci_bot_complete(struct ehci_device *dev, ehci_request_t *req,
+                             usb_bot_control_fn control, void *context);
+
+static int ehci_bot_stall_can_read_csw(const ehci_request_t *req)
+{
+    const uint32_t other_errors = EHCI_QTD_DATABUFFERERR | EHCI_QTD_BABBLE |
+                                  EHCI_QTD_XACTERR | EHCI_QTD_MISSEDMICRO |
+                                  EHCI_QTD_SPLITXSTATE;
+    return (req->type == EHCI_REQ_BULK ||
+            req->type == EHCI_REQ_BULK_CSW) &&
+           (req->bulk.phase == 1 || req->bulk.phase == 2) &&
+           (req->bulk.phase != 1 || req->bulk.data_accounted) &&
+           req->status < 0 && (req->error_token & EHCI_QTD_HALTED) &&
+           !(req->error_token & other_errors);
+}
+
+enum { EHCI_BOT_RETRY_UNAVAILABLE = -3 };
+
+/* The stalled data/CSW qTD has passed the worker's ASE/ASS retire barrier.
+ * A data STALL may be followed by a CSW STALL; bound the CSW reads to two. */
+static int ehci_retry_csw_locked(struct ehci_device *dev,
+                                  const ehci_request_t *original)
+{
+    uint8_t endpoint = original->bulk.phase == 1 &&
+                       original->bulk.write ? dev->bulk_out_ep :
+                                              dev->bulk_in_ep;
+    int attempts = original->bulk.phase == 1 ? 2 : 1;
+    for (int attempt = 0; attempt < attempts; attempt++) {
+        uint8_t clear[8] = {0x02, 0x01, 0, 0, endpoint, 0, 0, 0};
+        if (ehci_bot_control(dev, clear) != 0)
+            return EHCI_BOT_RETRY_UNAVAILABLE;
+        if (endpoint & 0x80)
+            dev->bulk_in_toggle = 0;
+        else
+            dev->bulk_out_toggle = 0;
+
+        ehci_request_t *retry = kmalloc(sizeof(*retry));
+        if (!retry) return EHCI_BOT_RETRY_UNAVAILABLE;
+        memset(retry, 0, sizeof(*retry));
+        retry->type = EHCI_REQ_BULK_CSW;
+        retry->dev = dev;
+        retry->bulk.phase = 2;
+        retry->bulk.write = original->bulk.write;
+        retry->bulk.data_accounted = original->bulk.data_accounted;
+        retry->bulk.data_expected_bytes = original->bulk.data_expected_bytes;
+        retry->bulk.data_actual_bytes = original->bulk.data_actual_bytes;
+        memcpy(retry->bulk.cbw, original->bulk.cbw, USB_BOT_CBW_LENGTH);
+        init_wait_queue(&retry->wq);
+        if (ehci_enqueue_request(dev->hc, retry) != 0) {
+            kfree(retry);
+            return EHCI_BOT_RETRY_UNAVAILABLE;
+        }
+        sleep_on_locked(&retry->wq);
+        if (dev->speed != EHCI_SPEED_HIGH &&
+            (retry->error_token & EHCI_QTD_HALTED) &&
+            ehci_clear_tt_bulk_locked(dev, retry) != 0) {
+            dev->bot_reset_required = 1;
+            kfree(retry);
+            return EHCI_BOT_RETRY_UNAVAILABLE;
+        }
+        if (attempt + 1 < attempts &&
+            ehci_bot_stall_can_read_csw(retry)) {
+            kfree(retry);
+            endpoint = dev->bulk_in_ep;
+            continue;
+        }
+        int result = ehci_bot_complete(dev, retry, ehci_bot_control, dev);
+        kfree(retry);
+        return result;
+    }
+    return EHCI_BOT_RETRY_UNAVAILABLE;
+}
+
+static int ehci_bot_finish_locked(struct ehci_device *dev,
+                                   ehci_request_t *req)
+{
+    if (dev->speed != EHCI_SPEED_HIGH &&
+        (req->error_token & EHCI_QTD_HALTED) &&
+        ehci_clear_tt_bulk_locked(dev, req) != 0) {
+        dev->bot_reset_required = 1;
+        return -1;
+    }
+    if (ehci_bot_stall_can_read_csw(req)) {
+        int result = ehci_retry_csw_locked(dev, req);
+        if (result != EHCI_BOT_RETRY_UNAVAILABLE)
+            return result;
+        if (dev->bot_reset_required) return -1;
+    }
+    return ehci_bot_complete(dev, req, ehci_bot_control, dev);
 }
 
 /* Caller holds dev->bot_lock until recovery and request cleanup finish. */
@@ -2075,6 +2486,17 @@ static int ehci_bot_complete(struct ehci_device *dev, ehci_request_t *req,
     if (result == 0)
         result = usb_bot_check_csw(req->bulk.cbw, req->bulk.csw,
                                    req->bulk.csw_actual_length);
+    if (transport_status == 0 && result != USB_BOT_RESET_REQUIRED) {
+        uint32_t residue = (uint32_t)req->bulk.csw[8] |
+                           ((uint32_t)req->bulk.csw[9] << 8) |
+                           ((uint32_t)req->bulk.csw[10] << 16) |
+                           ((uint32_t)req->bulk.csw[11] << 24);
+        if (!req->bulk.data_accounted ||
+            req->bulk.data_expected_bytes < residue ||
+            req->bulk.data_expected_bytes - residue >
+                req->bulk.data_actual_bytes)
+            result = USB_BOT_RESET_REQUIRED;
+    }
     if (result != 0)
         wb_printf("[ EHCI  ] BOT addr %d opcode=%#x transport=%d csw_len=%d csw_status=%d result=%d\n",
                   dev->address, req->bulk.cbw[15], transport_status,
@@ -2084,6 +2506,8 @@ static int ehci_bot_complete(struct ehci_device *dev, ehci_request_t *req,
                                    dev->bulk_out_ep, control,
                                    context) != 0)
             dev->bot_reset_required = 1;
+        else
+            dev->bulk_in_toggle = dev->bulk_out_toggle = 0;
     }
     return result;
 }
@@ -2091,15 +2515,12 @@ static int ehci_bot_complete(struct ehci_device *dev, ehci_request_t *req,
 static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int cdb_len,void *data, int data_len, int dir,ehci_request_t **tmp) {
     if (!cdb || cdb_len < 1 || cdb_len > 16 || data_len < 0 ||
         (data_len && !data)) return -1;
-    mutex_lock(&dev->bot_lock);
-    if (dev->bot_reset_required) {
-        mutex_unlock(&dev->bot_lock);
+    if (ehci_bot_enter(dev) != 0)
         return -1;
-    }
     struct ehci_controller *hc = dev->hc;
     ehci_request_t *req = kmalloc(sizeof(ehci_request_t));
     if (!req) {
-        mutex_unlock(&dev->bot_lock);
+        ehci_bot_leave(dev);
         return -1;
     }
 
@@ -2124,18 +2545,18 @@ static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int c
     // 将请求加入控制器队列
     if (ehci_enqueue_request(hc, req) != 0) {
         kfree(req);
-        mutex_unlock(&dev->bot_lock);
+        ehci_bot_leave(dev);
         return -1;
     }
 
     sleep_on_locked(&req->wq);   // 等待完成
 
-    int status = ehci_bot_complete(dev, req, ehci_bot_control, dev);
+    int status = ehci_bot_finish_locked(dev, req);
     if (tmp)
         *tmp = req;               // 返回请求指针，由调用者负责释放
     else
         kfree(req);
-    mutex_unlock(&dev->bot_lock);
+    ehci_bot_leave(dev);
     return status;
 }
 
@@ -2143,15 +2564,12 @@ static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t l
     if (count == 0) return 0;
     if (!buffer || count > 65535 || lba > UINT32_MAX ||
         lba + count > dev->block_count) return -1;
-    mutex_lock(&dev->bot_lock);
-    if (dev->bot_reset_required) {
-        mutex_unlock(&dev->bot_lock);
+    if (ehci_bot_enter(dev) != 0)
         return -1;
-    }
     struct ehci_controller *hc = dev->hc;
     ehci_request_t *req = kmalloc(sizeof(ehci_request_t));
     if (!req) {
-        mutex_unlock(&dev->bot_lock);
+        ehci_bot_leave(dev);
         return -1;
     }
 
@@ -2178,19 +2596,42 @@ static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t l
     // 加入队列并等待
     if (ehci_enqueue_request(hc, req) != 0) {
         kfree(req);
-        mutex_unlock(&dev->bot_lock);
+        ehci_bot_leave(dev);
         return -1;
     }
 
     sleep_on_locked(&req->wq);
 
-    int status = ehci_bot_complete(dev, req, ehci_bot_control, dev);
+    int status = ehci_bot_finish_locked(dev, req);
     kfree(req);
-    mutex_unlock(&dev->bot_lock);
+    ehci_bot_leave(dev);
     return status;
 }
 
 static int ehci_build_request(ehci_request_t *req) {
+    if (req->type == EHCI_REQ_BULK_CSW) {
+        ehci_device_t *dev = req->dev;
+        if (!dev || !dev->qh_bulk_in) return -1;
+        uint64_t phy_mem = alloc_n_pages_4k(1);
+        if (!phy_mem) return -1;
+        struct ehci_qtd *csw = easy_phy2linear(phy_mem);
+        memset(csw, 0, 4096);
+        csw->next_qtd = csw->alt_next_qtd = EHCI_PTR_TERM;
+        csw->token = EHCI_BUILD_TOKEN(USB_BOT_CSW_LENGTH, 0,
+                                      dev->bulk_in_toggle, EHCI_PID_IN, 3);
+        csw->buffer[0] = (uint32_t)mem_linear2phy_get(
+            (uint64_t)req->bulk.csw, (uint64_t)vir_ptable4);
+        req->page_num = 1;
+        req->qtd_head = csw;
+        req->bulk.phase = 2;
+        req->bulk.phase_info[2].head = csw;
+        req->bulk.phase_info[2].last = csw;
+        req->bulk.phase_info[2].qh = dev->qh_bulk_in;
+        req->bulk.phase_info[2].qh_phy = dev->qh_bulk_in_phy;
+        clflush(csw);
+        clflush_range(req->bulk.csw, USB_BOT_CSW_LENGTH);
+        return 0;
+    }
     if (req->type == EHCI_REQ_CONTROL) {
         struct ehci_device *dev = req->dev;
         struct ehci_controller *hc = req->hc;
@@ -2298,12 +2739,17 @@ static int ehci_build_request(ehci_request_t *req) {
             data_len = (int)req->bulk.data_len;        // SCSI 命令
         }
         int dir = req->bulk.write ? 0 : 1;              // 0=OUT (主机到设备), 1=IN (设备到主机)
+        req->bulk.data_expected_bytes = data_len;
+        req->bulk.data_actual_bytes = 0;
+        req->bulk.data_accounted = data_len == 0;
         int max_packet = dir ? dev->bulk_in_packet : dev->bulk_out_packet;
         int remaining = data_len;
 
         // 计算所需数据包数量及总 qTD 数
         int data_packet_count = (remaining + max_packet - 1) / max_packet;
-        int total_qtd = 1 + data_packet_count + 1;      // CBW + DATA + CSW
+        int short_stop = dir && data_packet_count;
+        int total_qtd = 1 + data_packet_count + 1 + short_stop;
+        // CBW + DATA + CSW + (Bulk IN short-packet stop)
         int total_size = total_qtd * 32;                 // 每个 qTD 32 字节
         req->page_num = (total_size + 4095) / 4096;      // 所需页数
 
@@ -2319,7 +2765,8 @@ static int ehci_build_request(ehci_request_t *req) {
         struct ehci_qtd *qtd_cbw = (struct ehci_qtd*)(vir_mem + offset);
         memset(qtd_cbw, 0, sizeof(struct ehci_qtd));
         qtd_cbw->next_qtd = qtd_cbw->alt_next_qtd = EHCI_PTR_TERM;
-        qtd_cbw->token = EHCI_BUILD_TOKEN(31, 0, 0, EHCI_PID_OUT, 3); // 长度31, toggle=0, OUT
+        qtd_cbw->token = EHCI_BUILD_TOKEN(31, 0, dev->bulk_out_toggle,
+                                          EHCI_PID_OUT, 3);
         qtd_cbw->buffer[0] = (uint32_t)mem_linear2phy_get((uint64_t)req->bulk.cbw, (uint64_t)vir_ptable4);
         req->bulk.phase_info[0].head = qtd_cbw;
         req->bulk.phase_info[0].last = qtd_cbw;
@@ -2328,7 +2775,7 @@ static int ehci_build_request(ehci_request_t *req) {
         offset += 32;
 
         // ---------- 2. DATA 阶段（可能多个 qTD） ----------
-        bool toggle = true;                                         // 数据阶段从 toggle 1 开始
+        bool toggle = dir ? dev->bulk_in_toggle : dev->bulk_out_toggle;
         uint8_t pid = dir ? EHCI_PID_IN : EHCI_PID_OUT;
         uint64_t data_va = (uint64_t)req->bulk.buffer;
         uint32_t data_remaining = data_len;
@@ -2350,7 +2797,10 @@ static int ehci_build_request(ehci_request_t *req) {
             if (first_len < (uint32_t)chunk) {
                 clflush_range(easy_phy2linear(next_pa), chunk - first_len);
             }
-            qtd_data->next_qtd = qtd_data->alt_next_qtd = EHCI_PTR_TERM;                    // 先设终止，后续链接
+            qtd_data->next_qtd = EHCI_PTR_TERM;
+            qtd_data->alt_next_qtd = short_stop ?
+                (uint32_t)(phy_mem + (1 + data_packet_count + 1) * 32) :
+                EHCI_PTR_TERM;
 
             if (!first_data) first_data = qtd_data;
             else last_data->next_qtd = (uint32_t)(phy_mem + offset); // 上一块指向当前块
@@ -2370,13 +2820,21 @@ static int ehci_build_request(ehci_request_t *req) {
         struct ehci_qtd *qtd_csw = (struct ehci_qtd*)(vir_mem + offset);
         memset(qtd_csw, 0, sizeof(struct ehci_qtd));
         qtd_csw->next_qtd = qtd_csw->alt_next_qtd = EHCI_PTR_TERM;
-        qtd_csw->token = EHCI_BUILD_TOKEN(13, 0, toggle, EHCI_PID_IN, 3); // 使用当前 toggle
+        qtd_csw->token = EHCI_BUILD_TOKEN(13, 0, dev->bulk_in_toggle,
+                                          EHCI_PID_IN, 3);
         qtd_csw->buffer[0] = (uint32_t)mem_linear2phy_get((uint64_t)req->bulk.csw, (uint64_t)vir_ptable4);
         req->bulk.phase_info[2].head = qtd_csw;
         req->bulk.phase_info[2].last = qtd_csw;
         req->bulk.phase_info[2].qh = dev->qh_bulk_in;               // CSW 总是使用 bulk in 端点
         req->bulk.phase_info[2].qh_phy = dev->qh_bulk_in_phy;
-        offset += 32;  // 未使用
+        offset += 32;
+
+        if (short_stop) {
+            /* An inactive qTD makes the HC leave this QH after a short IN.
+             * A terminated alternate pointer would follow next_qtd. */
+            struct ehci_qtd *stop = (struct ehci_qtd *)(vir_mem + offset);
+            stop->next_qtd = stop->alt_next_qtd = EHCI_PTR_TERM;
+        }
 
         // 初始化阶段为 0 (CBW)
         req->bulk.phase = 0;
@@ -2423,14 +2881,60 @@ UNUSED static void debug_print_pci_status(uint64_t pcie_addr) {
 
 /* qTDs within a phase are allocated consecutively, in traversal order. */
 static int ehci_phase_progress(const struct ehci_qtd *head,
-                               const struct ehci_qtd *last)
+                               const struct ehci_qtd *last,
+                               uint32_t *error_token)
+{
+    if (error_token) *error_token = 0;
+    for (const struct ehci_qtd *qtd = head; qtd <= last; qtd++) {
+        uint32_t token = qtd->token;
+        if (!(token & EHCI_QTD_ACTIVE) && (token & EHCI_QTD_FATAL)) {
+            if (error_token) *error_token = token;
+            return -1;
+        }
+    }
+    return (last->token & EHCI_QTD_ACTIVE) ? 0 : 1;
+}
+
+/* The inactive alternate target ends a short Bulk IN with later data qTDs
+ * still active. Detect it before waiting for the data-chain tail. */
+static int ehci_bulk_in_short(const struct ehci_qtd *head,
+                              const struct ehci_qtd *last)
 {
     for (const struct ehci_qtd *qtd = head; qtd <= last; qtd++) {
         uint32_t token = qtd->token;
-        if (!(token & EHCI_QTD_ACTIVE) && (token & EHCI_QTD_FATAL))
-            return -1;
+        if (!(token & (EHCI_QTD_ACTIVE | EHCI_QTD_FATAL)) &&
+            (token & EHCI_QTD_LENGTH_MASK))
+            return 1;
     }
-    return (last->token & EHCI_QTD_ACTIVE) ? 0 : 1;
+    return 0;
+}
+
+/* Every DATA qTD describes one packet. Its committed byte count is enough
+ * to bound the number of bytes a later CSW may claim as relevant. */
+static int ehci_bulk_account_data(ehci_request_t *req)
+{
+    if (!req->dev || !req->bulk.phase_info[1].head ||
+        !req->bulk.phase_info[1].last) return -1;
+    uint32_t max_packet = req->bulk.write ? req->dev->bulk_out_packet :
+                                            req->dev->bulk_in_packet;
+    if (!max_packet) return -1;
+    uint32_t planned = req->bulk.data_expected_bytes;
+    uint32_t actual = 0;
+    for (struct ehci_qtd *qtd = req->bulk.phase_info[1].head;
+         qtd <= req->bulk.phase_info[1].last; qtd++) {
+        if (!planned) return -1;
+        uint32_t chunk = planned > max_packet ? max_packet : planned;
+        uint32_t token = qtd->token;
+        if (token & (EHCI_QTD_ACTIVE | EHCI_QTD_FATAL)) break;
+        uint32_t left = (token & EHCI_QTD_LENGTH_MASK) >> 16;
+        if (left > chunk) return -1;
+        actual += chunk - left;
+        planned -= chunk;
+        if (left) break;
+    }
+    req->bulk.data_actual_bytes = actual;
+    req->bulk.data_accounted = 1;
+    return 0;
 }
 
 /* The data qTD is immediately after setup; hardware leaves bytes remaining. */
@@ -2447,6 +2951,131 @@ static int ehci_control_actual_length(const ehci_request_t *req)
     return req->control.data_len - remaining;
 }
 
+enum {
+    EHCI_BULK_SWITCH_STOPPING = 1,
+    EHCI_BULK_SWITCH_STARTING = 2,
+};
+
+/* DTC=1 loads each qTD's DT. Each data qTD here describes one USB packet. */
+static void ehci_bulk_phase_set_toggle(ehci_request_t *req, int phase,
+                                        uint8_t next_toggle)
+{
+    struct ehci_qtd *head = req->bulk.phase_info[phase].head;
+    struct ehci_qtd *last = req->bulk.phase_info[phase].last;
+    for (struct ehci_qtd *qtd = head; qtd <= last; qtd++) {
+        qtd->token = (qtd->token & ~EHCI_QTD_TOGGLE) |
+                     (next_toggle ? EHCI_QTD_TOGGLE : 0);
+        clflush(qtd);
+        next_toggle ^= 1;
+    }
+}
+
+/* An IN short packet leaves later data qTDs active. Count only completed
+ * one-packet qTDs, so neither the planned length nor QH overlay is needed. */
+static int ehci_bulk_phase_next_toggle(ehci_request_t *req, int phase,
+                                        uint8_t initial_toggle)
+{
+    struct ehci_qtd *head = req->bulk.phase_info[phase].head;
+    struct ehci_qtd *last = req->bulk.phase_info[phase].last;
+    if (!head || !last) return -1;
+    int next_toggle = initial_toggle;
+    int completed = 0;
+    for (struct ehci_qtd *qtd = head; qtd <= last; qtd++) {
+        uint32_t token = qtd->token;
+        if (token & EHCI_QTD_ACTIVE) break;
+        if (token & EHCI_QTD_FATAL) return -1;
+        next_toggle ^= 1;
+        completed++;
+    }
+    return completed ? next_toggle : -1;
+}
+
+/* Called only after the asynchronous schedule has stopped owning this QH. */
+static void ehci_bulk_retire_toggle(ehci_request_t *req)
+{
+    if (req->status != 0 || req->bulk.phase != 2 || !req->dev) return;
+    int next = ehci_bulk_phase_next_toggle(req, 2,
+                                            req->dev->bulk_in_toggle);
+    if (next >= 0)
+        req->dev->bulk_in_toggle = next;
+}
+
+/* 0: waiting for ASE/ASS, 1: next phase ready, -1: bad request,
+ * -2: controller did not acknowledge the schedule transition. */
+static int ehci_bulk_phase_transition(struct ehci_controller *hc,
+                                       ehci_request_t *req, uint64_t now)
+{
+    uint32_t op_base = hc->cap_length;
+    uint32_t cmd = ehci_read32(hc, op_base + EHCI_USBCMD);
+    uint32_t status = ehci_read32(hc, op_base + EHCI_USBSTS);
+    if (req->bulk.phase_switching == EHCI_BULK_SWITCH_STARTING) {
+        if ((cmd & EHCI_CMD_ASE) && (status & EHCI_STS_ASS)) {
+            req->bulk.phase_switching = 0;
+            return 1;
+        }
+        if (usb_hcd_timed_out(req->bulk.phase_switch_started_ticks, now,
+                              USB_HCD_RETIRE_TIMEOUT_SECONDS * CLOCK_FREQ))
+            return -2;
+        if (!(cmd & EHCI_CMD_ASE))
+            ehci_write32(hc, op_base + EHCI_USBCMD, cmd | EHCI_CMD_ASE);
+        return 0;
+    }
+    if (req->bulk.phase_switching != EHCI_BULK_SWITCH_STOPPING) return -1;
+    if ((cmd & EHCI_CMD_ASE) || (status & EHCI_STS_ASS)) {
+        if (usb_hcd_timed_out(req->bulk.phase_switch_started_ticks, now,
+                              USB_HCD_RETIRE_TIMEOUT_SECONDS * CLOCK_FREQ))
+            return -2;
+        if (cmd & EHCI_CMD_ASE)
+            ehci_write32(hc, op_base + EHCI_USBCMD, cmd & ~EHCI_CMD_ASE);
+        return 0;
+    }
+
+    /* ASS is clear: the HC no longer owns the old or new QH. */
+    int phase = req->bulk.phase;
+    if (phase < 0 || phase >= 2) return -1;
+    int next_phase = phase == 0 && !req->bulk.phase_info[1].head ?
+                     2 : phase + 1;
+    struct ehci_qh *old_qh = req->bulk.phase_info[phase].qh;
+    struct ehci_qh *next_qh = req->bulk.phase_info[next_phase].qh;
+    struct ehci_qtd *next_qtd = req->bulk.phase_info[next_phase].head;
+    if (!req->dev || !old_qh || !next_qh || !next_qtd ||
+        (old_qh->token & EHCI_QTD_FATAL)) return -1;
+    uint64_t next_phy = mem_linear2phy_get((uint64_t)next_qtd,
+                                            (uint64_t)vir_ptable4);
+    if ((next_phy & 31) || next_phy > UINT32_MAX) return -1;
+    /* Keep IN and OUT independent, including commands without a data phase. */
+    int old_toggle;
+    if (old_qh == req->dev->qh_bulk_in)
+        old_toggle = ehci_bulk_phase_next_toggle(req, phase,
+                                                 req->dev->bulk_in_toggle);
+    else if (old_qh == req->dev->qh_bulk_out)
+        old_toggle = ehci_bulk_phase_next_toggle(req, phase,
+                                                 req->dev->bulk_out_toggle);
+    else
+        return -1;
+    if (old_toggle < 0) return -1;
+    if (old_qh == req->dev->qh_bulk_in)
+        req->dev->bulk_in_toggle = old_toggle;
+    else
+        req->dev->bulk_out_toggle = old_toggle;
+    uint8_t next_toggle = next_qh == req->dev->qh_bulk_in ?
+                          req->dev->bulk_in_toggle :
+                          next_qh == req->dev->qh_bulk_out ?
+                          req->dev->bulk_out_toggle : 2;
+    if (next_toggle > 1) return -1;
+    ehci_bulk_phase_set_toggle(req, next_phase, next_toggle);
+    ehci_reset_qh_overlay(old_qh);
+    if (next_qh != old_qh)
+        ehci_reset_qh_overlay(next_qh);
+    next_qh->next_qtd = (uint32_t)next_phy;
+    clflush(next_qh);
+    req->bulk.phase = next_phase;
+    req->bulk.phase_switching = EHCI_BULK_SWITCH_STARTING;
+    req->bulk.phase_switch_started_ticks = now;
+    ehci_write32(hc, op_base + EHCI_USBCMD, cmd | EHCI_CMD_ASE);
+    return 0;
+}
+
 /* Caller holds hc->lock. Do not release active qTDs before HCHalted. */
 static int ehci_fail_controller(struct ehci_controller *hc, uint64_t now)
 {
@@ -2461,17 +3090,21 @@ static int ehci_fail_controller(struct ehci_controller *hc, uint64_t now)
         ehci_request_t *req = hc->active_req;
         hc->active_req = NULL;
         req->status = -1;
+        req->error_token = 0;
         hc->retiring_req = req;
         hc->retire_started_ticks = now;
     }
-    if (hc->retiring_req)
+    if (hc->retiring_req) {
         hc->retiring_req->status = -1;
+        hc->retiring_req->error_token = 0;
+    }
 
     while (!list_empty(&hc->req_queue)) {
         list_head_t *first = hc->req_queue.next;
         list_del_init(first);
         ehci_request_t *req = container_of(first, ehci_request_t, list);
         req->status = -1;
+        req->error_token = 0;
         req->finished = 1;
         wake_up_all(&req->wq);
     }
@@ -2512,6 +3145,8 @@ void ehci_kernel_thread(void) {
                         if (retired->qh)
                             ehci_reset_qh_overlay(retired->qh);
                     } else {
+                        if (!hc->failed)
+                            ehci_bulk_retire_toggle(retired);
                         for (int i = 0; i < 3; i++) {
                             struct ehci_qh *qh = retired->bulk.phase_info[i].qh;
                             if (qh) ehci_reset_qh_overlay(qh);
@@ -2534,10 +3169,23 @@ void ehci_kernel_thread(void) {
                     report_failure = ehci_fail_controller(hc, now);
                 if (!hc->active_req)
                     goto ehci_request_done;
+                if (req->type == EHCI_REQ_BULK && req->bulk.phase_switching) {
+                    int switched = ehci_bulk_phase_transition(hc, req, now);
+                    if (switched == -2) {
+                        report_failure = ehci_fail_controller(hc, now);
+                    } else if (switched == -1) {
+                        req->status = -1;
+                        hc->active_req = NULL;
+                        hc->retiring_req = req;
+                        hc->retire_started_ticks = now;
+                    }
+                    goto ehci_request_done;
+                }
                 if (req->type == EHCI_REQ_CONTROL) {
                     // 控制传输：检查最后一个 qTD
                     struct ehci_qtd *last = req->qtd_last;
-                    int progress = ehci_phase_progress(req->qtd_head, last);
+                    int progress = ehci_phase_progress(req->qtd_head, last,
+                                                        &req->error_token);
                     if (progress != 0) {
                         int actual = progress < 0 ? -1 :
                                      ehci_control_actual_length(req);
@@ -2550,48 +3198,37 @@ void ehci_kernel_thread(void) {
                     int phase = req->bulk.phase;
                     if (phase < 3) {
                         struct ehci_qtd *last = req->bulk.phase_info[phase].last;
-                        int progress = ehci_phase_progress(req->bulk.phase_info[phase].head,
-                                                            last);
-                        if (progress != 0) {
-                            uint32_t token = last->token;
-                            // 当前阶段完成
-                            if (phase == 2 && progress > 0) {
-                                uint32_t remaining = (token >> 16) & 0x7fff;
-                                req->bulk.csw_actual_length =
-                                    remaining <= USB_BOT_CSW_LENGTH ? USB_BOT_CSW_LENGTH - remaining : 0;
-                            }
-                            if (progress < 0) {
+                        int progress = ehci_phase_progress(
+                            req->bulk.phase_info[phase].head, last,
+                            &req->error_token);
+                        int short_in = phase == 1 && !req->bulk.write &&
+                            progress >= 0 &&
+                            ehci_bulk_in_short(req->bulk.phase_info[phase].head,
+                                               last);
+                        if (progress != 0 || short_in) {
+                            if (phase == 1 &&
+                                ehci_bulk_account_data(req) != 0) {
                                 req->status = -1;
-                                complete = 1; // 错误，终止整个请求
+                                complete = 1;
+                            } else if (progress < 0) {
+                                req->status = -1;
+                                complete = 1;
+                            } else if (phase == 2) {
+                                uint32_t remaining = (last->token >> 16) & 0x7fff;
+                                req->bulk.csw_actual_length =
+                                    remaining <= USB_BOT_CSW_LENGTH ?
+                                    USB_BOT_CSW_LENGTH - remaining : 0;
+                                req->status = 0;
+                                complete = 1;
                             } else {
-                                // 清除当前阶段的 QH
-                                struct ehci_qh *qh = req->bulk.phase_info[phase].qh;
-                                if (qh) {
-                                    qh->current_qtd = 0;
-                                    qh->alt_qtd = qh->next_qtd = EHCI_PTR_TERM;
-                                    clflush(qh);
-                                }
-                                phase++;
-                                if (phase < 3) {
-                                    // 启动下一阶段
-                                    struct ehci_qtd *next_head = req->bulk.phase_info[phase].head;
-                                    uint32_t next_head_phy = (uint32_t)mem_linear2phy_get((uint64_t)next_head, (uint64_t)vir_ptable4);
-                                    struct ehci_qh *next_qh = req->bulk.phase_info[phase].qh;
-                                    if (next_qh) {
-                                        next_qh->current_qtd = 0;
-                                        next_qh->alt_qtd = EHCI_PTR_TERM;
-                                        next_qh->next_qtd = next_head_phy;
-                                        clflush(next_qh);
-                                        req->bulk.phase = phase;
-                                    } else {
-                                        req->status = -1;
-                                        complete = 1;
-                                    }
-                                } else {
-                                    // 所有阶段完成
-                                    req->status = 0;
-                                    complete = 1;
-                                }
+                                req->bulk.phase_switching =
+                                    EHCI_BULK_SWITCH_STOPPING;
+                                req->bulk.phase_switch_started_ticks = now;
+                                uint32_t cmd = ehci_read32(hc,
+                                                            op_base + EHCI_USBCMD);
+                                ehci_write32(hc, op_base + EHCI_USBCMD,
+                                             cmd & ~EHCI_CMD_ASE);
+                                goto ehci_request_done;
                             }
                         }
                     }
@@ -2630,13 +3267,14 @@ ehci_request_done:
                             goto fail;
                         }
                     } else { // 批量
-                        // 启动第 0 阶段（CBW）
-                        if (req->bulk.phase_info[0].qh && req->bulk.phase_info[0].head) {
-                            uint32_t head_phy = (uint32_t)mem_linear2phy_get((uint64_t)req->bulk.phase_info[0].head, (uint64_t)vir_ptable4);
-                            req->bulk.phase_info[0].qh->alt_qtd = EHCI_PTR_TERM;
-                            req->bulk.phase_info[0].qh->current_qtd = 0;
-                            req->bulk.phase_info[0].qh->next_qtd = head_phy;
-                            clflush(req->bulk.phase_info[0].qh);
+                        int phase = req->type == EHCI_REQ_BULK_CSW ? 2 : 0;
+                        if (req->bulk.phase_info[phase].qh &&
+                            req->bulk.phase_info[phase].head) {
+                            uint32_t head_phy = (uint32_t)mem_linear2phy_get((uint64_t)req->bulk.phase_info[phase].head, (uint64_t)vir_ptable4);
+                            req->bulk.phase_info[phase].qh->alt_qtd = EHCI_PTR_TERM;
+                            req->bulk.phase_info[phase].qh->current_qtd = 0;
+                            req->bulk.phase_info[phase].qh->next_qtd = head_phy;
+                            clflush(req->bulk.phase_info[phase].qh);
                             hc->active_req = req;
                             req->started_ticks = now;
                         } else {
@@ -2646,7 +3284,9 @@ ehci_request_done:
                 } else {
                 fail:
                     // 构建失败或缺少 QH
-                    free_n_pages_4k(req->page_num, (uint64_t)easy_linear2phy(req->qtd_head));
+                    if (req->qtd_head && req->page_num)
+                        free_n_pages_4k(req->page_num,
+                            (uint64_t)easy_linear2phy(req->qtd_head));
                     req->finished = 1;
                     req->status = -1;
                     wake_up_all(&req->wq);

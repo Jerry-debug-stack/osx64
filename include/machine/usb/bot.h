@@ -17,6 +17,10 @@ int usb_bot_make_cbw(uint8_t cbw[USB_BOT_CBW_LENGTH], uint32_t tag,
 int usb_bot_check_csw(const uint8_t cbw[USB_BOT_CBW_LENGTH],
                       const uint8_t csw[USB_BOT_CSW_LENGTH],
                       uint8_t actual_length);
+/* Same CSW check when the CBW buffer is no longer in scope. */
+int usb_bot_check_csw_fields(uint32_t tag, uint32_t expected_bytes,
+                              const uint8_t csw[USB_BOT_CSW_LENGTH],
+                              uint8_t actual_length);
 
 /* Current block driver supports only 512-byte sectors and READ(10)'s range. */
 int usb_scsi_capacity10_512(const uint8_t response[8],
