@@ -23,42 +23,56 @@ void *memmove(void *dest, const void *src, size_t n) {
     return dest;
 }
 
-uint8_t memcmp(void* a, void* b, uint32_t length)
+int memcmp(const void *a, const void *b, size_t length)
 {
-    uint8_t* p = a;
-    uint8_t* q = b;
-    for (uint32_t i = 0; i < length; i++)
+    const uint8_t *p = a;
+    const uint8_t *q = b;
+    for (size_t i = 0; i < length; i++)
         if (p[i] != q[i])
-            return 0;
-    return 1;
+            return (int)p[i] - (int)q[i];
+    return 0;
 }
 
-uint32_t strlen(const char* str)
+size_t strlen(const char *str)
 {
-    uint32_t length = 0;
+    size_t length = 0;
     while (str[length])
         length++;
     return length;
 }
 
-uint32_t strcpy(char* dest, char* source)
+char *strcpy(char *dest, const char *source)
 {
-    uint32_t i = 0;
+    size_t i = 0;
     while (source[i]) {
         dest[i] = source[i];
         i++;
     }
     dest[i] = 0;
-    return i;
+    return dest;
 }
 
-uint8_t strcmp(const char *s1, const char *s2)
+bool u_copy_string(char *dest, size_t capacity, const char *source)
+{
+    if (!dest || !source || !capacity)
+        return false;
+    size_t i = 0;
+    while (i < capacity - 1 && source[i]) {
+        dest[i] = source[i];
+        i++;
+    }
+    dest[i] = '\0';
+    return source[i] == '\0';
+}
+
+int strcmp(const char *s1, const char *s2)
 {
     while (*s1 && (*s1 == *s2)) {
         s1++;
         s2++;
     }
-    return *(const unsigned char*)s1 - *(const unsigned char*)s2;
+    return (int)*(const unsigned char*)s1 -
+           (int)*(const unsigned char*)s2;
 }
 
 void *memset(void *dest, int data, size_t size)
@@ -143,7 +157,7 @@ char *strtok_r(char *str, const char *delim, char **saveptr)
     return token_start;
 }
 
-int strncmp(const char *s1, const char *s2, uint64_t n)
+int strncmp(const char *s1, const char *s2, size_t n)
 {
     while (n-- > 0) {
         if (*s1 != *s2)

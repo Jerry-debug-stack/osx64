@@ -64,7 +64,7 @@ KERNEL_C_OBJS := $(patsubst src/%.c,$(KERNEL_OBJ_DIR)/%.o,$(KERNEL_C_SRCS))
 KERNEL_OBJS := $(KERNEL_OBJ_DIR)/boot.o $(KERNEL_C_OBJS)
 KERNEL_SOURCES_KEY := $(shell printf '%s\n' $(KERNEL_C_SRCS) | sha256sum | cut -c1-12)
 KERNEL_SOURCES_MARKER := $(KERNEL_DIR)/sources-$(KERNEL_SOURCES_KEY).list
-PUB_C_SRCS := usr/pub/mem.c usr/pub/printf.c usr/pub/string.c
+PUB_C_SRCS := usr/pub/io.c usr/pub/mem.c usr/pub/printf.c usr/pub/string.c
 PUB_ASM_SRCS := usr/pub/sysapi.asm
 PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
             $(patsubst usr/%.asm,$(USER_OBJ_DIR)/%.o,$(PUB_ASM_SRCS))

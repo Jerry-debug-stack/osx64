@@ -3,8 +3,9 @@
 
 #include <stdint.h>
 
-uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...);
-uint32_t printf(const char* fmt,...);
+/* Returns the bytes stored, excluding NUL; zero capacity stores nothing. */
+uint32_t u_format(char *buf, uint32_t capacity, const char *fmt, ...);
+int printf(const char* fmt,...);
 int sscanf(const char *str, const char *fmt, ...);
 
 #endif

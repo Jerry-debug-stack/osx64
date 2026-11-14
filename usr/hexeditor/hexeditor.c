@@ -5,6 +5,7 @@
 #include "sysapi.h"
 #include "uconst.h"
 #include "uinput.h"
+#include "uctype.h"
 
 // 缓冲区大小（窗口大小）
 #define BUF_SIZE 256
@@ -139,8 +140,8 @@ static void print_window(void) {
 static void handle_command(const char *line) {
     if (!line) return;
 
-    // 跳过前导空格
-    while (*line == ' ') line++;
+    // 跳过前导空白
+    while (isspace((unsigned char)*line)) line++;
     if (*line == '\0') {
         return;
     }
@@ -148,11 +149,15 @@ static void handle_command(const char *line) {
     char cmd[16];
     unsigned int addr, val;
 
-    // 提取第一个单词
-    if (sscanf(line, "%s", cmd) != 1) {
-        printf("Invalid command\n");
+    size_t cmd_len = 0;
+    while (line[cmd_len] && !isspace((unsigned char)line[cmd_len]))
+        cmd_len++;
+    if (cmd_len >= sizeof(cmd)) {
+        printf("Command too long\n");
         return;
     }
+    memcpy(cmd, line, cmd_len);
+    cmd[cmd_len] = '\0';
 
     if (strcmp(cmd, "q") == 0) {
         if (dirty) {
@@ -192,7 +197,10 @@ int main(char *argv[]) {
     if (argv && argv[0]) {
         fname = (const char *)argv[0];
     }
-    strcpy(filename, (void *)fname);
+    if (!u_copy_string(filename, sizeof(filename), fname)) {
+        printf("Filename too long.\n");
+        return 1;
+    }
 
     // 以读写方式打开文件，不存在则创建
     fd = open(filename, O_RDWR | O_CREAT, 0644);

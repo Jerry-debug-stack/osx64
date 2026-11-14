@@ -4,26 +4,31 @@
 #include "mem.h"
 #include "math.h"
 #include "uctype.h"
+#include "uio.h"
 
 #include <stdarg.h> // 可变参数支持
 
 const char numString[] = "0123456789abcdefghijklmnopqrstuvwxyz";
 const char numStringUpper[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list args);
+static uint32_t u_vformat(char *buf, uint32_t size,
+                          const char *fmt, va_list args);
 
-uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...){
+uint32_t u_format(char *buf, uint32_t capacity, const char *fmt, ...){
     va_list args;
-    va_start(args, size);
-    uint32_t written = vsnprintf(buf, size, fmt, args);
+    va_start(args, fmt);
+    uint32_t written = u_vformat(buf, capacity, fmt, args);
     va_end(args);
     return written;
 }
 
 static const char int64_min[] = "-9223372036854775808";
 
-static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list args)
+static uint32_t u_vformat(char *buf, uint32_t size,
+                          const char *fmt, va_list args)
 {
+    if (!size || !buf || !fmt)
+        return 0;
     uint32_t i = 0;
     uint32_t pos = 0;
     uint32_t numpos;
@@ -35,6 +40,8 @@ static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list arg
     while (fmt[i] != '\0' && pos < size - 1) {
         if (fmt[i] == '%') {
             i++;
+            if (fmt[i] == '\0')
+                break;
             with_header = 0;
             if (fmt[i] == 'c') {
                 char ch = (char)va_arg(args, int32_t);
@@ -135,6 +142,8 @@ static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list arg
             } else if (fmt[i] == '#') {
                 with_header = 1;
                 i++;
+                if (fmt[i] == '\0')
+                    break;
                 goto parse_next;
             } else {
             parse_next:
@@ -157,6 +166,8 @@ static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list arg
                     goto parse_octal;
                 } else if (fmt[i] == 'h') {
                     i++;
+                    if (fmt[i] == '\0')
+                        break;
                     if (fmt[i] == 'u') {
                         unsigned_val = (uint16_t)va_arg(args, uint32_t);
                         goto parse_unsigned10;
@@ -175,10 +186,13 @@ static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list arg
                         unsigned_val = (uint16_t)va_arg(args, uint32_t);
                         goto parse_octal;
                     } else {
+                        i++;
                         continue;
                     }
                 } else if (fmt[i] == 'l') {
                     i++;
+                    if (fmt[i] == '\0')
+                        break;
                     if (fmt[i] == 'd' || fmt[i] == 'i') {
                         signed_val = va_arg(args, int64_t);
                         goto parse_signed10;
@@ -197,9 +211,11 @@ static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list arg
                         unsigned_val = va_arg(args, uint64_t);
                         goto parse_octal;
                     } else {
+                        i++;
                         continue;
                     }
                 } else {
+                    i++;
                     continue;
                 }
             }
@@ -512,12 +528,40 @@ int sscanf(const char *str, const char *fmt, ...) {
     return ret;
 }
 
-uint32_t printf(const char* fmt,...){
-    char buf[1024];
+int printf(const char* fmt,...){
+    if (!fmt)
+        return -1;
+    char local[1024];
+    char *buf = local;
+    uint32_t capacity = sizeof(local);
     va_list args;
     va_start(args, fmt);
-    uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
+    uint32_t written;
+    for (;;) {
+        va_list attempt;
+        va_copy(attempt, args);
+        written = u_vformat(buf, capacity, fmt, attempt);
+        va_end(attempt);
+        if (written < capacity - 1)
+            break;
+        if (capacity > INT32_MAX / 2) {
+            va_end(args);
+            if (buf != local) free(buf);
+            return -1;
+        }
+        uint32_t next_capacity = capacity * 2;
+        char *larger = malloc(next_capacity);
+        if (!larger) {
+            va_end(args);
+            if (buf != local) free(buf);
+            return -1;
+        }
+        if (buf != local) free(buf);
+        buf = larger;
+        capacity = next_capacity;
+    }
     va_end(args);
-    write(1,buf,written);
-    return written;
+    ssize_t result = u_write_all(1, buf, written);
+    if (buf != local) free(buf);
+    return result == (ssize_t)written ? (int)written : -1;
 }

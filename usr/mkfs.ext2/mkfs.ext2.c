@@ -833,7 +833,10 @@ int main(char *argv[]) {
         printf("Usage: <program> <device>\n");
         exit(1);
     }
-    strcpy(device, argv[0]);
+    if (!u_copy_string(device, sizeof(device), argv[0])) {
+        printf("Device path too long.\n");
+        exit(1);
+    }
 
     // 打开设备
     fd = open(device, O_RDWR, 0);

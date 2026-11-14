@@ -289,7 +289,10 @@ void handle_command(const char *cmd) {
                 // 跳过空格
                 while (*space == ' ') space++;
                 if (*space != '\0') {
-                    strcpy(filename_buf, space);
+                    if (!u_copy_string(filename_buf, sizeof(filename_buf), space)) {
+                        printf("Filename too long.\n");
+                        break;
+                    }
                     target_file = filename_buf;
                 }
             }
@@ -307,7 +310,8 @@ void handle_command(const char *cmd) {
                 printf("Saved as %s\n", target_file);
                 // 如果使用了新文件名，更新当前文件名
                 if (target_file == filename_buf) {
-                    strcpy(current_filename, filename_buf);
+                    u_copy_string(current_filename, sizeof(current_filename),
+                                  filename_buf);
                 }
             } else {
                 printf("Save failed.\n");
@@ -339,7 +343,10 @@ int main(char *argv[]) {
     }else{
         filename = "test.txt";
     }
-    strcpy(current_filename, (void *)filename);  // 记录当前文件名
+    if (!u_copy_string(current_filename, sizeof(current_filename), filename)) {
+        printf("Filename too long.\n");
+        exit(1);
+    }
 
     if (load_file(filename) == 0) {
         printf("Loaded %s, %d lines\n", filename, total_lines);

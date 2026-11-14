@@ -7,13 +7,17 @@ typedef struct block_header {
     uint64_t size;
     struct block_header *next;
     int is_free;
+    uint64_t padding;
 } block_header_t;
 
 #define HEAP_START USER_HEAP_START
 #define HEAP_END   USER_HEAP_END
 #define PAGE_SIZE 4096
-#define ALIGNMENT 8
+#define ALIGNMENT 16
 #define MIN_BLOCK_SIZE (sizeof(block_header_t) + ALIGNMENT)
+
+_Static_assert(sizeof(block_header_t) % ALIGNMENT == 0,
+               "heap payload must retain 16-byte alignment");
 
 /* Only free blocks belong to this list, ordered by their address. */
 static block_header_t *free_list;
