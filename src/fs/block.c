@@ -1,6 +1,7 @@
 #include "mm/mm.h"
 #include "fs/block.h"
 #include "fs/devfs.h"
+#include "fs/sysfs.h"
 #include "fs/fcntl.h"
 #include "fs/fs.h"
 #include "fs/ext2.h"
@@ -83,6 +84,16 @@ int block_register(block_device_t *dev,bool locked)
         return ret;
     }
 
+    if (sysfs_block_register_locked(dev) != 0) {
+        if (__devfs_unregister_locked(dev->name) != 0)
+            halt();
+        if (!locked) {
+            write_unlock(&vfs_mgr.namespace_lock);
+            write_unlock(&vfs_mgr.mount_lock);
+        }
+        return -1;
+    }
+
     /* devfs_block_register owns its inode reference; a partition also keeps
      * its parent disk alive until the partition's last reference ends. */
     if (dev->type == BLOCK_PARTITION)
@@ -112,6 +123,8 @@ int block_unregister(block_device_t *dev){
     if (dev->type == BLOCK_DISK){
         return -1;
     }else{
+        if (sysfs_block_unregister_locked(dev) != 0)
+            return -1;
         partition_t *partition = (partition_t *)dev;
         real_device_t *parent = (real_device_t *)partition->parent;
         spin_list_del_init(&dev->global_list, &block_mgr.block_list);
@@ -347,6 +360,8 @@ int block_disk_unpublish(block_device_t *disk)
             goto fail;
     }
     if (__devfs_unregister_locked(disk->name) != 0)
+        goto fail;
+    if (sysfs_block_unregister_locked(disk) != 0)
         goto fail;
 
     spin_list_del_init(&disk->global_list, &block_mgr.block_list);

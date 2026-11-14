@@ -195,6 +195,8 @@ static inline void exit_cwd(dentry_t *dentry){
     sb_put(sb);
 }
 dentry_t *dentry_create(const char *name,inode_t *inode);
+/* Caller serializes namespace changes. The child holds a parent reference. */
+void dentry_set_parent(dentry_t *parent, dentry_t *child);
 
 int sys_open(const char *path, int flags, int mode);
 ssize_t sys_read(int fd, char *buf, size_t count);

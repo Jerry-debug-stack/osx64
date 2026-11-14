@@ -41,6 +41,8 @@ typedef struct MmManager {
     uint64_t hpa;
     /// @brief Total Number of Physical Pages
     uint64_t tpp;
+    /// @brief Page-aligned Multiboot available pages before kernel reservations
+    uint64_t boot_usable_pages;
     /// @brief Total Number of Free Physical Pages
     uint64_t tfpp;
     /// @brief Number of physic area items

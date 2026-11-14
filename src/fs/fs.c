@@ -11,6 +11,7 @@
 
 #include "fs/ramfs.h"
 #include "fs/devfs.h"
+#include "fs/sysfs.h"
 #include "fs/ext2.h"
 
 void init_block(void);
@@ -52,6 +53,12 @@ static inline void init_vfs_mgr(void){
     sys_mkdir("/dev",0755);
     if (__vfs_mount_locked(NULL,"/dev",FS_TYPE_DEVFS)){
         wb_printf("[  KERNEL PANIC  ] devfs not mounted!\n");
+        halt();
+    }
+    sys_mkdir("/sys",0755);
+    if (__vfs_mount_locked(NULL, "/sys", FS_TYPE_SYSFS) ||
+        sysfs_populate_boot_info()) {
+        wb_printf("[  KERNEL PANIC  ] sysfs initialization failed!\n");
         halt();
     }
     sys_mkdir("/mnt",0755);
@@ -285,6 +292,9 @@ static uint8_t mount_fs(super_block_t *sb){
         return 0;
     case FS_TYPE_DEVFS:
         sb->super_ops = &devfs_super_ops;
+        return 0;
+    case FS_TYPE_SYSFS:
+        sb->super_ops = &sysfs_super_ops;
         return 0;
     case PARTITION_LINUX:
         sb->super_ops = &ext2_super_ops;
@@ -602,6 +612,8 @@ int sys_umount(const char *target_path)
         mountpoint->flags &= ~DENTRY_FLAG_MOUNTPOINT;
         goto out_put_mountpoint;
     }
+    if (sb->fs_type == FS_TYPE_SYSFS)
+        goto out_put_mountpoint;
 
     // 检查文件系统是否可卸载（fs_ref == 0）
     if (atomic_read(&sb->fs_ref) != 0) {

@@ -48,6 +48,7 @@ static void get_total_memory(MULTIBOOT_INFO* info)
     uint32_t i = 0;
     uint64_t offset = 0;
     mm.tfpp = 0;
+    mm.boot_usable_pages = 0;
     mm.hpa = 0x100000000UL;
     while (offset < info->mmap_length) {
         uint64_t remaining = info->mmap_length - offset;
@@ -73,6 +74,7 @@ static void get_total_memory(MULTIBOOT_INFO* info)
                     pais[i].nfpa = pais[i].spa = start;
                     pais[i].epa = end;
                     pais[i].fpp = (end - start) >> 12;
+                    mm.boot_usable_pages += pais[i].fpp;
                     mm.hpa = (mm.hpa > end) ? mm.hpa : end;
                     i++;
                 }

@@ -124,6 +124,7 @@ typedef struct {
 #define PARTITION_LINUX 0x83
 #define FS_TYPE_RAMFS  0x1001
 #define FS_TYPE_DEVFS  0x1002
+#define FS_TYPE_SYSFS  0x1003
 
 int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf);
 int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *buf);
