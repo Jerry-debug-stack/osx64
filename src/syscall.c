@@ -224,13 +224,10 @@ static int user_uuid_config(char *path, char uuid[37], bool read)
     return ret;
 }
 
-static int user_execv(const char *path, char *const argv[])
+static int user_exec_vector_accessible(char *const vector[])
 {
-    if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES))
-        return -1;
     uint64_t cr3 = get_current()->cr3;
-    uintptr_t base = (uintptr_t)argv;
+    uintptr_t base = (uintptr_t)vector;
     for (size_t i = 0; i <= EXEC_MAX_ARGS; i++) {
         size_t offset = i * sizeof(char *);
         if (base > UINTPTR_MAX - offset)
@@ -239,13 +236,30 @@ static int user_execv(const char *path, char *const argv[])
         if (!user_buffer_accessible(cr3, slot, sizeof(*slot), false))
             return -5;
         char *arg = *slot;
-        if (!arg)
-            return sys_execv(path, argv);
+        if (!arg) return 0;
         if (i == EXEC_MAX_ARGS ||
             !user_cstring_accessible(cr3, arg, EXEC_ARG_BYTES_LIMIT))
             return -5;
     }
     return -5;
+}
+
+static int user_execv(const char *path, char *const argv[])
+{
+    if (!user_cstring_accessible(get_current()->cr3, path,
+                                 USER_PATH_MAX_BYTES)) return -1;
+    if (user_exec_vector_accessible(argv) != 0) return -5;
+    return sys_execv(path, argv);
+}
+
+static int user_execve(const char *path, char *const argv[],
+                       char *const envp[])
+{
+    if (!user_cstring_accessible(get_current()->cr3, path,
+                                 USER_PATH_MAX_BYTES)) return -1;
+    if (user_exec_vector_accessible(argv) != 0 ||
+        user_exec_vector_accessible(envp) != 0) return -5;
+    return sys_execve(path, argv, envp);
 }
 
 void *syscall_table[MAX_SYSCALL_NUM] = {
@@ -285,4 +299,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     user_tty_getattr,
     user_tty_setattr,
     user_tty_getsize,
+    user_execve,
 };

@@ -505,46 +505,57 @@ int kernel_thread_link_init(char *name, void *addr,void *arg){
 }
 
 #include "lib/elf.h"
-_Noreturn void asm_execv_out(uint64_t a,uint64_t b,uint64_t c,uint64_t d);
+_Noreturn void asm_execv_out(uint64_t a,uint64_t b,uint64_t c,uint64_t d,
+                             uint64_t e);
 
-/* Build argv in the top of the user stack page before replacing the address space. */
-static int prepare_exec_args(char *page, char *const argv[], char ***argv_page)
+/* Copy both vectors into the same user stack page before replacing the address space. */
+static int prepare_exec_args(char *page, char *const argv[],
+                             char *const envp[], char ***argv_page,
+                             char ***envp_page)
 {
     if (!page || !argv)
         return -1;
 
-    uint32_t lengths[EXEC_MAX_ARGS];
-    uint32_t count = 0;
+    uint32_t lengths[2][EXEC_MAX_ARGS];
+    uint32_t counts[2] = {0, 0};
+    char *const *vectors[2] = {argv, envp};
     uint32_t bytes = 0;
-    while (count < EXEC_MAX_ARGS && argv[count]) {
-        uint32_t max_length = EXEC_ARG_BYTES_LIMIT - bytes;
-        uint32_t length = 0;
-        while (length < max_length && argv[count][length])
-            length++;
-        if (length == max_length)
-            return -1;
-        lengths[count++] = length + 1;
-        bytes += length + 1;
+    for (unsigned v = 0; v < 2; v++) {
+        if (!vectors[v]) continue;
+        while (counts[v] < EXEC_MAX_ARGS && vectors[v][counts[v]]) {
+            uint32_t max_length = EXEC_ARG_BYTES_LIMIT - bytes;
+            uint32_t length = 0;
+            while (length < max_length && vectors[v][counts[v]][length])
+                length++;
+            if (length == max_length) return -1;
+            lengths[v][counts[v]++] = length + 1;
+            bytes += length + 1;
+        }
+        if (counts[v] == EXEC_MAX_ARGS && vectors[v][counts[v]]) return -1;
     }
-    if (count == EXEC_MAX_ARGS && argv[count])
-        return -1;
 
     uint32_t aligned_bytes = (bytes + EXEC_ARG_ALIGNMENT - 1) &
                              ~(EXEC_ARG_ALIGNMENT - 1);
-    if (aligned_bytes + (count + 1) * sizeof(char *) >= EXEC_ARG_BYTES_LIMIT)
+    uint32_t pointer_bytes = (counts[0] + counts[1] + 2) * sizeof(char *);
+    if (aligned_bytes + pointer_bytes >= EXEC_ARG_BYTES_LIMIT)
         return -1;
 
     char *pos = page + EXEC_ARG_PAGE_SIZE;
     char **new_argv = (char **)(pos - aligned_bytes -
-                                (count + 1) * sizeof(char *));
-    for (uint32_t i = 0; i < count; i++) {
-        pos -= lengths[i];
-        memcpy(pos, argv[i], lengths[i]);
-        new_argv[i] = (char *)((uintptr_t)pos - (uintptr_t)page +
-                              (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE));
+                                pointer_bytes);
+    char **new_envp = new_argv + counts[0] + 1;
+    char **dest[2] = {new_argv, new_envp};
+    for (unsigned v = 0; v < 2; v++) {
+        for (uint32_t i = 0; i < counts[v]; i++) {
+            pos -= lengths[v][i];
+            memcpy(pos, vectors[v][i], lengths[v][i]);
+            dest[v][i] = (char *)((uintptr_t)pos - (uintptr_t)page +
+                                  (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE));
+        }
+        dest[v][counts[v]] = NULL;
     }
-    new_argv[count] = NULL;
     *argv_page = new_argv;
+    *envp_page = new_envp;
     return 0;
 }
 
@@ -570,13 +581,18 @@ static int exec_open_path(const char *path)
 
 int sys_execv(const char* path, char* const argv[])
 {
+    return sys_execve(path, argv, NULL);
+}
+
+int sys_execve(const char* path, char* const argv[], char* const envp[])
+{
     if (!path || !argv)
         return -1;
     char *temp = kmalloc(EXEC_ARG_PAGE_SIZE);
     if (!temp)
         return -2;
-    char **new_argv;
-    if (prepare_exec_args(temp, argv, &new_argv) < 0) {
+    char **new_argv, **new_envp;
+    if (prepare_exec_args(temp, argv, envp, &new_argv, &new_envp) < 0) {
         kfree(temp);
         return -5;
     }
@@ -647,7 +663,8 @@ int sys_execv(const char* path, char* const argv[])
         (uint64_t)current + DEFAULT_PCB_SIZE - sizeof(registers_t),
         ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE) - sizeof(uint64_t),
         entry,
-        ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE)
+        ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE),
+        ((uint64_t)new_envp) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE)
     );
 }
 

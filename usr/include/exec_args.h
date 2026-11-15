@@ -1,8 +1,8 @@
 #ifndef OS_EXEC_ARGS_H
 #define OS_EXEC_ARGS_H
 
-/* execv limits shared by the syscall boundary, stack builder, and user code.
- * Strings plus argv pointers must fit strictly below EXEC_ARG_BYTES_LIMIT. */
+/* exec limits shared by the syscall boundary and stack builder.
+ * argv and envp strings plus both pointer arrays share this byte limit. */
 #define EXEC_MAX_ARGS        31
 #define EXEC_ARG_BYTES_LIMIT 3072
 #define EXEC_ARG_PAGE_SIZE   4096

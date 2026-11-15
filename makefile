@@ -15,6 +15,8 @@ u_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmo
 # Flags and tools that affect shared build artifacts determine their cache key.
 BUILD_CONFIG := o2-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '$(ld)' '$(gcc)' '$(objcopy)' | sha256sum | cut -c1-12)
 PRESET ?= default
+PXE_USER_MODE ?= module
+PXE_ROOT_UUID ?=
 ifneq ($(words $(PRESET)),1)
 $(error PRESET must be one simple name)
 endif
@@ -64,8 +66,8 @@ KERNEL_C_OBJS := $(patsubst src/%.c,$(KERNEL_OBJ_DIR)/%.o,$(KERNEL_C_SRCS))
 KERNEL_OBJS := $(KERNEL_OBJ_DIR)/boot.o $(KERNEL_C_OBJS)
 KERNEL_SOURCES_KEY := $(shell printf '%s\n' $(KERNEL_C_SRCS) | sha256sum | cut -c1-12)
 KERNEL_SOURCES_MARKER := $(KERNEL_DIR)/sources-$(KERNEL_SOURCES_KEY).list
-PUB_C_SRCS := usr/pub/io.c usr/pub/mem.c usr/pub/printf.c usr/pub/string.c
-PUB_ASM_SRCS := usr/pub/sysapi.asm
+PUB_C_SRCS := usr/pub/io.c usr/pub/mem.c usr/pub/printf.c usr/pub/string.c usr/pub/env.c
+PUB_ASM_SRCS := usr/pub/sysapi.asm usr/pub/start.asm
 PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
             $(patsubst usr/%.asm,$(USER_OBJ_DIR)/%.o,$(PUB_ASM_SRCS))
 
@@ -107,7 +109,7 @@ define user_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
 $(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS)
 	@mkdir -p $$(dir $$@)
-	$$(ld) -m elf_x86_64 --entry=main -o $$@ $$^
+	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
 $(STAGE_P1)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $$(dir $$@)
 	cp -- $$< $$@
@@ -148,7 +150,7 @@ user-bundle: $(USER_BOOT_BUNDLE)
 
 pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) grub.cfg pxe_stage.sh
 	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR to the TFTP root' >&2; exit 2; }
-	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) grub.cfg "$(PXE_DIR)"
+	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) grub.cfg "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
 
 $(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
 	@mkdir -p $(dir $@)

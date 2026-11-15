@@ -1,0 +1,13 @@
+#ifndef OS_USER_BOOT_H
+#define OS_USER_BOOT_H
+
+#include <stdbool.h>
+
+#define DISK_USER_ROOT "/root/os"
+#define MODULE_USER_ROOT "/run/os"
+
+extern bool boot_user_module;
+const char *boot_user_root(void);
+void boot_user_release_init(void);
+
+#endif

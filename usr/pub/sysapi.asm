@@ -23,7 +23,7 @@ global yield
 global waitpid
 global sync
 global fork
-global execv
+global execve
 global reboot
 global clock_gettime
 global pipe
@@ -162,8 +162,8 @@ section .text
         int 0x80
         ret
     
-    execv:
-        mov rax,25
+    execve:
+        mov rax,36
         int 0x80
         ret
 

@@ -5,6 +5,7 @@
 #include "lib/string.h"
 #include "mm/mm.h"
 #include "view/view.h"
+#include "user_boot.h"
 
 #define USER_BUNDLE_MAX_BYTES (16U * 1024U * 1024U)
 #define TAR_BLOCK_BYTES 512U
@@ -128,7 +129,7 @@ static int bundle_walk(const uint8_t *archive, uint32_t length, int install,
             if (strcmp(entry.path, "os/bash") == 0) has_shell = 1;
         }
         if (install) {
-            char path[BUNDLE_PATH_BYTES + 6] = "/root/";
+            char path[BUNDLE_PATH_BYTES + 6] = "/run/";
             size_t base = strlen(path);
             size_t name = strlen(entry.path);
             memcpy(path + base, entry.path, name + 1);
@@ -153,16 +154,18 @@ static int bundle_walk(const uint8_t *archive, uint32_t length, int install,
 
 int boot_user_bundle_mount(void)
 {
+    if (!boot_user_module) return 0;
     uint32_t start, end;
-    if (boot_module_first(&start, &end) != 0) return 0;
+    if (boot_module_first(&start, &end) != 0) return -1;
     if (end <= start || end - start > USER_BUNDLE_MAX_BYTES) return -1;
     const uint8_t *archive = easy_phy2linear(start);
     uint32_t files = 0;
     if (bundle_walk(archive, end - start, 0, &files) != 0)
         return -1;
-    if (vfs_mount(NULL, "/root/os", FS_TYPE_RAMFS) != 0 ||
+    if (vfs_mount(NULL, MODULE_USER_ROOT, FS_TYPE_RAMFS) != 0 ||
         bundle_walk(archive, end - start, 1, &files) != 0)
         return -1;
-    wb_printf("[  BOOT ] user bundle mounted at /root/os (%u files)\n", files);
+    wb_printf("[  BOOT ] user bundle mounted at %s (%u files)\n",
+              MODULE_USER_ROOT, files);
     return 0;
 }

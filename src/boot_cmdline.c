@@ -5,12 +5,37 @@
 #include "mm/mm.h"
 #include "mm/page_pool.h"
 #include "view/view.h"
+#include "user_boot.h"
 
 #define ROOT_UUID_LENGTH 36
 #define CMDLINE_MAX_LENGTH 4096
 
 extern char rootuuid[ROOT_UUID_LENGTH + 1];
 extern MM_MANAGER mm;
+bool boot_user_module;
+static bool is_separator(char ch);
+
+static bool parse_user_source(const char *cmdline, size_t length)
+{
+    for (size_t start = 0; start < length;) {
+        while (start < length && is_separator(cmdline[start])) start++;
+        size_t end = start;
+        while (end < length && !is_separator(cmdline[end])) end++;
+        if (end - start >= 5 &&
+            cmdline[start] == 'u' && cmdline[start + 1] == 's' &&
+            cmdline[start + 2] == 'e' && cmdline[start + 3] == 'r' &&
+            cmdline[start + 4] == '=') {
+            if (end - start != 11 ||
+                cmdline[start + 5] != 'm' || cmdline[start + 6] != 'o' ||
+                cmdline[start + 7] != 'd' || cmdline[start + 8] != 'u' ||
+                cmdline[start + 9] != 'l' || cmdline[start + 10] != 'e')
+                return false;
+            boot_user_module = true;
+        }
+        start = end;
+    }
+    return true;
+}
 
 static bool is_separator(char ch) {
     return ch == ' ' || ch == '\t';
@@ -84,9 +109,9 @@ void parse_cmd_line(MULTIBOOT_INFO *info) {
     size_t length = 0;
     while (length < limit && cmdline[length])
         length++;
-    if (length == limit ||
+    if (length == limit || !parse_user_source(cmdline, length) ||
         !extract_root_uuid(cmdline, length, rootuuid, sizeof(rootuuid))) {
-        wb_printf("[ PANIC ] missing or invalid root=UUID in command line\n");
+        wb_printf("[ PANIC ] invalid root=UUID or user= option\n");
         halt();
     }
     wb_printf("[CMDLINE] grub says that root is UUID=%s\n", rootuuid);

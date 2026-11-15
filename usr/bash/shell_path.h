@@ -3,7 +3,6 @@
 
 #include <stddef.h>
 
-#define SHELL_PATH_CONFIG "/root/os/etc/sh.conf"
 #define SHELL_PATH_DEFAULT "/root/os"
 #define SHELL_PATH_MAX_DIRS 8
 #define SHELL_PATH_DIR_BYTES 256
@@ -14,6 +13,8 @@ typedef struct shell_path {
     char dirs[SHELL_PATH_MAX_DIRS][SHELL_PATH_DIR_BYTES];
 } shell_path_t;
 
+void shell_path_init(void);
+const char *shell_path_config(void);
 void shell_path_default(shell_path_t *path);
 int shell_path_parse(const char *data, size_t length, shell_path_t *path);
 int shell_path_load(shell_path_t *path);

@@ -1,6 +1,24 @@
 #include "shell_path.h"
 #include "sysapi.h"
 #include "uconst.h"
+#include "uenv.h"
+#include "ustring.h"
+
+static const char *shell_root = SHELL_PATH_DEFAULT;
+static char config_path[SHELL_PATH_DIR_BYTES] = "/root/os/etc/sh.conf";
+
+void shell_path_init(void)
+{
+    const char *root = getenv("OS_ROOT");
+    if (root && root[0] == '/' &&
+        strlen(root) + sizeof("/etc/sh.conf") < sizeof(config_path))
+        shell_root = root;
+    size_t length = strlen(shell_root);
+    memcpy(config_path, shell_root, length);
+    memcpy(config_path + length, "/etc/sh.conf", sizeof("/etc/sh.conf"));
+}
+
+const char *shell_path_config(void) { return config_path; }
 
 static size_t path_length(const char *text)
 {
@@ -34,7 +52,7 @@ static int valid_directory(const char *dir, size_t length)
 void shell_path_default(shell_path_t *path)
 {
     *path = (shell_path_t){0};
-    const char *fallback = SHELL_PATH_DEFAULT;
+    const char *fallback = shell_root;
     size_t i = 0;
     while (fallback[i]) {
         path->dirs[0][i] = fallback[i];
@@ -49,13 +67,21 @@ static int parse_dirs(const char *value, size_t length, shell_path_t *path)
     for (size_t i = 0; i <= length; i++) {
         if (i != length && value[i] != ':') continue;
         size_t len = i - start;
+        const char *entry = value + start;
+        int relative_to_root = len && entry[0] == '@' &&
+                               (len == 1 || entry[1] == '/');
+        size_t root_len = relative_to_root ? strlen(shell_root) : 0;
+        size_t final_len = relative_to_root ? root_len + len - 1 : len;
         if (path->count == SHELL_PATH_MAX_DIRS ||
-            len >= SHELL_PATH_DIR_BYTES ||
-            !valid_directory(value + start, len))
+            final_len >= SHELL_PATH_DIR_BYTES)
             return -1;
         char *dir = path->dirs[path->count];
-        for (size_t j = 0; j < len; j++) dir[j] = value[start + j];
-        dir[len] = 0;
+        if (relative_to_root) {
+            memcpy(dir, shell_root, root_len);
+            memcpy(dir + root_len, entry + 1, len - 1);
+        } else memcpy(dir, entry, len);
+        dir[final_len] = 0;
+        if (!valid_directory(dir, final_len)) return -1;
         for (unsigned int j = 0; j < path->count; j++)
             if (path_equal(path->dirs[j], dir)) return -1;
         path->count++;
@@ -101,7 +127,7 @@ int shell_path_parse(const char *data, size_t length, shell_path_t *path)
 int shell_path_load(shell_path_t *path)
 {
     if (!path) return -1;
-    int fd = open(SHELL_PATH_CONFIG, O_RDONLY, 0);
+    int fd = open(config_path, O_RDONLY, 0);
     if (fd < 0) return -1;
     char data[SHELL_PATH_CONFIG_BYTES + 1];
     size_t used = 0;

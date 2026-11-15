@@ -63,6 +63,8 @@ static inline void init_vfs_mgr(void){
         halt();
     }
     sys_mkdir("/mnt",0755);
+    sys_mkdir("/run",0755);
+    sys_mkdir("/run/os",0755);
     sys_mkdir("/root",0755);
 
     init_cwd_for_started_tasks(vfs_mgr.root);

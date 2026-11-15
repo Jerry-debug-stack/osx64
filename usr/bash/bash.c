@@ -8,6 +8,7 @@
 #include "uinput.h"
 #include "shell_parse.h"
 #include "shell_readline.h"
+#include "uenv.h"
 
 typedef struct shell_function {
     char* name;
@@ -32,6 +33,30 @@ static int run_line(shell_line_t *line);
 char* non_argv[] = { 0 };
 char name[64];
 static shell_path_t command_path;
+
+static int export_path(void)
+{
+    char value[SHELL_PATH_CONFIG_BYTES + 1];
+    size_t used = 0;
+    for (unsigned i = 0; i < command_path.count; i++) {
+        const char *dir = command_path.dirs[i];
+        size_t length = strlen(dir);
+        if (used + length + (i != 0) >= sizeof(value)) return -1;
+        if (i) value[used++] = ':';
+        memcpy(value + used, dir, length);
+        used += length;
+    }
+    value[used] = 0;
+    return setenv("PATH", value, 1);
+}
+
+static int import_path(const char *value, shell_path_t *path)
+{
+    if (!value || strlen(value) + 5 > SHELL_PATH_CONFIG_BYTES) return -1;
+    char line[SHELL_PATH_CONFIG_BYTES + 1] = "PATH=";
+    strcpy(line + 5, value);
+    return shell_path_parse(line, strlen(line), path);
+}
 
 int main(char* argv[])
 {
@@ -65,10 +90,17 @@ int main(char* argv[])
         printf("shell: out of memory\n");
         exit(1);
     }
+    shell_path_init();
     shell_path_default(&command_path);
-    if (shell_path_load(&command_path) != 0)
-        printf("shell: settings unavailable; using PATH=%s\n",
-               SHELL_PATH_DEFAULT);
+    const char *inherited_path = getenv("PATH");
+    if (inherited_path) {
+        if (import_path(inherited_path, &command_path) != 0)
+            printf("shell: inherited PATH invalid; using default\n");
+    } else if (shell_path_load(&command_path) != 0) {
+        printf("shell: settings unavailable; using default PATH\n");
+    }
+    if (export_path() != 0)
+        printf("shell: could not export PATH\n");
     input_line_reader_t reader = {
         .fd = input_fd,
         /* A child command may read the same redirected fd 0. */
@@ -296,10 +328,11 @@ static int bash_path(char* argv[], int length)
         shell_path_t loaded;
         if (shell_path_load(&loaded) != 0) {
             printf("path: cannot load %s; keeping current PATH\n",
-                   SHELL_PATH_CONFIG);
+                   shell_path_config());
             return -1;
         }
         command_path = loaded;
+        if (export_path() != 0) return -1;
     } else if (length != 0) {
         printf("path [reload]\n");
         return -1;

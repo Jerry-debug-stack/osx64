@@ -54,6 +54,7 @@ int waitpid(int pid, int *status);
 int sync(void);
 int fork(void);
 int execv(const char* path, char* const argv[]);
+int execve(const char* path, char* const argv[], char* const envp[]);
 int reboot(int cmd);
 int clock_gettime(utimespec_t *u);
 int pipe(int pipe[2]);

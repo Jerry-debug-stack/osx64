@@ -525,6 +525,7 @@ section .text64high
         mov qword [rsp + 0],   ((0x04 << 3) | 0x3)       ; ds
         mov qword [rsp + 8],   ((0x04 << 3) | 0x3)       ; es
         mov qword [rsp + 88],  rcx                       ; rdi (new_argv)
+        mov qword [rsp + 80],  r8                        ; rsi (new_envp)
         mov qword [rsp + 136], rdx                       ; rip
         mov qword [rsp + 144], ((0x03 << 3) | 0x3)       ; cs
         mov qword [rsp + 152], 0x202                     ; IF=1, IOPL=0

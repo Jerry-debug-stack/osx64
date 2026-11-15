@@ -1,22 +1,30 @@
 #!/bin/bash
 set -euo pipefail
 
-if (( $# != 4 )); then
-    echo "Usage: $0 KERNEL_ELF USER_BUNDLE GRUB_CFG TFTP_ROOT" >&2
+if (( $# < 4 || $# > 6 )); then
+    echo "Usage: $0 KERNEL_ELF USER_BUNDLE GRUB_CFG TFTP_ROOT [module|disk] [ROOT_UUID]" >&2
     exit 2
 fi
 kernel=$1
 bundle=$2
 source_config=$3
 tftp_root=$4
+boot_mode=${5:-module}
+if [[ "$boot_mode" != module && "$boot_mode" != disk ]]; then
+    echo "Invalid PXE user mode: $boot_mode" >&2
+    exit 2
+fi
 if [[ ! -f "$kernel" || ! -f "$bundle" || ! -f "$source_config" ||
       ! -d "$tftp_root/boot/grub" ]]; then
     echo "Missing PXE input or TFTP GRUB directory" >&2
     exit 1
 fi
-root_uuid=$(sed -nE 's/.*root=UUID=([0-9a-fA-F-]{36}).*/\1/p' "$source_config" | head -n 1)
+root_uuid=${6:-}
+if [[ -z "$root_uuid" ]]; then
+    root_uuid=$(sed -nE 's/.*root=UUID=([0-9a-fA-F-]{36}).*/\1/p' "$source_config" | head -n 1)
+fi
 if [[ ! "$root_uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-    echo "No valid root UUID in $source_config" >&2
+    echo "No valid PXE root UUID: $root_uuid" >&2
     exit 1
 fi
 
@@ -28,15 +36,24 @@ trap cleanup EXIT
 cp -- "$kernel" "$kernel_tmp"
 cp -- "$bundle" "$bundle_tmp"
 chmod 644 "$kernel_tmp" "$bundle_tmp"
+default_entry=0
+if [[ "$boot_mode" == disk ]]; then default_entry=1; fi
 cat > "$config_tmp" <<EOF
 set timeout=1
-set default=0
+set default=$default_entry
 
-menuentry 'osx64 PXE kernel and user bundle' {
+menuentry 'osx64 PXE kernel with RAM user bundle' {
+    insmod multiboot
+    insmod all_video
+    multiboot (tftp)/kernel.elf root=UUID=$root_uuid user=module
+    module (tftp)/user-update.tar osx64-user-update
+    boot
+}
+
+menuentry 'osx64 PXE kernel with installed disk userspace' {
     insmod multiboot
     insmod all_video
     multiboot (tftp)/kernel.elf root=UUID=$root_uuid
-    module (tftp)/user-update.tar osx64-user-update
     boot
 }
 EOF

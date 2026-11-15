@@ -115,5 +115,6 @@ static inline void preempt_enable(void) {
 }
 
 int sys_execv(const char* path, char* const argv[]);
+int sys_execve(const char* path, char* const argv[], char* const envp[]);
 
 #endif

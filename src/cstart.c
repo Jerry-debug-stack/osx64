@@ -8,6 +8,7 @@
 #include "machine/apic.h"
 #include "fs/pty.h"
 #include "boot_user_bundle.h"
+#include "user_boot.h"
 
 MULTIBOOT_INFO* global_multiboot_info;
 
@@ -92,6 +93,7 @@ void init(void){
 
     read_partitions();
     mount_root();
+    boot_user_release_init();
     if (boot_user_bundle_mount() != 0) {
         wb_printf("[  BOOT ] user bundle invalid or could not be mounted\n");
         halt();
