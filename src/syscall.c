@@ -307,4 +307,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     net_udp_recvfrom,
     net_get_info,
     net_set_config,
+    net_probe_address,
 };

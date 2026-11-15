@@ -40,6 +40,7 @@ global udp_sendto
 global udp_recvfrom
 global net_get_info
 global net_set_config
+global net_probe_address
 
 section .text
     bits 64
@@ -250,5 +251,10 @@ section .text
 
     net_set_config:
         mov rax,42
+        int 0x80
+        ret
+
+    net_probe_address:
+        mov rax,43
         int 0x80
         ret

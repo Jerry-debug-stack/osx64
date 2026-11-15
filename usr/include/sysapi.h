@@ -73,5 +73,6 @@ int udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                  uint32_t timeout_ms);
 int net_get_info(net_interface_info_t *info);
 int net_set_config(const net_ipv4_config_t *config);
+int net_probe_address(uint32_t address, uint32_t netmask);
 
 #endif

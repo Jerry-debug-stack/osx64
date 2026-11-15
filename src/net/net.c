@@ -27,6 +27,11 @@ static uint64_t lease_started;
 static uint32_t cached_ip;
 static uint8_t cached_mac[6];
 static uint8_t cache_valid;
+static struct {
+    uint32_t address;
+    uint8_t active;
+    uint8_t conflict;
+} probe;
 static uint16_t next_identifier = 1;
 typedef struct udp_datagram {
     udp_peer_t source;
@@ -280,9 +285,9 @@ static void ethernet_header(uint8_t *frame, const uint8_t *destination,
     put16(frame + 12, type);
 }
 
-static void send_arp(uint16_t operation, const uint8_t *destination,
-                     uint32_t target_ip, const uint8_t *target_mac,
-                     const net_ipv4_config_t *config)
+static int send_arp(uint16_t operation, const uint8_t *destination,
+                    uint32_t target_ip, const uint8_t *target_mac,
+                    const net_ipv4_config_t *config)
 {
     uint8_t frame[60] = {0};
     ethernet_header(frame, destination, ETH_ARP);
@@ -297,7 +302,7 @@ static void send_arp(uint16_t operation, const uint8_t *destination,
     if (target_mac)
         memcpy(arp + 18, target_mac, 6);
     put32(arp + 24, target_ip);
-    active_device->send(active_device->context, frame, sizeof(frame));
+    return active_device->send(active_device->context, frame, sizeof(frame));
 }
 
 static void receive_arp(const uint8_t *frame, size_t length)
@@ -311,10 +316,19 @@ static void receive_arp(const uint8_t *frame, size_t length)
     uint16_t operation = be16(arp + 6);
     uint32_t sender = be32(arp + 14);
     uint32_t target = be32(arp + 24);
+    if ((operation != 1 && operation != 2) ||
+        !mac_equal(arp + 8, frame + 6)) return;
+    if (!mac_equal(arp + 8, active_device->mac)) {
+        spin_lock(&state_lock);
+        if (probe.active &&
+            (sender == probe.address ||
+             (operation == 1 && sender == 0 && target == probe.address)))
+            probe.conflict = 1;
+        spin_unlock(&state_lock);
+    }
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
-    if ((operation != 1 && operation != 2) || !on_link(&config, sender) ||
-        target != config.address || !mac_equal(arp + 8, frame + 6))
+    if (!on_link(&config, sender) || target != config.address)
         return;
     spin_lock(&state_lock);
     if (config_generation == generation) {
@@ -325,6 +339,59 @@ static void receive_arp(const uint8_t *frame, size_t length)
     spin_unlock(&state_lock);
     if (operation == 1 && config_snapshot(NULL).address == config.address)
         send_arp(2, arp + 8, sender, arp + 8, &config);
+}
+
+static int wait_probe(uint32_t wait_ms, uint32_t generation)
+{
+    uint64_t started = hpet_counter_now();
+    for (;;) {
+        spin_lock(&state_lock);
+        bool conflict = probe.conflict;
+        bool changed = config_generation != generation;
+        spin_unlock(&state_lock);
+        if (conflict) return 1;
+        if (changed) return -1;
+        if (!active_device->link_up(active_device->context)) return -1;
+        if (hpet_elapsed_ms(started, hpet_counter_now()) >= wait_ms)
+            return 0;
+        sys_yield();
+    }
+}
+
+int net_probe_address(uint32_t address, uint32_t netmask)
+{
+    if (!address || !active_device ||
+        !active_device->link_up(active_device->context) ||
+        valid_config(address, netmask, 0)) return -1;
+    uint32_t generation;
+    (void)config_snapshot(&generation);
+    spin_lock(&state_lock);
+    if (probe.active || config_generation != generation) {
+        spin_unlock(&state_lock);
+        return -2;
+    }
+    probe.active = 1;
+    probe.conflict = 0;
+    probe.address = address;
+    spin_unlock(&state_lock);
+
+    static const uint8_t broadcast[6] = {255,255,255,255,255,255};
+    const net_ipv4_config_t zero = {0};
+    int result = wait_probe(hpet_counter_now() % 1000, generation);
+    for (unsigned n = 0; n < 3 && result == 0; n++) {
+        if (send_arp(1, broadcast, address, NULL, &zero)) {
+            result = -1;
+            break;
+        }
+        unsigned wait_ms = n == 2 ? 2000 :
+                           1000 + hpet_counter_now() % 1000;
+        result = wait_probe(wait_ms, generation);
+    }
+    spin_lock(&state_lock);
+    if (probe.conflict) result = 1;
+    probe.active = 0;
+    spin_unlock(&state_lock);
+    return result;
 }
 
 static void receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)

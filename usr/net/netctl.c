@@ -70,6 +70,12 @@ int main(char *argv[])
         !parse_ip(argv[1], &config.address) &&
         !parse_ip(argv[2], &config.netmask) &&
         (!argv[3] || !parse_ip(argv[3], &config.gateway))) {
+        int conflict = net_probe_address(config.address, config.netmask);
+        if (conflict) {
+            printf(conflict > 0 ? "netctl: address already in use\n" :
+                                  "netctl: could not verify address\n");
+            exit(1);
+        }
         if (net_set_config(&config)) {
             printf("netctl: invalid address, mask, or gateway\n");
             exit(1);

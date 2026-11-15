@@ -31,5 +31,7 @@ int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                      uint32_t timeout_ms);
 int net_get_info(net_interface_info_t *user_info);
 int net_set_config(const net_ipv4_config_t *user_config);
+/* Return 0 if unused, 1 on an ARP conflict, negative on failure. */
+int net_probe_address(uint32_t address, uint32_t netmask);
 
 #endif

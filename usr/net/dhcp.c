@@ -7,6 +7,7 @@
 #define DHCP_DISCOVER 1
 #define DHCP_OFFER 2
 #define DHCP_REQUEST 3
+#define DHCP_DECLINE 4
 #define DHCP_ACK 5
 #define DHCP_NAK 6
 #define DHCP_PACKET_BYTES 300
@@ -79,7 +80,7 @@ static void make_request(uint8_t packet[DHCP_PACKET_BYTES],
     memcpy(client_id + 1, mac, 6);
     option(packet, &at, 61, client_id, sizeof(client_id));
     option(packet, &at, 55, parameters, sizeof(parameters));
-    if (type == DHCP_REQUEST) {
+    if (type == DHCP_REQUEST || type == DHCP_DECLINE) {
         uint8_t ip[4], id[4];
         put32(ip, address);
         put32(id, server);
@@ -227,36 +228,52 @@ int main(char *argv[])
                    ((uint32_t)info.mac[0] << 24) ^
                    ((uint32_t)info.mac[5] << 8);
     if (!xid) xid = 1;
-    dhcp_reply_t offer, ack;
-    int result = exchange(socket_fd, DHCP_DISCOVER, xid, info.mac,
-                          0, 0, &offer);
-    if (result || !offer.address || !offer.server ||
-        !offer.has_lease || !offer.lease) {
-        printf("dhcp: no usable offer (%d)\n", result);
+    for (unsigned cycle = 0; cycle < 3; cycle++, xid += 0x9e3779b9U) {
+        dhcp_reply_t offer, ack;
+        int result = exchange(socket_fd, DHCP_DISCOVER, xid, info.mac,
+                              0, 0, &offer);
+        if (result || !offer.address || !offer.server ||
+            !offer.has_lease || !offer.lease) {
+            printf("dhcp: no usable offer (%d)\n", result);
+            break;
+        }
+        result = exchange(socket_fd, DHCP_REQUEST, xid, info.mac,
+                          offer.address, offer.server, &ack);
+        if (result == -2) continue; /* Server rejected this selection. */
+        if (result || ack.address != offer.address || !ack.has_mask ||
+            !ack.has_lease || !ack.lease) {
+            printf("dhcp: request failed (%d)\n", result);
+            break;
+        }
+        net_ipv4_config_t config = {
+            .address = ack.address,
+            .netmask = ack.mask,
+            .gateway = ack.router,
+            .lease_seconds = ack.lease,
+        };
+        int conflict = net_probe_address(config.address, config.netmask);
+        if (conflict > 0) {
+            uint8_t decline[DHCP_PACKET_BYTES];
+            udp_peer_t broadcast = {
+                .ip = 0xffffffffU, .port = DHCP_SERVER_PORT
+            };
+            make_request(decline, DHCP_DECLINE, xid, info.mac,
+                         offer.address, offer.server);
+            udp_sendto(socket_fd, &broadcast, decline, sizeof(decline));
+            printf("dhcp: address conflict; declined offer\n");
+            continue;
+        }
+        if (conflict < 0 || net_set_config(&config)) {
+            printf("dhcp: cannot validate or apply offered address\n");
+            break;
+        }
         close(socket_fd);
-        exit(1);
+        printf("dhcp: address "); print_ip(config.address);
+        printf(" mask "); print_ip(config.netmask);
+        printf(" gateway "); print_ip(config.gateway);
+        printf(" lease %u seconds\n", ack.lease);
+        exit(0);
     }
-    result = exchange(socket_fd, DHCP_REQUEST, xid, info.mac,
-                      offer.address, offer.server, &ack);
     close(socket_fd);
-    if (result || ack.address != offer.address || !ack.has_mask ||
-        !ack.has_lease || !ack.lease) {
-        printf("dhcp: request failed (%d)\n", result);
-        exit(1);
-    }
-    net_ipv4_config_t config = {
-        .address = ack.address,
-        .netmask = ack.mask,
-        .gateway = ack.router,
-        .lease_seconds = ack.lease,
-    };
-    if (net_set_config(&config)) {
-        printf("dhcp: server supplied invalid network configuration\n");
-        exit(1);
-    }
-    printf("dhcp: address "); print_ip(config.address);
-    printf(" mask "); print_ip(config.netmask);
-    printf(" gateway "); print_ip(config.gateway);
-    printf(" lease %u seconds\n", ack.lease);
-    exit(0);
+    exit(1);
 }
