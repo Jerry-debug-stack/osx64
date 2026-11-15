@@ -311,7 +311,9 @@ int net_set_config(const net_ipv4_config_t *user_config)
                          ipv4.gateway != config.gateway;
     ipv4 = config;
     lease_started = hpet_counter_now();
-    config_generation++;
+    /* A renewed lease or DNS change does not alter existing TCP tuples.
+     * Invalidate them only when the address or route actually moves. */
+    if (route_changed) config_generation++;
     if (route_changed) cache_valid = 0;
     spin_unlock(&state_lock);
     if (route_changed) {
@@ -532,6 +534,34 @@ static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
     return 14 + 20 + tcp_header + bytes;
 }
 
+/* A SYN to a closed or full endpoint must fail promptly for the caller.
+ * Construct the RST without allocating a 4 KiB socket in the packet path. */
+static size_t tcp_refuse_syn(uint8_t *frame, const uint8_t *ip,
+                             uint16_t source_port, uint16_t local_port,
+                             uint32_t sequence)
+{
+    uint32_t source_ip = be32(ip + 12), local_ip = be32(ip + 16);
+    ethernet_header(frame, ip - 8, ETH_IPV4);
+    uint8_t *out_ip = frame + 14;
+    memset(out_ip, 0, 40);
+    out_ip[0] = 0x45;
+    put16(out_ip + 2, 40);
+    put16(out_ip + 6, 0x4000);
+    out_ip[8] = 64;
+    out_ip[9] = IP_TCP;
+    put32(out_ip + 12, local_ip);
+    put32(out_ip + 16, source_ip);
+    put16(out_ip + 10, checksum(out_ip, 20));
+    uint8_t *out_tcp = out_ip + 20;
+    put16(out_tcp, local_port);
+    put16(out_tcp + 2, source_port);
+    put32(out_tcp + 8, sequence + 1);
+    out_tcp[12] = 5 << 4;
+    out_tcp[13] = TCP_RST | TCP_ACK;
+    put16(out_tcp + 16, tcp_checksum(local_ip, source_ip, out_tcp, 20));
+    return 14 + 40;
+}
+
 static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                         uint32_t generation)
 {
@@ -571,13 +601,17 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             break;
         }
     }
-    if (!sock && listener &&
+    if (!sock &&
         (flags & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN) {
-        tcp_socket_t *pending = listener->pending;
-        bool expired = pending->state == TCP_SYN_RECEIVED &&
+        tcp_socket_t *pending = listener ? listener->pending : NULL;
+        bool expired = pending && pending->state == TCP_SYN_RECEIVED &&
             hpet_elapsed_ms(pending->handshake_started,
                             hpet_counter_now()) >= 5000;
-        if (pending->state == TCP_CLOSED || expired) {
+        bool free_slot = false;
+        for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
+            if (!tcp_sockets[i]) free_slot = true;
+        if (pending && free_slot &&
+            (pending->state == TCP_CLOSED || expired)) {
             /* The ring contents are ignored while rx_count is zero. Keep
              * the packet-path spinlock hold independent of ring size. */
             memset(pending, 0, offsetof(tcp_socket_t, rx));
@@ -596,7 +630,9 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->state = TCP_SYN_RECEIVED;
             reply_bytes = tcp_frame(reply, pending, pending->snd_una,
                                     TCP_SYN | TCP_ACK, NULL, 0);
-        }
+        } else
+            reply_bytes = tcp_refuse_syn(reply, ip, source_port,
+                                         local_port, seq);
         goto tcp_received;
     }
     if (!sock || sock->state == TCP_CLOSED) goto tcp_received;
@@ -985,6 +1021,12 @@ static int tcp_release(inode_t *inode, file_t *file)
     if (sock->state == TCP_LISTEN) {
         pending = sock->pending;
         sock->pending = NULL;
+        if (pending && current_generation == pending->generation &&
+            (pending->state == TCP_SYN_RECEIVED ||
+             pending->state == TCP_ESTABLISHED ||
+             pending->state == TCP_CLOSE_WAIT))
+            bytes = tcp_frame(frame, pending, pending->snd_nxt,
+                              TCP_RST | TCP_ACK, NULL, 0);
     } else if (current_generation == sock->generation &&
         !(sock->fin_acked && sock->peer_fin) &&
         (sock->state != TCP_CLOSED ||
@@ -1101,13 +1143,29 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
     int slot = -1;
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
         if (!tcp_sockets[i] && slot < 0) slot = i;
-    if (listener->state != TCP_LISTEN || !accepted || slot < 0 ||
-        (accepted->state != TCP_ESTABLISHED &&
-         accepted->state != TCP_CLOSE_WAIT)) {
+    if (listener->state != TCP_LISTEN || !accepted) {
         spin_unlock(&tcp_lock);
         kfree(file);
         kfree(replacement);
         return -1;
+    }
+    if (accepted->state != TCP_ESTABLISHED &&
+        accepted->state != TCP_CLOSE_WAIT) {
+        spin_unlock(&tcp_lock);
+        kfree(file);
+        kfree(replacement);
+        return -2;
+    }
+    if (slot < 0) {
+        uint8_t frame[14 + 20 + 20];
+        size_t bytes = tcp_frame(frame, accepted, accepted->snd_nxt,
+                                 TCP_RST | TCP_ACK, NULL, 0);
+        accepted->state = TCP_CLOSED;
+        spin_unlock(&tcp_lock);
+        if (bytes) active_device->send(active_device->context, frame, bytes);
+        kfree(file);
+        kfree(replacement);
+        return -2;
     }
     udp_peer_t peer = {.ip = accepted->remote_ip,
                        .port = accepted->remote_port};

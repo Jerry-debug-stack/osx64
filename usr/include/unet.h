@@ -35,7 +35,8 @@ typedef struct net_interface_info {
 #define UDP_PAYLOAD_MAX 1472
 
 /* Current TCP sends one segment at a time and accepts one user read of at
- * most TCP_RECV_MAX bytes. A listener has one unaccepted connection slot. */
+ * most TCP_RECV_MAX bytes. A listener binds the configured IPv4 address,
+ * has one unaccepted connection slot, and refuses excess SYNs. */
 #define TCP_SEND_MAX 536
 #define TCP_RECV_MAX 1460
 

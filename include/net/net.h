@@ -29,9 +29,13 @@ int net_udp_open(uint16_t port);
 int net_udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
 int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                      uint32_t timeout_ms);
-/* Minimal active-open TCP client. One in-flight write per connection. */
+/* One in-flight write per connection. Listen binds the configured local IPv4
+ * address and keeps one unaccepted handshake/connection. A SYN to an
+ * unopened port or full listener receives RST rather than timing out. */
 int net_tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
 int net_tcp_listen(uint16_t port);
+/* -3: timed out; -2: a pending peer disappeared or socket capacity was
+ * exhausted; -1: invalid listener, link, or configuration. */
 int net_tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
 int net_tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 int net_tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
