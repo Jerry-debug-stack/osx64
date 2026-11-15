@@ -2,6 +2,7 @@
 #include "const.h"
 #include "lib/timer.h"
 #include "lib/wait_queue.h"
+#include "lib/irq_event.h"
 #include "machine/cpu.h"
 #include "machine/apic.h"
 #include "mm/mm.h"
@@ -81,6 +82,8 @@ void timer_intr_soft(void){
 
     /* 调度请求标志 */
     bool need_schedule = true;
+    if (id == 0)
+        irq_event_dispatch(atomic_64_read(&ticks));
     /* step 1 处理本地时钟 */ 
     UNUSED uint32_t signal = local_timer_timeout(cpu);
     if (id == 0) {

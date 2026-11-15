@@ -9,6 +9,7 @@
 #define MSR_IA32_APIC_BASE 0x1B
 
 uint64_t local_apic_physical_address(void);
+uint8_t bsp_apic_id(void);
 void init_apic_ap(void);
 void init_apic_bsp(void);
 void init_ap(void);

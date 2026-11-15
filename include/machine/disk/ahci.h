@@ -370,6 +370,7 @@ typedef struct {
 
 #include "task.h"
 #include "lib/safelist.h"
+#include "lib/irq_event.h"
 
 typedef struct ahci_request {
     uint64_t lba;
@@ -390,6 +391,7 @@ typedef struct {
     hba_port_t* port;
     uint8_t port_no;
     uint8_t failed;                 // Port could not be restarted after an error
+    uint32_t pending_is;             // IRQ top half latches PxIS without taking lock
     void *command_pages[3];         // Command list/FIS page and two table pages
     list_head_t req_queue;            // 等待处理的请求队列（链表头）
     ahci_request_t* active[32];       // 每个 slot 当前正在执行的请求
@@ -401,6 +403,9 @@ typedef struct {
 typedef struct {
     ahci_device_t dev[AHCI_MAX_DEVICES];
     uint8_t count;
+    uint8_t poll_fallback;
+    uint8_t event_ready;
+    irq_event_t event;
 } ahci_manager_t;
 
 #endif

@@ -10,6 +10,11 @@ extern GLOBAL_CPU *cpus;
 
 IO_APIC IoAPIC;
 
+uint8_t bsp_apic_id(void)
+{
+    return (uint8_t)IoAPIC.BspApicId;
+}
+
 static volatile uint32_t *current_local_apic(void)
 {
     return cpus->items[get_logic_cpu_id()].local_apic;
@@ -104,7 +109,9 @@ void init_apic_bsp(void)
 /// @param addr 处理程序地址
 void set_handler(uint64_t irq, uint64_t addr)
 {
-    if (irq < IO_APIC_IRQ_COUNT && irq < IoAPIC.RTENumber){
+    /* MSI vectors use the same IDT stubs but do not consume an IOAPIC RTE. */
+    if (irq < IO_APIC_IRQ_COUNT &&
+        (irq >= 16 || irq < IoAPIC.RTENumber)){
         intr_handler[irq] = addr;   
     }
 }

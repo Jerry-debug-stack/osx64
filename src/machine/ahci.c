@@ -9,6 +9,8 @@
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "lib/timer.h"
+#include "machine/apic.h"
+#include "lib/io.h"
 
 static int check_type(hba_port_t *port);
 static int start_cmd(hba_port_t *port);
@@ -23,6 +25,8 @@ int find_cmdslot(hba_port_t *port);
 uint64_t ahci_device_uid(ahci_identify_t *data);
 static int ahci_register_block_device(ahci_device_t *adev);
 static ahci_manager_t ahci_mgr;
+static hba_mem_t *ahci_hbas[8];
+static uint8_t ahci_hba_count;
 extern uint64_t *vir_ptable4;
 
 #define AHCI_PRDT_ENTRIES 8
@@ -31,6 +35,34 @@ extern uint64_t *vir_ptable4;
 #define AHCI_RECOVERY_POLL_US 100
 #define AHCI_RECOVERY_POLLS 10000
 #define AHCI_IDENTIFY_POLLS 100000
+#define AHCI_PORT_IRQS ((1U << 0) | (1U << 1) | AHCI_PORT_FATAL_IS)
+
+/* No device lock, allocation, or request completion in hard IRQ. The event
+ * helper defers the worker wake if this IRQ interrupted a held spinlock. */
+static void ahci_irq(void)
+{
+    int handled = 0;
+    for (unsigned h = 0; h < ahci_hba_count; h++) {
+        hba_mem_t *hba = ahci_hbas[h];
+        uint32_t ports = hba->is;
+        if (!ports) continue;
+        for (int i = 0; i < ahci_mgr.count; i++) {
+            ahci_device_t *dev = &ahci_mgr.dev[i];
+            if (dev->hba != hba || !(ports & (1U << dev->port_no)))
+                continue;
+            uint32_t status = dev->port->is;
+            if (status) {
+                __atomic_fetch_or(&dev->pending_is, status, __ATOMIC_RELEASE);
+                dev->port->is = status;
+            }
+        }
+        hba->is = ports;
+        handled = 1;
+    }
+    if (handled && ahci_mgr.event_ready)
+        irq_event_signal_irq(&ahci_mgr.event);
+    set_EOI();
+}
 
 static void ahci_finish_request(ahci_request_t *req, int status)
 {
@@ -101,6 +133,10 @@ void *init_ahci_disk(int pcie_addr)
 {
     hba_mem_t *hbamem = easy_phy2linear(read_pcie(MAKE_PCIE_ADDR_2(pcie_addr, BAR5)) & (~0xF));
 
+    hbamem->ghc &= ~(1U << 1);
+    for (int i = 0; i < 32; i++)
+        if (hbamem->pi & (1U << i)) hbamem->ports[i].ie = 0;
+
     wb_printf("[ AHCI  ] detecting ahci:bar5 0x%x ver 0x%x\n", hbamem, hbamem->vs);
     for (int i = 0; i < 32; i++)
     {
@@ -120,10 +156,32 @@ void *init_ahci_disk(int pcie_addr)
                 wb_printf("[ AHCI  ] PM drive found at port %d\n", i);
         }
     }
+    if (ahci_hba_count < sizeof(ahci_hbas) / sizeof(ahci_hbas[0])) {
+        ahci_hbas[ahci_hba_count++] = hbamem;
+        int irq = ahci_mgr.event_ready ?
+                  pci_enable_msi(pcie_addr, ahci_irq) : -1;
+        if (irq >= 0) {
+            hbamem->is = UINT32_MAX;
+            for (int i = 0; i < ahci_mgr.count; i++) {
+                ahci_device_t *dev = &ahci_mgr.dev[i];
+                if (dev->hba != hbamem) continue;
+                dev->port->is = UINT32_MAX;
+                dev->port->ie = AHCI_PORT_IRQS;
+            }
+            hbamem->ghc |= 1U << 1;
+            wb_printf("[ AHCI  ] MSI IRQ %d, event-driven completion\n", irq);
+        } else {
+            ahci_mgr.poll_fallback = 1;
+            wb_printf("[ AHCI  ] MSI unavailable; polling fallback\n");
+        }
+    } else {
+        ahci_mgr.poll_fallback = 1;
+    }
     return (void *)0;
 }
 
 void ahci_kernel_thread(void) {
+    uint64_t seen = irq_event_sequence(&ahci_mgr.event);
     while (1) {
         for (int i = 0; i < ahci_mgr.count; i++) {
             ahci_device_t *dev = &ahci_mgr.dev[i];
@@ -167,7 +225,9 @@ void ahci_kernel_thread(void) {
                 continue;
             }
 
-            uint32_t port_status = dev->port->is;
+            uint32_t direct_status = dev->port->is;
+            uint32_t port_status = direct_status |
+                __atomic_exchange_n(&dev->pending_is, 0, __ATOMIC_ACQ_REL);
             uint32_t issued = dev->port->ci;
             if (port_status & AHCI_PORT_FATAL_IS) {
                 uint32_t error_slot = (dev->port->cmd >> 8) & 31;
@@ -195,8 +255,8 @@ void ahci_kernel_thread(void) {
                               dev->port_no, port_status, dev->port->tfd);
                 continue;
             }
-            if (port_status)
-                dev->port->is = port_status;
+            if (direct_status)
+                dev->port->is = direct_status;
 
             // 检查完成
             for (int s = 0; s < 32; s++) {
@@ -244,7 +304,10 @@ void ahci_kernel_thread(void) {
             }
             spin_unlock(&dev->lock);
         }
-        sys_yield();
+        if (ahci_mgr.poll_fallback)
+            sys_yield();
+        else
+            irq_event_wait(&ahci_mgr.event, &seen);
     }
 }
 
@@ -278,6 +341,8 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
     spin_lock(&req->wq.lock);
     list_add_tail(&req->list, &dev->req_queue);
     spin_unlock(&dev->lock);
+    if (ahci_mgr.event_ready)
+        irq_event_signal(&ahci_mgr.event);
     
     sleep_on_locked(&req->wq);
 
@@ -553,6 +618,11 @@ uint64_t ahci_device_uid(ahci_identify_t *data)
 void init_ahci_mem(void)
 {
     memset(&ahci_mgr, 0, sizeof(ahci_mgr));
+    ahci_hba_count = 0;
+    if (irq_event_init(&ahci_mgr.event, 10))
+        ahci_mgr.poll_fallback = 1;
+    else
+        ahci_mgr.event_ready = 1;
 }
 
 static int ahci_block_transfer(block_device_t *bdev, uint64_t lba,

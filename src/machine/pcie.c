@@ -7,6 +7,7 @@
 #include "lib/io.h"
 #include "fs/sysfs.h"
 #include "machine/net/e1000e.h"
+#include "machine/apic.h"
 
 void *init_ahci_disk(int pcie_addr);
 int init_uhci_controller(uint8_t bus, uint8_t dev, uint8_t func);
@@ -16,6 +17,53 @@ static void pci_match_driver(uint8_t bus, uint8_t dev, uint8_t func,
                              uint16_t vendor, uint16_t device,
                              uint8_t class, uint8_t subclass, uint8_t progif);
 void init_ahci_mem(void);
+
+static uint8_t next_msi_irq = 16;
+
+int pci_enable_msi(uint32_t pci_addr, void (*handler)(void))
+{
+    if (!handler || next_msi_irq >= IO_APIC_IRQ_COUNT ||
+        !(read_pcie(MAKE_PCIE_ADDR_2(pci_addr, STATUS_COMMAND)) & (1U << 20)))
+        return -1;
+    uint8_t ptr = read_pcie(MAKE_PCIE_ADDR_2(pci_addr, 0x34)) & 0xff;
+    for (unsigned depth = 0; depth < 48 && ptr; depth++) {
+        if (ptr < 0x40 || (ptr & 3) || ptr > 0xf0)
+            return -1;
+        uint32_t cap = read_pcie(MAKE_PCIE_ADDR_2(pci_addr, ptr));
+        if ((cap & 0xff) != 0x05) {
+            ptr = (cap >> 8) & 0xff;
+            continue;
+        }
+        uint16_t control = cap >> 16;
+        uint32_t address = 0xfee00000U |
+                           ((uint32_t)bsp_apic_id() << 12);
+        unsigned data_at = ptr + ((control & (1U << 7)) ? 12 : 8);
+        if (data_at > 0xfc) return -1;
+        uint8_t irq = next_msi_irq;
+        /* Firmware may have left MSI enabled; mask it before changing the
+         * destination and vector. Device-specific sources remain masked. */
+        write_pcie(MAKE_PCIE_ADDR_2(pci_addr, ptr),
+                   (cap & 0xffffU) | ((uint32_t)(control & ~1U) << 16));
+        set_handler(irq, (uint64_t)handler);
+        write_pcie(MAKE_PCIE_ADDR_2(pci_addr, (ptr + 4)), address);
+        if (control & (1U << 7))
+            write_pcie(MAKE_PCIE_ADDR_2(pci_addr, (ptr + 8)), 0);
+        uint32_t data = read_pcie(MAKE_PCIE_ADDR_2(pci_addr, data_at));
+        write_pcie(MAKE_PCIE_ADDR_2(pci_addr, data_at),
+                   (data & 0xffff0000U) | (0x20 + irq));
+        /* Request exactly one message; do not leave a firmware MME value. */
+        control = (control & ~(7U << 4)) | 1U;
+        write_pcie(MAKE_PCIE_ADDR_2(pci_addr, ptr),
+                   (cap & 0xffffU) | ((uint32_t)control << 16));
+        uint32_t command = read_pcie(MAKE_PCIE_ADDR_2(pci_addr,
+                                                       STATUS_COMMAND));
+        write_pcie(MAKE_PCIE_ADDR_2(pci_addr, STATUS_COMMAND),
+                   (command & 0xffffU) | PCI_CMD_INTX_DISABLE);
+        next_msi_irq++;
+        return irq;
+    }
+    return -1;
+}
 
 static void pci_scan_function(uint8_t bus, uint8_t dev, uint8_t func)
 {
