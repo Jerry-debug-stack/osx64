@@ -1,45 +1,35 @@
 #include "sysapi.h"
 #include "uconst.h"
 #include "uprintf.h"
+#include "uio.h"
 
-/* The ELF entry is main itself; there is no runtime caller to return to. */
-int main(char *argv[])
+static int copy_fd(int fd)
 {
-    if (!argv || !argv[0] || argv[1]) {
-        printf("cat [name]\nshow file info\n");
-        exit(1);
-    }
-    int fd = open(argv[0], O_RDONLY, 0);
-    if (fd < 0) {
-        printf("Open failed\n");
-        exit(1);
-    }
-    char buffer[512];
-    int has_content = 0;
+    char buffer[4096];
     for (;;) {
         ssize_t size = read(fd, buffer, sizeof(buffer));
-        if (size < 0) {
-            printf("read failed\n");
-            close(fd);
-            exit(1);
-        }
-        if (size == 0)
-            break;
-        if (!has_content) {
-            printf("content:\n");
-            has_content = 1;
-        }
-        for (ssize_t sent = 0; sent < size;) {
-            ssize_t written = write(1, buffer + sent, (size_t)(size - sent));
-            if (written <= 0) {
-                printf("write failed\n");
-                close(fd);
-                exit(1);
-            }
-            sent += written;
-        }
+        if (size < 0) return 1;
+        if (!size) return 0;
+        if (u_write_all(1, buffer, (size_t)size) != size) return 1;
     }
-    printf("\n");
-    close(fd);
-    exit(0);
+}
+
+int main(char *argv[])
+{
+    if (!argv || !argv[0]) exit(copy_fd(0));
+    int status = 0;
+    for (int i = 0; argv[i]; i++) {
+        int fd = open(argv[i], O_RDONLY, 0);
+        if (fd < 0) {
+            printf("cat: cannot open %s\n", argv[i]);
+            status = 1;
+            continue;
+        }
+        if (copy_fd(fd)) {
+            printf("cat: read or write failed: %s\n", argv[i]);
+            status = 1;
+        }
+        close(fd);
+    }
+    exit(status);
 }

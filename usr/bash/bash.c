@@ -9,6 +9,7 @@
 #include "shell_parse.h"
 #include "shell_readline.h"
 #include "uenv.h"
+#include "uio.h"
 
 typedef struct shell_function {
     char* name;
@@ -19,16 +20,23 @@ static int bash_cd(char* argv[], int length);
 static int bash_setname(char* argv[], int length);
 static int bash_exit(UNUSED char* argv[], int length);
 static int bash_path(char* argv[], int length);
+static int bash_echo(char* argv[], int length);
+static int bash_pwd(char* argv[], int length);
+static int bash_ll(char* argv[], int length);
 
 static shell_function_t functions[] = {
     { "cd", bash_cd },
     { "setname", bash_setname },
     { "exit", bash_exit },
     { "path", bash_path },
+    { "echo", bash_echo },
+    { "pwd", bash_pwd },
+    { "ll", bash_ll },
     { (void*)0, (void*)0 }
 };
 
 static int run_line(shell_line_t *line);
+static int run_pipeline(shell_command_t *commands, int count);
 
 char* non_argv[] = { 0 };
 char name[64];
@@ -352,4 +360,52 @@ static int bash_exit(UNUSED char* argv[], int length)
         printf("exit\nexit this bash\n");
     }
     return -1;
+}
+
+static int bash_echo(char* argv[], int length)
+{
+    int first = length && strcmp(argv[0], "-n") == 0;
+    for (int i = first; i < length; i++) {
+        if (i > first && u_write_all(1, " ", 1) != 1) return 1;
+        size_t size = strlen(argv[i]);
+        if (u_write_all(1, argv[i], size) != (ssize_t)size) return 1;
+    }
+    if (!first && u_write_all(1, "\n", 1) != 1) return 1;
+    return 0;
+}
+
+static int bash_pwd(UNUSED char* argv[], int length)
+{
+    if (length) {
+        printf("usage: pwd\n");
+        return 2;
+    }
+    char *path = malloc(USER_PATH_MAX_BYTES);
+    if (!path) return 1;
+    int status = 1;
+    if (getcwd(path, USER_PATH_MAX_BYTES) == 0) {
+        size_t size = strlen(path);
+        if (u_write_all(1, path, size) == (ssize_t)size &&
+            u_write_all(1, "\n", 1) == 1)
+            status = 0;
+    }
+    free(path);
+    return status;
+}
+
+static int bash_ll(char* argv[], int length)
+{
+    if (length > 1) {
+        printf("usage: ll [path]\n");
+        return 2;
+    }
+    shell_command_t command = {0};
+    command.argv[0] = "ls";
+    command.argv[1] = "-l";
+    command.argc = 2;
+    if (length) {
+        command.argv[2] = argv[0];
+        command.argc++;
+    }
+    return run_pipeline(&command, 1);
 }
