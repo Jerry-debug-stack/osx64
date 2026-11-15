@@ -11,12 +11,16 @@ typedef struct udp_peer {
     uint16_t reserved;
 } udp_peer_t;
 
+/* Only DHCP INIT broadcasts may request an unspecified IPv4 source. */
+#define UDP_SEND_SOURCE_ZERO 1
+
 typedef struct net_ipv4_config {
     uint32_t address;
     uint32_t netmask;
     uint32_t gateway;
     /* 0 means a static address; UINT32_MAX is an infinite DHCP lease. */
     uint32_t lease_seconds;
+    uint32_t dns;
 } net_ipv4_config_t;
 
 typedef struct net_interface_info {
@@ -24,6 +28,7 @@ typedef struct net_interface_info {
     uint8_t mac[6];
     uint8_t link_up;
     uint8_t reserved;
+    uint32_t lease_remaining_seconds;
 } net_interface_info_t;
 
 /* A datagram larger than capacity is discarded and recvfrom returns -2. */

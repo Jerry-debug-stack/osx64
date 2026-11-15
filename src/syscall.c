@@ -37,6 +37,7 @@ int sys_sync(void);
 int sys_execv(const char* path, char* const argv[]);
 int sys_reboot(int cmd);
 int sys_clock_gettime(void *addr);
+int sys_sleep_ms(uint32_t milliseconds);
 int sys_pipe(int pipe[2]);
 int sys_fstat(int fd, stat_t *stat);
 int sys_uuid_config(char *path, char uuid[37], bool read);
@@ -308,4 +309,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     net_get_info,
     net_set_config,
     net_probe_address,
+    sys_sleep_ms,
 };

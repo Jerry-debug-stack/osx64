@@ -41,6 +41,7 @@ global udp_recvfrom
 global net_get_info
 global net_set_config
 global net_probe_address
+global sleep_ms
 
 section .text
     bits 64
@@ -256,5 +257,10 @@ section .text
 
     net_probe_address:
         mov rax,43
+        int 0x80
+        ret
+
+    sleep_ms:
+        mov rax,44
         int 0x80
         ret

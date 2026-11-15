@@ -1,4 +1,5 @@
 #include "sysapi.h"
+#include "uconst.h"
 #include "uprintf.h"
 #include "ustring.h"
 
@@ -11,6 +12,8 @@
 #define DHCP_ACK 5
 #define DHCP_NAK 6
 #define DHCP_PACKET_BYTES 300
+#define DHCP_RETRY_MS 3000
+#define DHCP_CHECK_MS 10000
 
 typedef struct dhcp_reply {
     uint32_t address;
@@ -23,9 +26,19 @@ typedef struct dhcp_reply {
     uint32_t t2;
     uint8_t type;
     uint8_t has_mask;
+    uint8_t has_router;
+    uint8_t has_dns;
     uint8_t has_lease;
     uint8_t has_server;
+    uint8_t has_t1;
+    uint8_t has_t2;
 } dhcp_reply_t;
+
+typedef struct dhcp_lease {
+    net_ipv4_config_t config;
+    uint32_t server;
+    uint64_t t1_ms, t2_ms, expiry_ms;
+} dhcp_lease_t;
 
 static uint32_t get32(const uint8_t *p)
 {
@@ -60,7 +73,8 @@ static void option(uint8_t *packet, unsigned *at, uint8_t code,
 
 static void make_request(uint8_t packet[DHCP_PACKET_BYTES],
                          uint8_t type, uint32_t xid, const uint8_t mac[6],
-                         uint32_t address, uint32_t server)
+                         uint32_t address, uint32_t server,
+                         uint32_t current_address)
 {
     static const uint8_t parameters[] = {1, 3, 6, 51, 58, 59};
     memset(packet, 0, DHCP_PACKET_BYTES);
@@ -68,7 +82,8 @@ static void make_request(uint8_t packet[DHCP_PACKET_BYTES],
     packet[1] = 1;
     packet[2] = 6;
     put32(packet + 4, xid);
-    packet[10] = 0x80; /* Broadcast before we have the offered address. */
+    packet[10] = current_address ? 0 : 0x80;
+    put32(packet + 12, current_address); /* ciaddr in RENEWING/REBINDING. */
     memcpy(packet + 28, mac, 6);
     packet[236] = 99;
     packet[237] = 130;
@@ -79,8 +94,9 @@ static void make_request(uint8_t packet[DHCP_PACKET_BYTES],
     uint8_t client_id[7] = {1};
     memcpy(client_id + 1, mac, 6);
     option(packet, &at, 61, client_id, sizeof(client_id));
-    option(packet, &at, 55, parameters, sizeof(parameters));
-    if (type == DHCP_REQUEST || type == DHCP_DECLINE) {
+    if (type != DHCP_DECLINE)
+        option(packet, &at, 55, parameters, sizeof(parameters));
+    if (type == DHCP_DECLINE || (type == DHCP_REQUEST && !current_address)) {
         uint8_t ip[4], id[4];
         put32(ip, address);
         put32(id, server);
@@ -119,10 +135,12 @@ static int parse_reply(const uint8_t *packet, int size,
         case 3:
             if (len < 4 || len % 4) return -1;
             reply->router = get32(value);
+            reply->has_router = 1;
             break;
         case 6:
             if (len < 4 || len % 4) return -1;
             reply->dns = get32(value);
+            reply->has_dns = 1;
             break;
         case 51:
             if (len != 4 || reply->has_lease) return -1;
@@ -141,10 +159,12 @@ static int parse_reply(const uint8_t *packet, int size,
         case 58:
             if (len != 4) return -1;
             reply->t1 = get32(value);
+            reply->has_t1 = 1;
             break;
         case 59:
             if (len != 4) return -1;
             reply->t2 = get32(value);
+            reply->has_t2 = 1;
             break;
         }
         at += len;
@@ -171,7 +191,8 @@ static int wait_reply(int socket_fd, uint32_t xid, const uint8_t mac[6],
         if (source.port != DHCP_SERVER_PORT ||
             parse_reply(packet, size, xid, mac, &reply)) continue;
         if (reply.type == DHCP_NAK && wanted == DHCP_ACK &&
-            reply.has_server && reply.server == server_id) return -2;
+            reply.has_server && (!server_id || reply.server == server_id))
+            return -2;
         if (reply.type != wanted || !reply.has_server ||
             (server_id && reply.server != server_id)) continue;
         *result = reply;
@@ -181,12 +202,17 @@ static int wait_reply(int socket_fd, uint32_t xid, const uint8_t mac[6],
 
 static int exchange(int socket_fd, uint8_t type, uint32_t xid,
                     const uint8_t mac[6], uint32_t address,
-                    uint32_t server_id, dhcp_reply_t *reply)
+                    uint32_t server_id, dhcp_reply_t *reply,
+                    uint64_t *request_sent_ms)
 {
     uint8_t packet[DHCP_PACKET_BYTES];
-    udp_peer_t broadcast = {.ip = 0xffffffffU, .port = DHCP_SERVER_PORT};
-    make_request(packet, type, xid, mac, address, server_id);
+    udp_peer_t broadcast = {
+        .ip = 0xffffffffU, .port = DHCP_SERVER_PORT,
+        .reserved = UDP_SEND_SOURCE_ZERO
+    };
+    make_request(packet, type, xid, mac, address, server_id, 0);
     for (unsigned attempt = 0; attempt < 3; attempt++) {
+        if (request_sent_ms && uptime_ms(request_sent_ms)) return -1;
         if (udp_sendto(socket_fd, &broadcast, packet, sizeof(packet)) !=
             sizeof(packet)) return -1;
         int result = wait_reply(socket_fd, xid, mac,
@@ -201,6 +227,177 @@ static void print_ip(uint32_t address)
 {
     printf("%u.%u.%u.%u", address >> 24, (address >> 16) & 255,
            (address >> 8) & 255, address & 255);
+}
+
+static void print_lease(const dhcp_lease_t *lease, const char *verb)
+{
+    printf("dhcp: %s ", verb); print_ip(lease->config.address);
+    printf(" mask "); print_ip(lease->config.netmask);
+    printf(" gateway "); print_ip(lease->config.gateway);
+    printf(" dns "); print_ip(lease->config.dns);
+    printf(" lease %u seconds\n", lease->config.lease_seconds);
+}
+
+static int bind_reply(const dhcp_reply_t *ack, const dhcp_lease_t *old,
+                      uint64_t sent_ms, dhcp_lease_t *lease)
+{
+    uint64_t now;
+    if (uptime_ms(&now) || !ack->address || !ack->has_lease || !ack->lease ||
+        (old && ack->address != old->config.address) ||
+        (!old && !ack->has_mask)) return -1;
+    uint64_t duration = (uint64_t)ack->lease * 1000;
+    if (now < sent_ms || now - sent_ms >= duration) return -1;
+    net_ipv4_config_t config = old ? old->config : (net_ipv4_config_t){0};
+    config.address = ack->address;
+    if (ack->has_mask) config.netmask = ack->mask;
+    if (ack->has_router) config.gateway = ack->router;
+    if (ack->has_dns) config.dns = ack->dns;
+    uint64_t remaining = (duration - (now - sent_ms)) / 1000;
+    if (!remaining) return -1;
+    config.lease_seconds = ack->lease == UINT32_MAX ? UINT32_MAX :
+                           (uint32_t)remaining;
+    if (net_set_config(&config)) return -1;
+
+    uint64_t t1 = ack->has_t1 ? (uint64_t)ack->t1 * 1000 : duration / 2;
+    uint64_t t2 = ack->has_t2 ? (uint64_t)ack->t2 * 1000 : duration * 7 / 8;
+    if (!t1 || t1 >= t2 || t2 >= duration) {
+        t1 = duration / 2;
+        t2 = duration * 7 / 8;
+    }
+    *lease = (dhcp_lease_t){
+        .config = config, .server = ack->server,
+        .t1_ms = sent_ms + t1, .t2_ms = sent_ms + t2,
+        /* Match the conservative whole-second lifetime applied in kernel. */
+        .expiry_ms = now + remaining * 1000,
+    };
+    return 0;
+}
+
+static int acquire(int socket_fd, const uint8_t mac[6], uint32_t *xid,
+                   dhcp_lease_t *lease)
+{
+    for (unsigned cycle = 0; cycle < 3; cycle++, *xid += 0x9e3779b9U) {
+        dhcp_reply_t offer, ack;
+        int result = exchange(socket_fd, DHCP_DISCOVER, *xid, mac,
+                              0, 0, &offer, NULL);
+        if (result || !offer.address || !offer.server ||
+            !offer.has_lease || !offer.lease) return -1;
+        uint64_t sent_ms;
+        result = exchange(socket_fd, DHCP_REQUEST, *xid, mac,
+                          offer.address, offer.server, &ack, &sent_ms);
+        if (result == -2) continue;
+        if (result || ack.address != offer.address) return -1;
+        int conflict = net_probe_address(ack.address, ack.mask);
+        if (conflict > 0) {
+            uint8_t decline[DHCP_PACKET_BYTES];
+            udp_peer_t broadcast = {
+                .ip = 0xffffffffU, .port = DHCP_SERVER_PORT,
+                .reserved = UDP_SEND_SOURCE_ZERO
+            };
+            make_request(decline, DHCP_DECLINE, *xid, mac,
+                         offer.address, offer.server, 0);
+            udp_sendto(socket_fd, &broadcast, decline, sizeof(decline));
+            printf("dhcp: address conflict; declined offer\n");
+            continue;
+        }
+        if (conflict < 0 || bind_reply(&ack, NULL, sent_ms, lease)) return -1;
+        return 0;
+    }
+    return -1;
+}
+
+static int renew(int socket_fd, const uint8_t mac[6], uint32_t xid,
+                 const dhcp_lease_t *lease, bool rebind,
+                 dhcp_lease_t *updated)
+{
+    uint8_t packet[DHCP_PACKET_BYTES];
+    udp_peer_t server = {
+        .ip = rebind ? 0xffffffffU : lease->server,
+        .port = DHCP_SERVER_PORT
+    };
+    make_request(packet, DHCP_REQUEST, xid, mac, 0, 0,
+                 lease->config.address);
+    uint64_t sent_ms;
+    if (uptime_ms(&sent_ms) ||
+        udp_sendto(socket_fd, &server, packet, sizeof(packet)) !=
+        sizeof(packet)) return -1;
+    dhcp_reply_t ack;
+    int result = wait_reply(socket_fd, xid, mac, DHCP_ACK,
+                            rebind ? 0 : lease->server,
+                            DHCP_RETRY_MS, &ack);
+    if (result) return result;
+    return bind_reply(&ack, lease, sent_ms, updated);
+}
+
+static int sleep_until(uint64_t deadline)
+{
+    uint64_t now;
+    if (uptime_ms(&now)) return -1;
+    if (now >= deadline) return 0;
+    uint64_t delay = deadline - now;
+    return sleep_ms(delay > DHCP_CHECK_MS ? DHCP_CHECK_MS : (uint32_t)delay);
+}
+
+static void manage_lease(int socket_fd, const uint8_t mac[6],
+                         uint32_t xid, dhcp_lease_t lease)
+{
+    uint64_t next_request = lease.t1_ms;
+    for (;;) {
+        uint64_t now;
+        net_interface_info_t info;
+        if (uptime_ms(&now) || net_get_info(&info)) break;
+        if (info.ipv4.address == lease.config.address &&
+            !info.ipv4.lease_seconds) break;
+        if (now >= lease.expiry_ms) {
+            if (info.ipv4.address == lease.config.address) {
+                net_ipv4_config_t empty = {0};
+                net_set_config(&empty);
+            }
+            printf("dhcp: lease expired; requesting a new address\n");
+            for (;;) {
+                if (net_get_info(&info) || info.ipv4.address) goto done;
+                if (info.link_up && !acquire(socket_fd, mac, &xid, &lease)) {
+                    print_lease(&lease, "reacquired");
+                    next_request = lease.t1_ms;
+                    break;
+                }
+                if (sleep_ms(DHCP_CHECK_MS)) goto done;
+            }
+            continue;
+        }
+        /* netctl clear/static or another owner supersedes this daemon. */
+        if (info.ipv4.address != lease.config.address ||
+            !info.ipv4.lease_seconds) break;
+        if (now < next_request) {
+            uint64_t until = next_request < lease.expiry_ms ?
+                             next_request : lease.expiry_ms;
+            if (sleep_until(until)) break;
+            continue;
+        }
+        bool rebind = now >= lease.t2_ms;
+        dhcp_lease_t updated;
+        int result = renew(socket_fd, mac, ++xid, &lease, rebind, &updated);
+        if (!result) {
+            lease = updated;
+            next_request = lease.t1_ms;
+            print_lease(&lease, "renewed");
+            continue;
+        }
+        if (result == -2) {
+            net_ipv4_config_t empty = {0};
+            net_set_config(&empty);
+            lease.expiry_ms = 0;
+            continue;
+        }
+        if (uptime_ms(&now)) break;
+        uint64_t boundary = rebind ? lease.expiry_ms : lease.t2_ms;
+        uint64_t remaining = boundary > now ? boundary - now : 0;
+        uint64_t delay = remaining / 2;
+        if (delay < 60000) delay = 60000;
+        next_request = now + delay < boundary ? now + delay : boundary;
+    }
+done:
+    close(socket_fd);
 }
 
 int main(char *argv[])
@@ -228,52 +425,38 @@ int main(char *argv[])
                    ((uint32_t)info.mac[0] << 24) ^
                    ((uint32_t)info.mac[5] << 8);
     if (!xid) xid = 1;
-    for (unsigned cycle = 0; cycle < 3; cycle++, xid += 0x9e3779b9U) {
-        dhcp_reply_t offer, ack;
-        int result = exchange(socket_fd, DHCP_DISCOVER, xid, info.mac,
-                              0, 0, &offer);
-        if (result || !offer.address || !offer.server ||
-            !offer.has_lease || !offer.lease) {
-            printf("dhcp: no usable offer (%d)\n", result);
-            break;
-        }
-        result = exchange(socket_fd, DHCP_REQUEST, xid, info.mac,
-                          offer.address, offer.server, &ack);
-        if (result == -2) continue; /* Server rejected this selection. */
-        if (result || ack.address != offer.address || !ack.has_mask ||
-            !ack.has_lease || !ack.lease) {
-            printf("dhcp: request failed (%d)\n", result);
-            break;
-        }
-        net_ipv4_config_t config = {
-            .address = ack.address,
-            .netmask = ack.mask,
-            .gateway = ack.router,
-            .lease_seconds = ack.lease,
-        };
-        int conflict = net_probe_address(config.address, config.netmask);
-        if (conflict > 0) {
-            uint8_t decline[DHCP_PACKET_BYTES];
-            udp_peer_t broadcast = {
-                .ip = 0xffffffffU, .port = DHCP_SERVER_PORT
-            };
-            make_request(decline, DHCP_DECLINE, xid, info.mac,
-                         offer.address, offer.server);
-            udp_sendto(socket_fd, &broadcast, decline, sizeof(decline));
-            printf("dhcp: address conflict; declined offer\n");
-            continue;
-        }
-        if (conflict < 0 || net_set_config(&config)) {
-            printf("dhcp: cannot validate or apply offered address\n");
-            break;
-        }
+    dhcp_lease_t lease;
+    if (acquire(socket_fd, info.mac, &xid, &lease)) {
+        printf("dhcp: no usable lease\n");
         close(socket_fd);
-        printf("dhcp: address "); print_ip(config.address);
-        printf(" mask "); print_ip(config.netmask);
-        printf(" gateway "); print_ip(config.gateway);
-        printf(" lease %u seconds\n", ack.lease);
+        exit(1);
+    }
+    print_lease(&lease, "address");
+    if (lease.config.lease_seconds == UINT32_MAX) {
+        close(socket_fd);
         exit(0);
     }
-    close(socket_fd);
-    exit(1);
+    int child = fork();
+    if (child < 0) {
+        printf("dhcp: renewal process could not start\n");
+        close(socket_fd);
+        exit(1);
+    }
+    if (child > 0) {
+        close(socket_fd);
+        printf("dhcp: renewal process %d; log /run/dhcp.log\n", child);
+        exit(0);
+    }
+    int log = open("/run/dhcp.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (log >= 0) {
+        dup2(log, 1);
+        dup2(log, 2);
+        if (log > 2) close(log);
+    } else {
+        close(1);
+        close(2);
+    }
+    close(0);
+    manage_lease(socket_fd, info.mac, xid, lease);
+    exit(0);
 }

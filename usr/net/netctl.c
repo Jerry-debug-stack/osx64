@@ -46,8 +46,10 @@ static int show(void)
     printf("address "); print_ip(info.ipv4.address);
     printf(" mask "); print_ip(info.ipv4.netmask);
     printf(" gateway "); print_ip(info.ipv4.gateway);
+    printf(" dns "); print_ip(info.ipv4.dns);
     if (info.ipv4.lease_seconds)
-        printf(" lease duration %u seconds", info.ipv4.lease_seconds);
+        printf(" lease %u seconds remaining %u seconds",
+               info.ipv4.lease_seconds, info.lease_remaining_seconds);
     printf("\n");
     return 0;
 }
@@ -66,10 +68,11 @@ int main(char *argv[])
         exit(show() ? 1 : 0);
     }
     if (!strcmp(argv[0], "static") && argv[1] && argv[2] &&
-        (!argv[3] || !argv[4]) &&
+        (!argv[4] || !argv[5]) &&
         !parse_ip(argv[1], &config.address) &&
         !parse_ip(argv[2], &config.netmask) &&
-        (!argv[3] || !parse_ip(argv[3], &config.gateway))) {
+        (!argv[3] || !parse_ip(argv[3], &config.gateway)) &&
+        (!argv[4] || !parse_ip(argv[4], &config.dns))) {
         int conflict = net_probe_address(config.address, config.netmask);
         if (conflict) {
             printf(conflict > 0 ? "netctl: address already in use\n" :
@@ -82,6 +85,6 @@ int main(char *argv[])
         }
         exit(show() ? 1 : 0);
     }
-    printf("usage: netctl [show|clear|static IP MASK [GATEWAY]]\n");
+    printf("usage: netctl [show|clear|static IP MASK [GATEWAY [DNS]]]\n");
     exit(1);
 }

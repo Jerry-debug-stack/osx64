@@ -206,7 +206,9 @@ int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
     if (valid_config(ip, mask, gateway)) return -1;
     spin_lock_init(&state_lock);
     spin_lock_init(&udp_lock);
-    ipv4 = (net_ipv4_config_t){ip, mask, gateway, 0};
+    ipv4 = (net_ipv4_config_t){
+        .address = ip, .netmask = mask, .gateway = gateway
+    };
     return 0;
 }
 
@@ -222,7 +224,26 @@ int net_get_info(net_interface_info_t *user_info)
                                 sizeof(*user_info), true))
         return -1;
     net_interface_info_t info = {0};
-    info.ipv4 = config_snapshot(NULL);
+    uint32_t generation;
+    for (;;) {
+        info.ipv4 = config_snapshot(&generation);
+        spin_lock(&state_lock);
+        if (generation == config_generation) {
+            if (info.ipv4.lease_seconds == UINT32_MAX) {
+                info.lease_remaining_seconds = UINT32_MAX;
+            } else if (info.ipv4.lease_seconds) {
+                uint64_t elapsed = hpet_elapsed_ms(lease_started,
+                                                   hpet_counter_now());
+                uint64_t lifetime = (uint64_t)info.ipv4.lease_seconds * 1000;
+                if (elapsed < lifetime)
+                    info.lease_remaining_seconds =
+                        (uint32_t)((lifetime - elapsed + 999) / 1000);
+            }
+            spin_unlock(&state_lock);
+            break;
+        }
+        spin_unlock(&state_lock);
+    }
     memcpy(info.mac, active_device->mac, sizeof(info.mac));
     info.link_up = active_device->link_up(active_device->context) != 0;
     *user_info = info;
@@ -237,24 +258,30 @@ int net_set_config(const net_ipv4_config_t *user_config)
         return -1;
     net_ipv4_config_t config = *user_config;
     if ((config.lease_seconds && !config.address) ||
+        (config.dns && (!config.address || !unicast_ip(config.dns))) ||
         valid_config(config.address, config.netmask, config.gateway))
         return -1;
     spin_lock(&state_lock);
+    bool route_changed = ipv4.address != config.address ||
+                         ipv4.netmask != config.netmask ||
+                         ipv4.gateway != config.gateway;
     ipv4 = config;
     lease_started = hpet_counter_now();
     config_generation++;
-    cache_valid = 0;
+    if (route_changed) cache_valid = 0;
     spin_unlock(&state_lock);
-    /* A queued datagram for the previous address cannot be delivered after
-     * reconfiguration. Keep user copies and NIC work outside this lock. */
-    spin_lock(&udp_lock);
-    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
-        if (udp_sockets[i]) {
-            udp_sockets[i]->head = 0;
-            udp_sockets[i]->count = 0;
+    if (route_changed) {
+        /* A queued datagram for the old address cannot be delivered after
+         * moving routes. A lease extension keeps the socket queues intact. */
+        spin_lock(&udp_lock);
+        for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
+            if (udp_sockets[i]) {
+                udp_sockets[i]->head = 0;
+                udp_sockets[i]->count = 0;
+            }
         }
+        spin_unlock(&udp_lock);
     }
-    spin_unlock(&udp_lock);
     return 0;
 }
 
@@ -618,10 +645,14 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     net_ipv4_config_t config = config_snapshot(&generation);
     bool dhcp_broadcast = sock->port == 68 && peer.port == 67 &&
                           peer.ip == 0xffffffffU;
+    if (peer.reserved &&
+        (!dhcp_broadcast || peer.reserved != UDP_SEND_SOURCE_ZERO))
+        return -1;
     uint32_t hop;
     if (!peer.port || (!dhcp_broadcast &&
                        next_hop(&config, peer.ip, &hop))) return -1;
-    uint32_t source_ip = dhcp_broadcast ? 0 : config.address;
+    /* INIT uses 0.0.0.0, but REBINDING broadcasts from the leased address. */
+    uint32_t source_ip = dhcp_broadcast && peer.reserved ? 0 : config.address;
     uint8_t frame[14 + 20 + 8 + UDP_PAYLOAD_MAX] = {0};
     uint8_t *ip = frame + 14;
     uint8_t *udp = ip + 20;
