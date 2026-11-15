@@ -310,4 +310,8 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     net_set_config,
     net_probe_address,
     sys_sleep_ms,
+    net_tcp_connect,
+    net_tcp_send,
+    net_tcp_recv,
+    net_tcp_close,
 };

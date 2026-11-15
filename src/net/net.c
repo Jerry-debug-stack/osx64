@@ -12,11 +12,19 @@
 #define ETH_ARP  0x0806
 #define ETH_IPV4 0x0800
 #define IP_ICMP  1
+#define IP_TCP   6
 #define IP_UDP   17
 #define UDP_SOCKETS_MAX 16
 #define UDP_QUEUE_DEPTH 4
 #define ICMP_ECHO_REPLY 0
 #define ICMP_ECHO_REQUEST 8
+#define TCP_SOCKETS_MAX 8
+#define TCP_RECEIVE_BYTES 4096
+#define TCP_FIN 0x01
+#define TCP_SYN 0x02
+#define TCP_RST 0x04
+#define TCP_PSH 0x08
+#define TCP_ACK 0x10
 
 static net_device_t *active_device;
 static spinlock_t state_lock;
@@ -50,6 +58,27 @@ typedef struct udp_socket {
 static spinlock_t udp_lock;
 static udp_socket_t *udp_sockets[UDP_SOCKETS_MAX];
 static uint16_t next_udp_port = 49152;
+typedef enum tcp_state {
+    TCP_SYN_SENT, TCP_ESTABLISHED, TCP_CLOSE_WAIT,
+    TCP_FIN_WAIT, TCP_CLOSED
+} tcp_state_t;
+
+typedef struct tcp_socket {
+    uint32_t local_ip, remote_ip, generation;
+    uint16_t local_port, remote_port, remote_window;
+    uint8_t remote_mac[6];
+    uint32_t snd_una, snd_nxt, rcv_nxt;
+    tcp_state_t state;
+    uint8_t sending, fin_acked, peer_fin, reset;
+    uint16_t rx_head, rx_count;
+    uint8_t rx[TCP_RECEIVE_BYTES];
+} tcp_socket_t;
+
+/* Slots and TCP control blocks. Packet reception only mutates them here;
+ * neither network sends nor user-page access occurs with this lock held. */
+static spinlock_t tcp_lock;
+static tcp_socket_t *tcp_sockets[TCP_SOCKETS_MAX];
+static uint16_t next_tcp_port = 49152;
 static struct {
     uint8_t active;
     uint8_t answered;
@@ -118,6 +147,17 @@ static uint16_t udp_checksum(uint32_t source, uint32_t destination,
                    (destination >> 16) + (destination & 0xffff) +
                    IP_UDP + length;
     sum = checksum_add(sum, udp, length);
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+
+static uint16_t tcp_checksum(uint32_t source, uint32_t destination,
+                             const uint8_t *tcp, size_t length)
+{
+    uint32_t sum = (source >> 16) + (source & 0xffff) +
+                   (destination >> 16) + (destination & 0xffff) +
+                   IP_TCP + length;
+    sum = checksum_add(sum, tcp, length);
     while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
     return (uint16_t)~sum;
 }
@@ -206,6 +246,7 @@ int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
     if (valid_config(ip, mask, gateway)) return -1;
     spin_lock_init(&state_lock);
     spin_lock_init(&udp_lock);
+    spin_lock_init(&tcp_lock);
     ipv4 = (net_ipv4_config_t){
         .address = ip, .netmask = mask, .gateway = gateway
     };
@@ -452,6 +493,138 @@ static void receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
     spin_unlock(&udp_lock);
 }
 
+/* Build a segment from a control-block snapshot while tcp_lock is held.
+ * The driver send happens only after the lock has been released. */
+static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
+                        uint32_t seq, uint8_t flags,
+                        const uint8_t *data, size_t bytes)
+{
+    size_t tcp_header = (flags & TCP_SYN) ? 24 : 20;
+    ethernet_header(frame, sock->remote_mac, ETH_IPV4);
+    uint8_t *ip = frame + 14;
+    memset(ip, 0, 20 + tcp_header);
+    ip[0] = 0x45;
+    put16(ip + 2, 20 + tcp_header + bytes);
+    put16(ip + 6, 0x4000);
+    ip[8] = 64;
+    ip[9] = IP_TCP;
+    put32(ip + 12, sock->local_ip);
+    put32(ip + 16, sock->remote_ip);
+    put16(ip + 10, checksum(ip, 20));
+    uint8_t *tcp = ip + 20;
+    put16(tcp, sock->local_port);
+    put16(tcp + 2, sock->remote_port);
+    put32(tcp + 4, seq);
+    put32(tcp + 8, sock->rcv_nxt);
+    tcp[12] = tcp_header << 2;
+    tcp[13] = flags;
+    put16(tcp + 14, TCP_RECEIVE_BYTES - sock->rx_count);
+    if (flags & TCP_SYN) {
+        tcp[20] = 2; tcp[21] = 4;
+        put16(tcp + 22, TCP_SEND_MAX);
+    }
+    if (bytes) memcpy(tcp + tcp_header, data, bytes);
+    put16(tcp + 16, tcp_checksum(sock->local_ip, sock->remote_ip,
+                                 tcp, tcp_header + bytes));
+    return 14 + 20 + tcp_header + bytes;
+}
+
+static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
+                        uint32_t generation)
+{
+    const uint8_t *tcp = ip + header_bytes;
+    size_t bytes = total - header_bytes;
+    if (bytes < 20 || !be16(tcp) || !be16(tcp + 2) ||
+        (tcp[12] >> 4) < 5 || (size_t)(tcp[12] >> 4) * 4 > bytes ||
+        tcp_checksum(be32(ip + 12), be32(ip + 16), tcp, bytes))
+        return;
+    size_t tcp_header = (tcp[12] >> 4) * 4;
+    uint32_t seq = be32(tcp + 4), ack = be32(tcp + 8);
+    uint8_t flags = tcp[13];
+    uint8_t reply[14 + 20 + 20];
+    size_t reply_bytes = 0;
+
+    spin_lock(&tcp_lock);
+    for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
+        tcp_socket_t *sock = tcp_sockets[i];
+        if (!sock || sock->generation != generation ||
+            sock->local_ip != be32(ip + 16) ||
+            sock->remote_ip != be32(ip + 12) ||
+            sock->local_port != be16(tcp + 2) ||
+            sock->remote_port != be16(tcp)) continue;
+        if (sock->state == TCP_CLOSED) break;
+        if (sock->state == TCP_SYN_SENT) {
+            if ((flags & TCP_RST) && (flags & TCP_ACK) &&
+                ack == sock->snd_nxt) {
+                sock->reset = 1;
+                sock->state = TCP_CLOSED;
+            } else if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) ==
+                       (TCP_SYN | TCP_ACK) && ack == sock->snd_nxt) {
+                sock->snd_una = ack;
+                sock->rcv_nxt = seq + 1;
+                sock->remote_window = be16(tcp + 14);
+                sock->state = TCP_ESTABLISHED;
+                reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
+                                        TCP_ACK, NULL, 0);
+            }
+            break;
+        }
+        /* A reset must match the next byte expected from this peer. */
+        if (flags & TCP_RST) {
+            if (seq == sock->rcv_nxt) {
+                sock->reset = 1;
+                sock->state = TCP_CLOSED;
+            }
+            break;
+        }
+        if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
+            ack == sock->snd_una && seq + 1 == sock->rcv_nxt) {
+            /* Our final handshake ACK may have been lost. */
+            reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
+                                    TCP_ACK, NULL, 0);
+            break;
+        }
+        if (!(flags & TCP_ACK) || (flags & TCP_SYN)) break;
+        if ((int32_t)(ack - sock->snd_una) >= 0 &&
+            (int32_t)(sock->snd_nxt - ack) >= 0) {
+            sock->snd_una = ack;
+            sock->remote_window = be16(tcp + 14);
+            if (sock->state == TCP_FIN_WAIT && ack == sock->snd_nxt)
+                sock->fin_acked = 1;
+        }
+        size_t data_bytes = bytes - tcp_header;
+        if (data_bytes || (flags & TCP_FIN)) {
+            /* A retransmitted segment can overlap bytes already accepted
+             * when our receive window was full. Keep its new suffix. */
+            uint32_t skipped = sock->rcv_nxt - seq;
+            if (skipped <= data_bytes && !sock->peer_fin) {
+                size_t free_bytes = TCP_RECEIVE_BYTES - sock->rx_count;
+                size_t remaining = data_bytes - skipped;
+                size_t accepted = remaining < free_bytes ?
+                                  remaining : free_bytes;
+                for (size_t n = 0; n < accepted; n++)
+                    sock->rx[(sock->rx_head + sock->rx_count + n) %
+                             TCP_RECEIVE_BYTES] = tcp[tcp_header + skipped + n];
+                sock->rx_count += accepted;
+                sock->rcv_nxt += accepted;
+                if ((flags & TCP_FIN) && accepted == remaining) {
+                    sock->rcv_nxt++;
+                    sock->peer_fin = 1;
+                    if (sock->state == TCP_ESTABLISHED)
+                        sock->state = TCP_CLOSE_WAIT;
+                }
+            }
+            /* Duplicate/out-of-order data elicits the current ACK. */
+            reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
+                                    TCP_ACK, NULL, 0);
+        }
+        break;
+    }
+    spin_unlock(&tcp_lock);
+    if (reply_bytes)
+        active_device->send(active_device->context, reply, reply_bytes);
+}
+
 static void receive_ipv4(const uint8_t *frame, size_t length)
 {
     if (length < 14 + 20)
@@ -481,6 +654,10 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     }
     if (ip[9] == IP_UDP) {
         receive_udp(ip, header_bytes, total);
+        return;
+    }
+    if (ip[9] == IP_TCP) {
+        receive_tcp(ip, header_bytes, total, generation);
         return;
     }
     if (ip[9] != IP_ICMP) return;
@@ -716,6 +893,301 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
             return -3;
         sys_yield();
     }
+}
+
+static file_operations_t tcp_file_ops;
+
+static tcp_socket_t *tcp_fd_socket(int fd)
+{
+    pcb_t *task = get_current();
+    if (fd < 0 || fd >= NR_OPEN_DEFAULT) return NULL;
+    file_t *file = task->files[fd];
+    return file && file->file_ops == &tcp_file_ops ? file->private_data : NULL;
+}
+
+static int tcp_release(inode_t *inode, file_t *file)
+{
+    (void)inode;
+    tcp_socket_t *sock = file->private_data;
+    uint8_t frame[14 + 20 + 20];
+    size_t bytes = 0;
+    uint32_t current_generation;
+    (void)config_snapshot(&current_generation);
+    spin_lock(&tcp_lock);
+    for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
+        if (tcp_sockets[i] == sock) tcp_sockets[i] = NULL;
+    if (current_generation == sock->generation &&
+        !(sock->fin_acked && sock->peer_fin) &&
+        (sock->state != TCP_CLOSED ||
+         (sock->rcv_nxt && !sock->reset)))
+        bytes = tcp_frame(frame, sock, sock->snd_nxt,
+                          TCP_RST | TCP_ACK, NULL, 0);
+    spin_unlock(&tcp_lock);
+    if (bytes) active_device->send(active_device->context, frame, bytes);
+    kfree(sock);
+    return 0;
+}
+
+static file_operations_t tcp_file_ops = {.release = tcp_release};
+
+int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
+{
+    pcb_t *task = get_current();
+    if (!active_device || !user_buffer_accessible(task->cr3, user_peer,
+                              sizeof(*user_peer), false) ||
+        !timeout_ms || timeout_ms > 10000) return -1;
+    udp_peer_t peer = *user_peer;
+    if (!peer.port || peer.reserved) return -1;
+    uint32_t generation, hop;
+    net_ipv4_config_t config = config_snapshot(&generation);
+    if (next_hop(&config, peer.ip, &hop)) return -1;
+    uint8_t mac[6];
+    if (resolve_mac(hop, mac, &config, generation)) return -1;
+    int fd = -1;
+    for (int i = 0; i < NR_OPEN_DEFAULT; i++)
+        if (!task->files[i]) { fd = i; break; }
+    if (fd < 0) return -1;
+    file_t *file = kmalloc(sizeof(*file));
+    tcp_socket_t *sock = kmalloc(sizeof(*sock));
+    if (!file || !sock) {
+        if (file) kfree(file);
+        if (sock) kfree(sock);
+        return -1;
+    }
+    memset(file, 0, sizeof(*file));
+    memset(sock, 0, sizeof(*sock));
+    sock->local_ip = config.address;
+    sock->remote_ip = peer.ip;
+    sock->remote_port = peer.port;
+    sock->generation = generation;
+    memcpy(sock->remote_mac, mac, 6);
+    sock->snd_una = (uint32_t)hpet_counter_now() ^
+                    peer.ip ^ (config.address << 7);
+    sock->snd_nxt = sock->snd_una + 1;
+    sock->state = TCP_SYN_SENT;
+    uint32_t current_generation;
+    (void)config_snapshot(&current_generation);
+    spin_lock(&tcp_lock);
+    int slot = -1;
+    for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
+        if (!tcp_sockets[i] && slot < 0) slot = i;
+    for (unsigned tries = 0; tries < 16384; tries++) {
+        uint16_t candidate = next_tcp_port++;
+        if (next_tcp_port < 49152) next_tcp_port = 49152;
+        bool used = false;
+        for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
+            if (tcp_sockets[i] && tcp_sockets[i]->local_port == candidate)
+                used = true;
+        if (!used) { sock->local_port = candidate; break; }
+    }
+    if (slot < 0 || !sock->local_port ||
+        current_generation != generation) {
+        spin_unlock(&tcp_lock);
+        kfree(sock);
+        kfree(file);
+        return -1;
+    }
+    tcp_sockets[slot] = sock;
+    spin_unlock(&tcp_lock);
+    file->file_ops = &tcp_file_ops;
+    file->private_data = sock;
+    file->flags = O_RDWR;
+    atomic_set(&file->refcount, 1);
+    mutex_init(&file->lock);
+    task->files[fd] = file;
+
+    uint8_t frame[14 + 20 + 24];
+    size_t bytes = tcp_frame(frame, sock, sock->snd_una, TCP_SYN, NULL, 0);
+    uint64_t started = hpet_counter_now();
+    uint32_t rto = 1000;
+    for (;;) {
+        uint32_t current_generation;
+        (void)config_snapshot(&current_generation);
+        if (current_generation != generation ||
+            !active_device->link_up(active_device->context) ||
+            active_device->send(active_device->context, frame, bytes))
+            break;
+        uint64_t sent = hpet_counter_now();
+        for (;;) {
+            spin_lock(&tcp_lock);
+            tcp_state_t state = sock->state;
+            spin_unlock(&tcp_lock);
+            if (state == TCP_ESTABLISHED) return fd;
+            if (state == TCP_CLOSED) goto failed;
+            uint64_t now = hpet_counter_now();
+            if (hpet_elapsed_ms(started, now) >= timeout_ms ||
+                hpet_elapsed_ms(sent, now) >= rto) break;
+            sys_yield();
+        }
+        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+            break;
+        if (rto < 4000) rto *= 2;
+    }
+failed:
+    sys_close(fd);
+    return -3;
+}
+
+int net_tcp_send(int fd, const void *user_data, size_t length,
+                 uint32_t timeout_ms)
+{
+    tcp_socket_t *sock = tcp_fd_socket(fd);
+    if (!sock || !length || length > TCP_SEND_MAX ||
+        !timeout_ms || timeout_ms > 10000 ||
+        !user_buffer_accessible(get_current()->cr3, user_data,
+                                length, false)) return -1;
+    uint8_t data[TCP_SEND_MAX];
+    memcpy(data, user_data, length);
+    uint64_t started = hpet_counter_now();
+    uint32_t rto = 1000, seq = 0;
+    bool started_segment = false;
+    spin_lock(&tcp_lock);
+    if ((sock->state != TCP_ESTABLISHED &&
+         sock->state != TCP_CLOSE_WAIT) || sock->sending) {
+        spin_unlock(&tcp_lock);
+        return -1;
+    }
+    sock->sending = 1;
+    spin_unlock(&tcp_lock);
+    int result = -3;
+    for (;;) {
+        uint8_t frame[14 + 20 + 20 + TCP_SEND_MAX];
+        size_t frame_bytes;
+        spin_lock(&tcp_lock);
+        if (sock->state != TCP_ESTABLISHED &&
+            sock->state != TCP_CLOSE_WAIT) {
+            spin_unlock(&tcp_lock);
+            result = -1;
+            break;
+        }
+        if (!started_segment && sock->remote_window >= length) {
+            seq = sock->snd_nxt;
+            sock->snd_nxt += length;
+            started_segment = true;
+        }
+        frame_bytes = started_segment ? tcp_frame(frame, sock, seq,
+                         TCP_ACK | TCP_PSH, data, length) : 0;
+        spin_unlock(&tcp_lock);
+        uint32_t generation;
+        (void)config_snapshot(&generation);
+        if (generation != sock->generation ||
+            !active_device->link_up(active_device->context)) {
+            result = -1;
+            break;
+        }
+        if (frame_bytes &&
+            active_device->send(active_device->context, frame, frame_bytes)) {
+            result = -1;
+            break;
+        }
+        uint64_t sent = hpet_counter_now();
+        for (;;) {
+            spin_lock(&tcp_lock);
+            bool done = started_segment && sock->snd_una == seq + length;
+            bool dead = sock->state == TCP_CLOSED;
+            spin_unlock(&tcp_lock);
+            if (dead) { result = -1; goto out; }
+            if (done) { result = length; goto out; }
+            uint64_t now = hpet_counter_now();
+            if (hpet_elapsed_ms(started, now) >= timeout_ms ||
+                hpet_elapsed_ms(sent, now) >= rto) break;
+            sys_yield();
+        }
+        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+            break;
+        if (rto < 4000) rto *= 2;
+    }
+out:
+    spin_lock(&tcp_lock);
+    sock->sending = 0;
+    /* A failed in-flight write cannot safely be followed by new bytes. */
+    if (started_segment && result < 0) sock->state = TCP_CLOSED;
+    spin_unlock(&tcp_lock);
+    return result;
+}
+
+int net_tcp_recv(int fd, void *user_data, size_t capacity,
+                 uint32_t timeout_ms)
+{
+    tcp_socket_t *sock = tcp_fd_socket(fd);
+    if (!sock || !capacity || capacity > TCP_RECV_MAX || timeout_ms > 10000 ||
+        !user_buffer_accessible(get_current()->cr3, user_data,
+                                capacity, true)) return -1;
+    uint64_t started = hpet_counter_now();
+    uint8_t data[TCP_RECV_MAX], ack[14 + 20 + 20];
+    for (;;) {
+        size_t count = 0, ack_bytes = 0;
+        spin_lock(&tcp_lock);
+        if (sock->rx_count) {
+            count = sock->rx_count < capacity ? sock->rx_count : capacity;
+            for (size_t n = 0; n < count; n++)
+                data[n] = sock->rx[(sock->rx_head + n) % TCP_RECEIVE_BYTES];
+            sock->rx_head = (sock->rx_head + count) % TCP_RECEIVE_BYTES;
+            sock->rx_count -= count;
+            ack_bytes = tcp_frame(ack, sock, sock->snd_nxt,
+                                  TCP_ACK, NULL, 0);
+        }
+        bool eof = sock->peer_fin, dead = sock->state == TCP_CLOSED;
+        spin_unlock(&tcp_lock);
+        if (ack_bytes) active_device->send(active_device->context, ack, ack_bytes);
+        if (count) { memcpy(user_data, data, count); return count; }
+        if (eof) return 0;
+        if (dead) return -1;
+        uint32_t generation;
+        (void)config_snapshot(&generation);
+        if (generation != sock->generation ||
+            !active_device->link_up(active_device->context)) return -1;
+        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+            return -3;
+        sys_yield();
+    }
+}
+
+int net_tcp_close(int fd, uint32_t timeout_ms)
+{
+    tcp_socket_t *sock = tcp_fd_socket(fd);
+    if (!sock || timeout_ms > 10000) return -1;
+    uint8_t frame[14 + 20 + 20];
+    size_t bytes = 0;
+    bool finished = false;
+    bool already_closed;
+    spin_lock(&tcp_lock);
+    if (sock->sending) {
+        spin_unlock(&tcp_lock);
+        return -1;
+    }
+    already_closed = sock->state == TCP_CLOSED;
+    if (sock->state == TCP_ESTABLISHED || sock->state == TCP_CLOSE_WAIT) {
+        bytes = tcp_frame(frame, sock, sock->snd_nxt,
+                          TCP_FIN | TCP_ACK, NULL, 0);
+        sock->snd_nxt++;
+        sock->state = TCP_FIN_WAIT;
+    }
+    spin_unlock(&tcp_lock);
+    if (bytes) {
+        uint64_t started = hpet_counter_now();
+        uint32_t rto = 1000;
+        do {
+            if (active_device->send(active_device->context, frame, bytes))
+                break;
+            uint64_t sent = hpet_counter_now();
+            for (;;) {
+                spin_lock(&tcp_lock);
+                bool done = sock->fin_acked && sock->peer_fin;
+                spin_unlock(&tcp_lock);
+                if (done) { finished = true; goto close_fd; }
+                uint64_t now = hpet_counter_now();
+                if (hpet_elapsed_ms(started, now) >= timeout_ms ||
+                    hpet_elapsed_ms(sent, now) >= rto) break;
+                sys_yield();
+            }
+            if (rto < 4000) rto *= 2;
+        } while (hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms);
+    }
+close_fd:
+    if (sys_close(fd)) return -1;
+    if (already_closed) return -1;
+    return bytes && !finished ? -3 : 0;
 }
 
 void net_receive(const uint8_t *frame, size_t length)

@@ -42,6 +42,10 @@ global net_get_info
 global net_set_config
 global net_probe_address
 global sleep_ms
+global tcp_connect
+global tcp_send
+global tcp_recv
+global tcp_close
 
 section .text
     bits 64
@@ -262,5 +266,25 @@ section .text
 
     sleep_ms:
         mov rax,44
+        int 0x80
+        ret
+
+    tcp_connect:
+        mov rax,45
+        int 0x80
+        ret
+
+    tcp_send:
+        mov rax,46
+        int 0x80
+        ret
+
+    tcp_recv:
+        mov rax,47
+        int 0x80
+        ret
+
+    tcp_close:
+        mov rax,48
         int 0x80
         ret
