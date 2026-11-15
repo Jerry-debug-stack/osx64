@@ -55,6 +55,7 @@ typedef struct pcb
     /* 定时器 */
     spin_list_head_t timers;
     uint32_t signal;
+    bool terminate_requested;
     /* 文件系统 */
     struct file *files[NR_OPEN_DEFAULT];
     struct dentry *cwd;
@@ -99,6 +100,8 @@ int kernel_thread_link_init(char *name, void *addr,void *arg);
 int sys_waitpid(int pid, int *status);
 /* Returns 0 while a matching child still runs, -1 if none exists. */
 int sys_waitpid_nonblock(int pid, int *status);
+int sys_terminate_child(int pid);
+void task_check_termination(void);
 _Noreturn void sys_exit(int exit_status);
 
 void schedule(void);

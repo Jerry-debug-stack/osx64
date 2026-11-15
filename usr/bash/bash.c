@@ -25,6 +25,7 @@ static int bash_pwd(char* argv[], int length);
 static int bash_ll(char* argv[], int length);
 static int bash_jobs(char* argv[], int length);
 static int bash_wait(char* argv[], int length);
+static int bash_kill(char* argv[], int length);
 
 static shell_function_t functions[] = {
     { "cd", bash_cd },
@@ -36,6 +37,7 @@ static shell_function_t functions[] = {
     { "ll", bash_ll },
     { "jobs", bash_jobs },
     { "wait", bash_wait },
+    { "kill", bash_kill },
     { (void*)0, (void*)0 }
 };
 
@@ -521,6 +523,20 @@ static int wait_job(shell_job_t *job)
     return result;
 }
 
+static int parse_job_id(const char *word)
+{
+    const char *number = word[0] == '%' ? word + 1 : word;
+    int id = 0;
+    if (!*number) return -1;
+    for (; *number; number++) {
+        if (*number < '0' || *number > '9' || id > 214748364 ||
+            (id == 214748364 && *number > '7'))
+            return -1;
+        id = id * 10 + *number - '0';
+    }
+    return id > 0 ? id : -1;
+}
+
 static int bash_wait(char* argv[], int length)
 {
     if (length > 1) {
@@ -534,18 +550,43 @@ static int bash_wait(char* argv[], int length)
             if (jobs[i].id) result = wait_job(&jobs[i]);
         return result;
     }
-    const char *number = argv[0][0] == '%' ? argv[0] + 1 : argv[0];
-    int id = 0;
-    if (!*number) return 2;
-    for (; *number; number++) {
-        if (*number < '0' || *number > '9' || id > 214748364 ||
-            (id == 214748364 && *number > '7'))
-            return 2;
-        id = id * 10 + *number - '0';
-    }
+    int id = parse_job_id(argv[0]);
+    if (id < 0) return 2;
     for (int i = 0; i < SHELL_MAX_JOBS; i++)
         if (jobs[i].id == id) return wait_job(&jobs[i]);
     printf("wait: no such job: %d\n", id);
+    return 1;
+}
+
+static int bash_kill(char* argv[], int length)
+{
+    if (length != 1) {
+        printf("usage: kill job-id\n");
+        return 2;
+    }
+    int id = parse_job_id(argv[0]);
+    if (id < 0) return 2;
+    reap_jobs();
+    for (int i = 0; i < SHELL_MAX_JOBS; i++) {
+        shell_job_t *job = &jobs[i];
+        if (job->id != id) continue;
+        if (job_finished(job)) {
+            printf("kill: job %d already done\n", id);
+            return 1;
+        }
+        int failed = 0;
+        for (int n = 0; n < job->count; n++)
+            if (!job->done[n] && terminate_child(job->pids[n]) < 0)
+                failed = 1;
+        if (failed) {
+            reap_jobs();
+            printf("kill: job %d changed state; check jobs\n", id);
+            return 1;
+        }
+        printf("kill: requested stop for job %d (blocked calls may delay it)\n", id);
+        return 0;
+    }
+    printf("kill: no such job: %d\n", id);
     return 1;
 }
 

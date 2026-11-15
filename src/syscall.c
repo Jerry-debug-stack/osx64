@@ -316,4 +316,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     net_tcp_recv,
     net_tcp_close,
     sys_waitpid_nonblock,
+    sys_terminate_child,
 };

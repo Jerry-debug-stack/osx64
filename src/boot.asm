@@ -27,6 +27,7 @@ extern task_ready
 extern syscall_table
 extern fork_enter
 extern task_switch_complete_exit
+extern task_check_termination
 
 section .multiboot
     align 4
@@ -551,6 +552,9 @@ section .text64high
         ; and BSP timer ticks, so run their C handlers with interrupts enabled.
         sti
         call rax
+        mov r12,rax
+        call task_check_termination
+        mov rax,r12
     .out:
         cli
         pop rbx
@@ -581,9 +585,14 @@ section .text64high
         mov rdi,rsp
         sti
         call fork_enter
+        mov r12,rax
+        call task_check_termination
+        mov rax,r12
         jmp .out
 
     asm_fork_child_back:
+        sti
+        call task_check_termination
         cli
         pop rbx
         mov ds,rbx

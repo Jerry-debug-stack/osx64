@@ -22,6 +22,7 @@ global exit
 global yield
 global waitpid
 global waitpid_nonblock
+global terminate_child
 global sync
 global fork
 global execve
@@ -167,6 +168,11 @@ section .text
 
     waitpid_nonblock:
         mov rax,49
+        int 0x80
+        ret
+
+    terminate_child:
+        mov rax,50
         int 0x80
         ret
 

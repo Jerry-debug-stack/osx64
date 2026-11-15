@@ -138,6 +138,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->is_ker = is_ker;
     new_task->magic = TASK_MAGIC;
     new_task->signal = 0;
+    new_task->terminate_requested = false;
     new_task->state = TASK_STATE_READY;
     new_task->exit_complete = false;
     new_task->ticks = DEFUALT_TICKS;
@@ -438,6 +439,35 @@ int sys_waitpid(int pid, int *status)
 int sys_waitpid_nonblock(int pid, int *status)
 {
     return waitpid_impl(pid, status, true);
+}
+
+/* A parent may request termination only for its own user child. The target
+ * exits at a syscall return, after releasing any locks held by that call. */
+int sys_terminate_child(int pid)
+{
+    if (pid <= 0)
+        return -1;
+    pcb_t *parent = get_current();
+    spin_lock(&parent->childs.lock);
+    list_head_t *entry;
+    list_for_each(entry, &parent->childs.list) {
+        pcb_t *child = container_of(entry, pcb_t, child_list_item);
+        if (child->pid == pid && !child->is_ker && !child->exit_complete) {
+            __atomic_store_n(&child->terminate_requested, true, __ATOMIC_RELEASE);
+            spin_unlock(&parent->childs.lock);
+            return 0;
+        }
+    }
+    spin_unlock(&parent->childs.lock);
+    return -1;
+}
+
+void task_check_termination(void)
+{
+    pcb_t *task = get_current();
+    if (!task->is_ker &&
+        __atomic_load_n(&task->terminate_requested, __ATOMIC_ACQUIRE))
+        sys_exit(143);
 }
 
 pcb_t *get_current(void){
