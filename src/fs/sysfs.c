@@ -10,7 +10,7 @@ extern GLOBAL_CPU *cpus;
 extern MM_MANAGER mm;
 
 typedef struct sysfs_attr {
-    char text[32];
+    char text[64];
     block_device_t *state_device;
 } sysfs_attr_t;
 
@@ -327,6 +327,24 @@ int sysfs_block_register_locked(block_device_t *dev)
     sysfs_decimal(number, dev->total_blocks);
     if (!sysfs_add_text_locked(dir, "blocks", number))
         goto rollback;
+    if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_AHCI) {
+        if (!sysfs_add_text_locked(dir, "bus", "ahci\n"))
+            goto rollback;
+        if (dev->model[0]) {
+            char model[sizeof(dev->model) + 2];
+            size_t length = strlen(dev->model);
+            memcpy(model, dev->model, length);
+            model[length++] = '\n';
+            model[length] = 0;
+            if (!sysfs_add_text_locked(dir, "model", model))
+                goto rollback;
+        }
+        if (dev->link_kbps) {
+            sysfs_decimal(number, dev->link_kbps);
+            if (!sysfs_add_text_locked(dir, "link_kbps", number))
+                goto rollback;
+        }
+    }
     if (!sysfs_add_state_locked(dir, dev))
         goto rollback;
     return 0;

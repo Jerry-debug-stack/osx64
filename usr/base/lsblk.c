@@ -20,8 +20,9 @@ static int decimal(const char *text, uint64_t *value)
 
 int main(char *argv[])
 {
-    if (argv && argv[0]) {
-        printf("usage: lsblk\n");
+    int identity = argv && argv[0] && strcmp(argv[0], "-i") == 0;
+    if (argv && argv[0] && (!identity || argv[1])) {
+        printf("usage: lsblk [-i]\n");
         exit(1);
     }
     int fd = open("/sys/block", O_RDONLY | O_DIRECTORY, 0);
@@ -29,7 +30,10 @@ int main(char *argv[])
         printf("lsblk: /sys/block unavailable\n");
         exit(1);
     }
-    printf("NAME LOGICAL_BYTES BLOCKS SIZE_BYTES STATE\n");
+    if (identity)
+        printf("NAME BUS LINK_KBPS MODEL\n");
+    else
+        printf("NAME LOGICAL_BYTES BLOCKS SIZE_BYTES STATE\n");
     int status = 0;
     char name[64], dir[96], block_size[32], blocks[32], state[32];
     for (;;) {
@@ -37,6 +41,17 @@ int main(char *argv[])
         if (next == 0) break;
         if (next < 0) { status = 1; break; }
         u_format(dir, sizeof(dir), "/sys/block/%s", name);
+        if (identity) {
+            char bus[16], link[32], model[64];
+            if (sysinfo_read_attr(dir, "bus", bus, sizeof(bus)))
+                strcpy(bus, "-");
+            if (sysinfo_read_attr(dir, "link_kbps", link, sizeof(link)))
+                strcpy(link, "-");
+            if (sysinfo_read_attr(dir, "model", model, sizeof(model)))
+                strcpy(model, "-");
+            printf("%s %s %s %s\n", name, bus, link, model);
+            continue;
+        }
         if (sysinfo_read_attr(dir, "logical_block_bytes", block_size,
                               sizeof(block_size)) ||
             sysinfo_read_attr(dir, "blocks", blocks, sizeof(blocks)) ||

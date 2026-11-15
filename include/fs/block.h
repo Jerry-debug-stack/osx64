@@ -21,6 +21,11 @@ enum block_device_state {
     BLOCK_OFFLINE = 2,
 };
 
+enum block_bus {
+    BLOCK_BUS_UNKNOWN = 0,
+    BLOCK_BUS_AHCI,
+};
+
 typedef struct block_device {
     uint64_t id;
     enum block_device_type type;
@@ -28,6 +33,11 @@ typedef struct block_device {
     void *private_data;
     uint64_t block_size;
     uint64_t total_blocks;
+    /* Identity is captured at enumeration, before the disk is published.
+     * link_kbps is the negotiated signaling rate, not measured throughput. */
+    enum block_bus bus;
+    uint32_t link_kbps;
+    char model[41];
     uint32_t state;           // 仅通过原子操作访问；0 初始化即为 ONLINE
     uint32_t in_flight_io;    // I/O 门控内的请求数，含复查 state 前的请求
     uint64_t writes_completed; // 完成的整盘/分区写入尝试，含可能部分写入的失败请求
