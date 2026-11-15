@@ -93,13 +93,17 @@
 #define EHCI_PORTSC_WKDSCNNT_E       (1 << 21)  // Wake on Disconnect Enable
 #define EHCI_PORTSC_WKOC_E           (1 << 22)  // Wake on Overcurrent Enable
 
-// 队列元素描述符（qTD） - 32 字节
+/* qTD-64: the five upper buffer pointers are read when HCCPARAMS.AC64=1.
+ * Keep a 64-byte stride so every qTD remains 32-byte aligned. */
 typedef struct ehci_qtd {
     uint32_t next_qtd;          // 下一 qTD 指针（物理地址，低 5 位保留，必须为 0）
     uint32_t alt_next_qtd;      // 交替下一 qTD 指针（用于错误重试）
     volatile uint32_t token;    // 控制器异步更新状态；每次轮询都须重读
     uint32_t buffer[5];         // 缓冲区指针数组（每个指针指向一个物理页，最多 5 页）
-} __attribute__((packed)) ehci_qtd_t;
+    uint32_t buffer_hi[5];      // 64-bit HC reads these even for DMA32 pages
+    uint32_t reserved[3];
+} __attribute__((packed, aligned(32))) ehci_qtd_t;
+_Static_assert(sizeof(ehci_qtd_t) == 64, "EHCI qTD stride");
 
 // qTD 令牌（token）字段的位定义
 #define EHCI_QTD_STATUS_MASK    0xFF        // 状态字节（低 8 位）

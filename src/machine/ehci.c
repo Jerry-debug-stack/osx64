@@ -1420,8 +1420,12 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
         kfree(dev);
         return NULL;
     }
-    wb_printf("[ EHCI  ] assigning address %d on root port %d\n",
-              dev->address, port);
+    if (parent)
+        wb_printf("[ EHCI  ] assigning address %d below Hub %d port %d\n",
+                  dev->address, parent->address, port);
+    else
+        wb_printf("[ EHCI  ] assigning address %d on root port %d\n",
+                  dev->address, port);
     setup[0] = 0x00;                       // OUT
     setup[1] = USB_REQ_SET_ADDRESS;
     setup[2] = dev->address;
@@ -1964,6 +1968,7 @@ static int ehci_scan_hub(struct ehci_device *hub, unsigned depth,
             hub->hub_retry_after[port - 1] = 0;
             continue;
         }
+        mdelay(10); /* TRSTRCY: reset recovery before address-zero traffic. */
         struct ehci_device *child = ehci_enumerate_device(
             hub->hc, hub, port, EHCI_SPEED_HIGH);
         if (!child) continue;
@@ -2177,6 +2182,31 @@ static bool ehci_poll_hub_local_status(struct ehci_device *hub, uint64_t now)
     return true;
 }
 
+/* A port may report a short disconnect just after reset (including the
+ * Panther Point RMH erratum). Retry only if it comes back, and only once. */
+static bool ehci_hub_reconnected_after_failure(struct ehci_device *hub,
+                                                uint8_t port)
+{
+    uint16_t status, change;
+    if (ehci_hub_port_status(hub, port, &status, &change) != 0 ||
+        ((status & USB_HUB_PORT_CONNECTION) &&
+         !(change & USB_HUB_PORT_CONNECTION)))
+        return false;
+    for (int attempt = 0; attempt < 50; attempt++) {
+        if ((status & (USB_HUB_PORT_CONNECTION | USB_HUB_PORT_POWER)) ==
+            (USB_HUB_PORT_CONNECTION | USB_HUB_PORT_POWER) &&
+            !(status & USB_HUB_PORT_OVER_CURRENT)) {
+            return !(change & USB_HUB_PORT_CONNECTION) ||
+                   ehci_hub_feature(hub, port, USB_HUB_REQ_CLEAR_FEATURE,
+                                      USB_HUB_FEAT_C_CONNECTION) == 0;
+        }
+        mdelay(10);
+        if (ehci_hub_port_status(hub, port, &status, &change) != 0)
+            return false;
+    }
+    return false;
+}
+
 static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
                           bool allow_attach)
 {
@@ -2200,7 +2230,9 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
     bool was_polling = hub->hub_status_polling;
     uint8_t bitmap[USB_HUB_BITMAP_BYTES] = {0};
     uint8_t length = (hub->hub_ports + 1 + 7) / 8;
-    int changed = (ehci_hub_uncertain(hub) ||
+    /* A manual scan needs the current port state, regardless of whether the
+     * Hub interrupt IN request is still pending or has just completed. */
+    int changed = (allow_attach || ehci_hub_uncertain(hub) ||
                    (was_polling && !fallback_due)) ? -2 :
                   ehci_hub_status_once(hub, bitmap, length);
     if (changed == -3 && !was_polling)
@@ -2300,6 +2332,8 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
             hub->hub_retry_after[index] = 0;
             continue;
         }
+        unsigned reconnect_retry = 0;
+retry_hub_port:
         hub->hub_retry_after[index] = now + CLOCK_FREQ;
         mdelay(100);
         if (ehci_hub_port_status(hub, port, &status, &change) != 0 ||
@@ -2345,9 +2379,19 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
             continue;
         }
 
+        mdelay(10); /* TRSTRCY: reset recovery before address-zero traffic. */
         struct ehci_device *child = ehci_enumerate_device(
             hub->hc, hub, port, EHCI_SPEED_HIGH);
-        if (!child) continue;
+        if (!child) {
+            if (!reconnect_retry &&
+                ehci_hub_reconnected_after_failure(hub, port)) {
+                reconnect_retry = 1;
+                wb_printf("[ EHCI  ] Hub %d port %d reconnected; retrying reset once\n",
+                          hub->address, port);
+                goto retry_hub_port;
+            }
+            continue;
+        }
         hub->children[index] = child;
         hub->hub_retry_after[index] = 0;
         ehci_attach_device(child, depth + 1, true);
@@ -2924,10 +2968,10 @@ static int ehci_build_request(ehci_request_t *req) {
         struct ehci_qtd *qtd_data = NULL;
         struct ehci_qtd *qtd_status;
 
-        int offset = 32;  // 下一个 qTD 的偏移（32 字节对齐）
+        int offset = sizeof(ehci_qtd_t);
         if (len > 0) {
             qtd_data = (struct ehci_qtd *)(vir_mem + offset);
-            offset += 32;
+            offset += sizeof(ehci_qtd_t);
         }
         qtd_status = (struct ehci_qtd *)(vir_mem + offset);
 
@@ -2941,7 +2985,7 @@ static int ehci_build_request(ehci_request_t *req) {
         }
         // 其余 buffer 保持 0
         // 链接：指向下一个 qTD（若有数据则指向 data，否则指向 status）
-        qtd_setup->next_qtd = (len > 0) ? (uint32_t)(phy_mem + 32) : (uint32_t)(phy_mem + offset);//EHCI_PTR_TERM;//
+        qtd_setup->next_qtd = (uint32_t)(phy_mem + sizeof(ehci_qtd_t));
         qtd_setup->alt_next_qtd = EHCI_PTR_TERM;
 
         // ---- 2. 数据阶段 qTD（如果有） ----
@@ -3023,7 +3067,7 @@ static int ehci_build_request(ehci_request_t *req) {
         int short_stop = dir && data_packet_count;
         int total_qtd = 1 + data_packet_count + 1 + short_stop;
         // CBW + DATA + CSW + (Bulk IN short-packet stop)
-        int total_size = total_qtd * 32;                 // 每个 qTD 32 字节
+        int total_size = total_qtd * sizeof(ehci_qtd_t);
         req->page_num = (total_size + 4095) / 4096;      // 所需页数
 
         // 分配物理连续页，并获取虚拟地址
@@ -3059,7 +3103,7 @@ static int ehci_build_request(ehci_request_t *req) {
         req->bulk.phase_info[0].last = qtd_cbw;
         req->bulk.phase_info[0].qh = dev->qh_bulk_out;              // CBW 使用 bulk out 端点
         req->bulk.phase_info[0].qh_phy = dev->qh_bulk_out_phy;
-        offset += 32;
+        offset += sizeof(ehci_qtd_t);
 
         // ---------- 2. DATA 阶段（可能多个 qTD） ----------
         bool toggle = dir ? dev->bulk_in_toggle : dev->bulk_out_toggle;
@@ -3091,7 +3135,8 @@ static int ehci_build_request(ehci_request_t *req) {
             }
             qtd_data->next_qtd = EHCI_PTR_TERM;
             qtd_data->alt_next_qtd = short_stop ?
-                (uint32_t)(phy_mem + (1 + data_packet_count + 1) * 32) :
+                (uint32_t)(phy_mem +
+                           (1 + data_packet_count + 1) * sizeof(ehci_qtd_t)) :
                 EHCI_PTR_TERM;
 
             if (!first_data) first_data = qtd_data;
@@ -3101,7 +3146,7 @@ static int ehci_build_request(ehci_request_t *req) {
             data_remaining -= chunk;
             data_va += chunk;
             toggle = !toggle;                                       // 翻转 toggle
-            offset += 32;
+            offset += sizeof(ehci_qtd_t);
         }
         req->bulk.phase_info[1].head = first_data;
         req->bulk.phase_info[1].last = last_data;
@@ -3119,7 +3164,7 @@ static int ehci_build_request(ehci_request_t *req) {
         req->bulk.phase_info[2].last = qtd_csw;
         req->bulk.phase_info[2].qh = dev->qh_bulk_in;               // CSW 总是使用 bulk in 端点
         req->bulk.phase_info[2].qh_phy = dev->qh_bulk_in_phy;
-        offset += 32;
+        offset += sizeof(ehci_qtd_t);
 
         if (short_stop) {
             /* An inactive qTD makes the HC leave this QH after a short IN.

@@ -18,6 +18,12 @@
 #define XHCI_RESET_TIMEOUT_MS   1000
 #define XHCI_COMMAND_TIMEOUT_MS 1000
 #define XHCI_MMIO_LIMIT_BYTES   65536
+#define XHCI_PANTHER_POINT_PCI_ID 0x1e318086u
+#define XHCI_PANTHER_POINT_USB2PR 0xd0u
+#define XHCI_PANTHER_POINT_USB2PRM 0xd4u
+#define XHCI_PANTHER_POINT_USB3_PSSEN 0xd8u
+#define XHCI_PANTHER_POINT_USB3PRM 0xdcu
+#define XHCI_PANTHER_POINT_PORT_MASK 0xfu
 
 typedef struct xhci_controller_state xhci_controller_state_t;
 typedef struct xhci_port_attachment xhci_port_attachment_t;
@@ -156,6 +162,44 @@ static int xhci_map_through(uint64_t phys, volatile void **mmio,
     *mmio = expanded;
     *mapped_bytes = expanded_bytes;
     return 0;
+}
+
+/* Panther Point firmware may leave switchable ports with EHCI and disable
+ * SuperSpeed terminations. Route only ports that its PCI masks allow. Do this
+ * before either controller enumerates devices, with USB3 enabled first. */
+static void xhci_route_panther_point_ports(uint32_t address)
+{
+    if (read_pcie(address) != XHCI_PANTHER_POINT_PCI_ID) return;
+
+    uint32_t ss_mask =
+        read_pcie(MAKE_PCIE_ADDR_1(address, 0,
+                                  XHCI_PANTHER_POINT_USB3PRM)) &
+        XHCI_PANTHER_POINT_PORT_MASK;
+    uint32_t ss_addr =
+        MAKE_PCIE_ADDR_1(address, 0, XHCI_PANTHER_POINT_USB3_PSSEN);
+    uint32_t ss_before = read_pcie(ss_addr);
+    if (ss_mask)
+        write_pcie(ss_addr, ss_before | ss_mask);
+    uint32_t ss_after = read_pcie(ss_addr);
+
+    uint32_t usb2_mask =
+        read_pcie(MAKE_PCIE_ADDR_1(address, 0,
+                                  XHCI_PANTHER_POINT_USB2PRM)) &
+        XHCI_PANTHER_POINT_PORT_MASK;
+    uint32_t usb2_addr =
+        MAKE_PCIE_ADDR_1(address, 0, XHCI_PANTHER_POINT_USB2PR);
+    uint32_t usb2_before = read_pcie(usb2_addr);
+    if (usb2_mask)
+        write_pcie(usb2_addr, usb2_before | usb2_mask);
+    uint32_t usb2_after = read_pcie(usb2_addr);
+
+    wb_printf("[ xHCI  ] Intel port routing USB3 %#x->%#x mask %#x; "
+              "USB2 %#x->%#x mask %#x\n",
+              ss_before, ss_after, ss_mask,
+              usb2_before, usb2_after, usb2_mask);
+    if (((ss_after & ss_mask) != ss_mask) ||
+        ((usb2_after & usb2_mask) != usb2_mask))
+        wb_printf("[ xHCI  ] some Intel switchable ports stayed disabled\n");
 }
 
 /* The first page contains HCCPARAMS1, but xECP and its linked entries can
@@ -2807,8 +2851,17 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
     } else {
         phase = "USB2 port reset";
         if (xhci_reset_usb2_root_port(mmio, mapped_bytes, caps,
-                                      ports, chosen, &speed) != 0)
+                                      ports, chosen, &speed) != 0) {
+            uint32_t current = xhci_read32(base, port_offset);
+            if (!(current & XHCI_PORT_CCS) ||
+                (current & XHCI_PORT_CSC)) {
+                wb_printf("[ xHCI  ] port %u changed during reset; "
+                          "will retry on scan (PORTSC %#x)\n",
+                          chosen, current);
+                result = 1; /* No Slot exists yet; controller can continue. */
+            }
             goto stop_slot_probe;
+        }
     }
 
     xhci_trb_t enable = {
@@ -3167,6 +3220,8 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
         stage = "BIOS handoff/reset";
         ret = xhci_prepare_controller(mmio, mapped_bytes, &caps);
     }
+    if (ret == 0)
+        xhci_route_panther_point_ports(address);
     if (ret == 0) {
         stage = "MMIO expansion";
         uint64_t end = caps.runtime_offset + XHCI_RT_ERDP + 8u;
