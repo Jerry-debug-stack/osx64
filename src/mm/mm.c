@@ -7,6 +7,23 @@
 /// @brief memory reference table：定义在加载部分的尾部
 extern uint8_t _mrt_start[];
 
+#define BOOT_MODULE_MAX 16
+static MULTIBOOT_MOD_LIST boot_modules[BOOT_MODULE_MAX];
+static char boot_module_names[BOOT_MODULE_MAX][32];
+static uint32_t boot_module_count;
+static uint8_t *mrt_table;
+
+int boot_module_first(uint32_t *start, uint32_t *end)
+{
+    if (boot_module_count != 1 ||
+        strcmp(boot_module_names[0], "osx64-user-update") != 0 ||
+        !start || !end)
+        return -1;
+    *start = boot_modules[0].mod_start;
+    *end = boot_modules[0].mod_end;
+    return 0;
+}
+
 PHYSIC_AREA_ITEM pais[DEFAULT_PAI_NUMBER];
 
 MM_MANAGER mm;
@@ -16,6 +33,7 @@ static void invlpg_tlb(uint64_t addr);
 
 static void get_total_memory(MULTIBOOT_INFO* info);
 static void set_mrt_table(void);
+static void reserve_boot_modules(void);
 static void set_kernel_area(void);
 
 extern void init_slab(void);
@@ -32,6 +50,7 @@ void init_mm(MULTIBOOT_INFO* info)
 
     get_total_memory(info);
     set_mrt_table();
+    reserve_boot_modules();
     set_kernel_area();
     init_slab();
     init_heap();
@@ -86,11 +105,53 @@ static void get_total_memory(MULTIBOOT_INFO* info)
         halt();
     mm.npai = i;
     mm.tpp = mm.hpa >> 12;
+    if (info->flags & MULTIBOOT_INFO_MODS) {
+        if (info->mods_count > BOOT_MODULE_MAX ||
+            (uint64_t)info->mods_addr +
+                (uint64_t)info->mods_count * sizeof(MULTIBOOT_MOD_LIST) >
+                0x20000000UL)
+            halt();
+        MULTIBOOT_MOD_LIST *mods = easy_phy2linear(info->mods_addr);
+        for (uint32_t j = 0; j < info->mods_count; j++) {
+            if (mods[j].mod_end <= mods[j].mod_start ||
+                mods[j].mod_end > mm.hpa)
+                halt();
+            boot_modules[j] = mods[j];
+            if (mods[j].cmdline && mods[j].cmdline < 0x20000000UL) {
+                int terminated = 0;
+                for (uint32_t k = 0; k < sizeof(boot_module_names[j]) - 1 &&
+                     (uint64_t)mods[j].cmdline + k < 0x20000000UL; k++) {
+                    char c = *(char *)easy_phy2linear((uint64_t)mods[j].cmdline + k);
+                    boot_module_names[j][k] = c;
+                    if (!c) { terminated = 1; break; }
+                }
+                if (!terminated) boot_module_names[j][0] = 0;
+            }
+        }
+        boot_module_count = info->mods_count;
+    }
 }
 
 static void set_mrt_table(void)
 {
-    uint64_t table_start = (uint64_t)easy_linear2phy(_mrt_start);
+    uint64_t table_start =
+        ((uint64_t)easy_linear2phy(_mrt_start) + 0xfff) & ~0xfffUL;
+    /* GRUB may place a module immediately after the kernel ELF. Relocate
+     * the MRT only for a real overlap, then reserve other module pages. */
+    for (;;) {
+        uint64_t table_end = (table_start + mm.tpp + 0xfff) & ~0xfffUL;
+        int overlap = 0;
+        for (uint32_t i = 0; i < boot_module_count; i++) {
+            if (boot_modules[i].mod_start < table_end &&
+                boot_modules[i].mod_end > table_start) {
+                table_start = ((uint64_t)boot_modules[i].mod_end + 0xfff) &
+                              ~0xfffUL;
+                overlap = 1;
+                break;
+            }
+        }
+        if (!overlap) break;
+    }
     uint64_t addr = (table_start + mm.tpp + 0xfff) & ~0xfffUL;
     /* The table must fit in boot-mapped, usable RAM before new mappings exist. */
     if (addr > 0x20000000UL)
@@ -102,18 +163,46 @@ static void set_mrt_table(void)
     }
     if (!table_in_ram)
         halt();
-    memset(_mrt_start, 0xff, mm.tpp);
+    mrt_table = easy_phy2linear(table_start);
+    memset(mrt_table, 0xff, mm.tpp);
     for (uint32_t i = 0; i < mm.npai; i++) {
         if (pais[i].epa <= addr) {
             pais[i].fpp = 0;
         } else if (pais[i].spa < addr) {
             pais[i].spa = pais[i].nfpa = addr;
             pais[i].fpp = (pais[i].epa - addr) >> 12;
-            memset(&_mrt_start[addr >> 12], 0, pais[i].fpp);
+            memset(&mrt_table[addr >> 12], 0, pais[i].fpp);
         } else {
-            memset(&_mrt_start[pais[i].spa >> 12], 0, pais[i].fpp);
+            memset(&mrt_table[pais[i].spa >> 12], 0, pais[i].fpp);
         }
         mm.tfpp += pais[i].fpp;
+    }
+}
+
+static void reserve_boot_modules(void)
+{
+    for (uint32_t m = 0; m < boot_module_count; m++) {
+        uint64_t first = (uint64_t)boot_modules[m].mod_start & ~0xfffUL;
+        uint64_t last = ((uint64_t)boot_modules[m].mod_end + 0xfff) & ~0xfffUL;
+        for (uint32_t i = 0; i < mm.npai; i++) {
+            uint64_t start = first > pais[i].spa ? first : pais[i].spa;
+            uint64_t end = last < pais[i].epa ? last : pais[i].epa;
+            for (uint64_t page = start >> 12; start < end; start += 4096, page++) {
+                if (mrt_table[page] == 0) {
+                    mrt_table[page] = 1;
+                    pais[i].fpp--;
+                    mm.tfpp--;
+                }
+            }
+            if (pais[i].fpp &&
+                mrt_table[pais[i].nfpa >> 12] != 0) {
+                uint64_t next = pais[i].nfpa >> 12;
+                while (next < pais[i].epa >> 12 && mrt_table[next] != 0)
+                    next++;
+                if (next == pais[i].epa >> 12) halt();
+                pais[i].nfpa = next << 12;
+            }
+        }
     }
 }
 
@@ -143,11 +232,11 @@ uint64_t alloc_page_4k(void)
     for (uint32_t i = 0; i < mm.npai; i++) {
         if (pais[i].fpp) {
             uint64_t ret = pais[i].nfpa;
-            _mrt_start[ret >> 12]++;
+            mrt_table[ret >> 12]++;
             pais[i].fpp--;
             if (pais[i].fpp) {
                 for (uint64_t j = ret >> 12; j < pais[i].epa >> 12; j++) {
-                    if (!_mrt_start[j]) {
+                    if (!mrt_table[j]) {
                         pais[i].nfpa = j << 12;
                         return ret;
                     }
@@ -172,16 +261,16 @@ static uint64_t __alloc_n_pages_4k_locked(uint32_t n, uint64_t end_addr)
             uint64_t ret;
             uint32_t m = 0;
             for (uint64_t j = pais[i].nfpa >> 12; j < end_page; j++) {
-                if (!_mrt_start[j]) {
+                if (!mrt_table[j]) {
                     if (!m)
                         ret = j;
                     if (++m == n) {
                         for (uint32_t k = 0; k < n; k++)
-                            _mrt_start[ret + k] = 1;
+                            mrt_table[ret + k] = 1;
                         pais[i].fpp -= n;
                         if (pais[i].fpp) {
                             for (uint64_t k = pais[i].nfpa >> 12; k < pais[i].epa >> 12; k++) {
-                                if (!_mrt_start[k]) {
+                                if (!mrt_table[k]) {
                                     pais[i].nfpa = k << 12;
                                     return ret << 12;
                                 }
@@ -230,9 +319,9 @@ uint8_t decrease_reference_page_4k(uint64_t addr)
     if (addr >= mm.hpa)
         halt();
     uint64_t index = addr >> 12;
-    if (_mrt_start[index] == 0xff || !_mrt_start[index])
+    if (mrt_table[index] == 0xff || !mrt_table[index])
         halt();
-    if (--_mrt_start[index] == 0) {
+    if (--mrt_table[index] == 0) {
         for (uint32_t i = 0; i < mm.npai; i++) {
             if (addr >= pais[i].spa && addr < pais[i].epa) {
                 if (pais[i].fpp)
@@ -245,7 +334,7 @@ uint8_t decrease_reference_page_4k(uint64_t addr)
         }
         halt();
     } else
-        return _mrt_start[index];
+        return mrt_table[index];
 }
 
 /// @param type: 0 for kernel 1 for user4k other for out difined

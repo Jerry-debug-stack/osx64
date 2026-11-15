@@ -134,6 +134,22 @@ $(STAGE_P1)/boot/grub/grub.cfg: grub.cfg $(STAGE_READY)
 
 STAGED_FILES := $(STAGE_P1)/boot/kernel.elf $(STAGE_P1)/boot/grub/grub.cfg $(PACKAGE_INSTALLED)
 
+# The PXE module overlays /root/os in RAM during development boots.
+USER_BOOT_BUNDLE := $(USER_PKG_DIR)/boot-bundle-$(PRESET).tar
+$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(PRESET_FILE) $(STAGE_READY)
+	@test -z "$(filter-out $(STAGE_P1)/os/%,$(PACKAGE_INSTALLED))" || { \
+	  echo 'PXE user bundle currently supports only p1/os package files' >&2; exit 1; }
+	@mkdir -p $(dir $@)
+	tar --format=ustar -cf $@.tmp -C $(STAGE_P1) os
+	mv -- $@.tmp $@
+
+.PHONY: user-bundle pxe-stage
+user-bundle: $(USER_BOOT_BUNDLE)
+
+pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) grub.cfg pxe_stage.sh
+	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR to the TFTP root' >&2; exit 2; }
+	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) grub.cfg "$(PXE_DIR)"
+
 $(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
 	@mkdir -p $(dir $@)
 	bash ./makeiso.sh $(STAGE_P1) $(STAGE_P2) $@

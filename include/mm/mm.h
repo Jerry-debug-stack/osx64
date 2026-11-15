@@ -26,6 +26,9 @@ uint64_t alloc_n_pages_4k(uint32_t n);
 uint64_t alloc_n_pages_4k_dma32(uint32_t n);
 void free_n_pages_4k(uint32_t n, uint64_t addr);
 
+/* The single boot payload is retained until init has mounted its RAMFS. */
+int boot_module_first(uint32_t *start, uint32_t *end);
+
 void* kmalloc(uint32_t size);
 void kfree(void* vir_addr);
 
