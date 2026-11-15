@@ -19,7 +19,7 @@
 #define ICMP_ECHO_REPLY 0
 #define ICMP_ECHO_REQUEST 8
 #define TCP_SOCKETS_MAX 8
-#define TCP_RECEIVE_BYTES 4096
+#define TCP_RECEIVE_BYTES 8192
 #define TCP_FIN 0x01
 #define TCP_SYN 0x02
 #define TCP_RST 0x04

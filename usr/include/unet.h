@@ -39,6 +39,6 @@ typedef struct net_interface_info {
  * user write, not the size of one wire segment. */
 #define TCP_MSS_MAX 1460
 #define TCP_SEND_MAX 16384
-#define TCP_RECV_MAX 1460
+#define TCP_RECV_MAX 4096
 
 #endif
