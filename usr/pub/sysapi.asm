@@ -48,6 +48,8 @@ global tcp_connect
 global tcp_send
 global tcp_recv
 global tcp_close
+global tcp_listen
+global tcp_accept
 
 section .text
     bits 64
@@ -173,6 +175,16 @@ section .text
 
     terminate_child:
         mov rax,50
+        int 0x80
+        ret
+
+    tcp_listen:
+        mov rax,51
+        int 0x80
+        ret
+
+    tcp_accept:
+        mov rax,52
         int 0x80
         ret
 

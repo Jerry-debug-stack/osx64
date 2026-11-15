@@ -34,8 +34,8 @@ typedef struct net_interface_info {
 /* A datagram larger than capacity is discarded and recvfrom returns -2. */
 #define UDP_PAYLOAD_MAX 1472
 
-/* Current TCP client sends one segment at a time and accepts one user read
- * of at most TCP_RECV_MAX bytes. It has no listen/accept API yet. */
+/* Current TCP sends one segment at a time and accepts one user read of at
+ * most TCP_RECV_MAX bytes. A listener has one unaccepted connection slot. */
 #define TCP_SEND_MAX 536
 #define TCP_RECV_MAX 1460
 

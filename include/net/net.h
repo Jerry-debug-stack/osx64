@@ -31,6 +31,8 @@ int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                      uint32_t timeout_ms);
 /* Minimal active-open TCP client. One in-flight write per connection. */
 int net_tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
+int net_tcp_listen(uint16_t port);
+int net_tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
 int net_tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 int net_tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
 int net_tcp_close(int fd, uint32_t timeout_ms);
