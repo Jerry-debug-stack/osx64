@@ -97,6 +97,8 @@ int kernel_thread_default(char *name, void *addr,void *arg);
 int kernel_thread_link_init(char *name, void *addr,void *arg);
 
 int sys_waitpid(int pid, int *status);
+/* Returns 0 while a matching child still runs, -1 if none exists. */
+int sys_waitpid_nonblock(int pid, int *status);
 _Noreturn void sys_exit(int exit_status);
 
 void schedule(void);

@@ -379,7 +379,7 @@ _Noreturn void sys_exit(int exit_status){
     schedule_exit(exit_status);
 }
 
-int sys_waitpid(int pid, int *status)
+static int waitpid_impl(int pid, int *status, bool nonblock)
 {
     uint32_t cpu_id = get_logic_cpu_id();
     CPU_ITEM *this_cpu = &cpus->items[cpu_id];
@@ -416,6 +416,11 @@ int sys_waitpid(int pid, int *status)
             io_set_intr(intr);
             return -1;
         }
+        if (nonblock) {
+            spin_unlock(&now_pcb->childs.lock);
+            io_set_intr(intr);
+            return 0;
+        }
         // Hold both locks until this task is on the wait queue. An exiting
         // child cannot mark itself zombie between the scan and the enqueue.
         spin_lock(&now_pcb->wait_queue.lock);
@@ -423,6 +428,16 @@ int sys_waitpid(int pid, int *status)
         sleep_on_locked(&now_pcb->wait_queue);
         io_set_intr(intr);
     }
+}
+
+int sys_waitpid(int pid, int *status)
+{
+    return waitpid_impl(pid, status, false);
+}
+
+int sys_waitpid_nonblock(int pid, int *status)
+{
+    return waitpid_impl(pid, status, true);
 }
 
 pcb_t *get_current(void){

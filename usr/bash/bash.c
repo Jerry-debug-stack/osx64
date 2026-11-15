@@ -23,6 +23,8 @@ static int bash_path(char* argv[], int length);
 static int bash_echo(char* argv[], int length);
 static int bash_pwd(char* argv[], int length);
 static int bash_ll(char* argv[], int length);
+static int bash_jobs(char* argv[], int length);
+static int bash_wait(char* argv[], int length);
 
 static shell_function_t functions[] = {
     { "cd", bash_cd },
@@ -32,15 +34,52 @@ static shell_function_t functions[] = {
     { "echo", bash_echo },
     { "pwd", bash_pwd },
     { "ll", bash_ll },
+    { "jobs", bash_jobs },
+    { "wait", bash_wait },
     { (void*)0, (void*)0 }
 };
 
 static int run_line(shell_line_t *line, int previous_status);
-static int run_pipeline(shell_command_t *commands, int count);
+static int run_pipeline(shell_command_t *commands, int count, int background);
 
 char* non_argv[] = { 0 };
 char name[64];
 static shell_path_t command_path;
+
+#define SHELL_MAX_JOBS 16
+typedef struct shell_job {
+    int id;
+    int count;
+    int pids[SHELL_MAX_COMMANDS];
+    unsigned char done[SHELL_MAX_COMMANDS];
+    int last_status;
+} shell_job_t;
+
+static shell_job_t jobs[SHELL_MAX_JOBS];
+static int next_job_id = 1;
+
+static int job_finished(const shell_job_t *job)
+{
+    for (int i = 0; i < job->count; i++)
+        if (!job->done[i]) return 0;
+    return 1;
+}
+
+static void reap_jobs(void)
+{
+    for (int j = 0; j < SHELL_MAX_JOBS; j++) {
+        shell_job_t *job = &jobs[j];
+        if (!job->id) continue;
+        for (int i = 0; i < job->count; i++) {
+            if (job->done[i]) continue;
+            int status = 1;
+            int pid = waitpid_nonblock(job->pids[i], &status);
+            if (pid == 0) continue;
+            job->done[i] = 1;
+            if (i == job->count - 1) job->last_status = pid < 0 ? 1 : status;
+        }
+    }
+}
 
 static int export_path(void)
 {
@@ -117,6 +156,7 @@ int main(char* argv[])
     int last_status = 0;
     shell_history_t history = {0};
     while (1) {
+        reap_jobs();
         if (interactive) {
             if (getcwd(path, 256) < 0)
                 path[0] = '\0';
@@ -249,9 +289,9 @@ static int run_assignment(shell_command_t *command, int update_command_path)
     return result;
 }
 
-static int run_pipeline(shell_command_t *commands, int count)
+static int run_pipeline(shell_command_t *commands, int count, int background)
 {
-    if (count == 1) {
+    if (!background && count == 1) {
         int assignment = run_assignment(&commands[0], 1);
         if (assignment >= 0) return assignment;
         shell_function_t *builtin = find_builtin(commands[0].argv[0]);
@@ -262,6 +302,25 @@ static int run_pipeline(shell_command_t *commands, int count)
     int started = 0;
     int previous_read = -1;
     int result = 0;
+    int job_slot = -1;
+    if (background) {
+        reap_jobs();
+        for (int i = 0; i < SHELL_MAX_JOBS; i++)
+            if (!jobs[i].id) {
+                job_slot = i;
+                break;
+            }
+        if (job_slot < 0)
+            for (int i = 0; i < SHELL_MAX_JOBS; i++)
+                if (job_finished(&jobs[i])) {
+                    job_slot = i;
+                    break;
+                }
+        if (job_slot < 0) {
+            printf("shell: too many background jobs\n");
+            return 1;
+        }
+    }
     for (int i = 0; i < count; i++) {
         int next[2] = {-1, -1};
         if (i + 1 < count && pipe(next) < 0) {
@@ -271,6 +330,11 @@ static int run_pipeline(shell_command_t *commands, int count)
         }
         int pid = fork();
         if (pid == 0) {
+            if (background && i == 0 && !commands[i].input) {
+                int empty = open("/dev/null", O_RDONLY, 0);
+                if (empty < 0 || dup2(empty, 0) < 0) exit(1);
+                if (empty != 0) close(empty);
+            }
             if (previous_read >= 0 && dup2(previous_read, 0) < 0)
                 exit(1);
             if (next[1] >= 0 && dup2(next[1], 1) < 0)
@@ -307,6 +371,13 @@ static int run_pipeline(shell_command_t *commands, int count)
         pids[started++] = pid;
     }
     if (previous_read >= 0) close(previous_read);
+    if (background && started == count && !result) {
+        shell_job_t *job = &jobs[job_slot];
+        *job = (shell_job_t){.id = next_job_id++, .count = count};
+        for (int i = 0; i < count; i++) job->pids[i] = pids[i];
+        printf("[%d] %d\n", job->id, pids[count - 1]);
+        return 0;
+    }
     for (int i = 0; i < started; i++) {
         int status = 1;
         if (waitpid(pids[i], &status) < 0)
@@ -390,6 +461,7 @@ static int run_line(shell_line_t *line, int previous_status)
                line->commands[end].separator == SHELL_SEP_PIPE)
             end++;
         int execute = connector == SHELL_SEP_SEMI ||
+                      connector == SHELL_SEP_BACKGROUND ||
                       (connector == SHELL_SEP_AND && status == 0) ||
                       (connector == SHELL_SEP_OR && status != 0);
         if (execute) {
@@ -405,13 +477,76 @@ static int run_line(shell_line_t *line, int previous_status)
                 }
             }
             if (execute)
-                status = run_pipeline(line->expanded_commands, end - first + 1);
+                status = run_pipeline(line->expanded_commands, end - first + 1,
+                            line->commands[end].separator == SHELL_SEP_BACKGROUND);
             if (status < 0) status = 1;
         }
         connector = line->commands[end].separator;
         first = end + 1;
     }
     return status;
+}
+
+static int bash_jobs(UNUSED char* argv[], int length)
+{
+    if (length) {
+        printf("usage: jobs\n");
+        return 2;
+    }
+    reap_jobs();
+    for (int i = 0; i < SHELL_MAX_JOBS; i++) {
+        shell_job_t *job = &jobs[i];
+        if (!job->id) continue;
+        if (job_finished(job))
+            printf("[%d] Done (%d) pid %d\n", job->id,
+                   job->last_status, job->pids[job->count - 1]);
+        else
+            printf("[%d] Running pid %d\n", job->id,
+                   job->pids[job->count - 1]);
+    }
+    return 0;
+}
+
+static int wait_job(shell_job_t *job)
+{
+    for (int i = 0; i < job->count; i++) {
+        if (job->done[i]) continue;
+        int status = 1;
+        int pid = waitpid(job->pids[i], &status);
+        job->done[i] = 1;
+        if (i == job->count - 1) job->last_status = pid < 0 ? 1 : status;
+    }
+    int result = job->last_status;
+    job->id = 0;
+    return result;
+}
+
+static int bash_wait(char* argv[], int length)
+{
+    if (length > 1) {
+        printf("usage: wait [job-id]\n");
+        return 2;
+    }
+    reap_jobs();
+    if (!length) {
+        int result = 0;
+        for (int i = 0; i < SHELL_MAX_JOBS; i++)
+            if (jobs[i].id) result = wait_job(&jobs[i]);
+        return result;
+    }
+    const char *number = argv[0][0] == '%' ? argv[0] + 1 : argv[0];
+    int id = 0;
+    if (!*number) return 2;
+    for (; *number; number++) {
+        if (*number < '0' || *number > '9' || id > 214748364 ||
+            (id == 214748364 && *number > '7'))
+            return 2;
+        id = id * 10 + *number - '0';
+    }
+    for (int i = 0; i < SHELL_MAX_JOBS; i++)
+        if (jobs[i].id == id) return wait_job(&jobs[i]);
+    printf("wait: no such job: %d\n", id);
+    return 1;
 }
 
 static int bash_cd(char* argv[], int length)
@@ -524,5 +659,5 @@ static int bash_ll(char* argv[], int length)
         command.argv[2] = argv[0];
         command.argc++;
     }
-    return run_pipeline(&command, 1);
+    return run_pipeline(&command, 1, 0);
 }

@@ -28,6 +28,23 @@ static inline void dentry_free(dentry_t *dentry);
 static void dentry_cache_task(void);
 static uint8_t mount_fs(super_block_t *sb);
 
+static ssize_t null_read(UNUSED file_t *file, UNUSED char *buf,
+                         UNUSED size_t len, UNUSED int64_t *off)
+{
+    return 0;
+}
+
+static ssize_t null_write(UNUSED file_t *file, UNUSED const char *buf,
+                          size_t len, UNUSED int64_t *off)
+{
+    return len;
+}
+
+static file_operations_t null_file_ops = {
+    .read = null_read,
+    .write = null_write,
+};
+
 struct file *vfs_open(const char *path, int flags, int mode);
 ssize_t vfs_read(struct file *file, char *buf, size_t count);
 ssize_t vfs_write(struct file *file, const char *buf, size_t count);
@@ -56,6 +73,9 @@ static inline void init_vfs_mgr(void){
         wb_printf("[  KERNEL PANIC  ] devfs not mounted!\n");
         halt();
     }
+    if (devfs_chr_register("null", 0666, &null_file_ops, NULL,
+                           DENTRY_CHARACTER_DEV, false) != 0)
+        halt();
     sys_mkdir("/sys",0755);
     if (__vfs_mount_locked(NULL, "/sys", FS_TYPE_SYSFS) ||
         sysfs_populate_boot_info()) {

@@ -52,6 +52,8 @@ int getdent(int fd, struct dirent *dirp, unsigned int count);
 _Noreturn void exit(int exit_status);
 void yield(void);
 int waitpid(int pid, int *status);
+/* 0: child still running; positive: reaped PID; -1: no matching child/error. */
+int waitpid_nonblock(int pid, int *status);
 int sync(void);
 int fork(void);
 int execv(const char* path, char* const argv[]);

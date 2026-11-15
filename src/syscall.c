@@ -33,6 +33,7 @@ int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count);
 _Noreturn void sys_exit(int exit_status);
 void sys_yield(void);
 int sys_waitpid(int pid, int *status);
+int sys_waitpid_nonblock(int pid, int *status);
 int sys_sync(void);
 int sys_execv(const char* path, char* const argv[]);
 int sys_reboot(int cmd);
@@ -314,4 +315,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     net_tcp_send,
     net_tcp_recv,
     net_tcp_close,
+    sys_waitpid_nonblock,
 };

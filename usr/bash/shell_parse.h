@@ -17,6 +17,7 @@ enum shell_separator {
     SHELL_SEP_SEMI,
     SHELL_SEP_AND,
     SHELL_SEP_OR,
+    SHELL_SEP_BACKGROUND,
 };
 
 typedef struct shell_command {

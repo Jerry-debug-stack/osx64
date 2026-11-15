@@ -21,6 +21,7 @@ global getdent
 global exit
 global yield
 global waitpid
+global waitpid_nonblock
 global sync
 global fork
 global execve
@@ -161,6 +162,11 @@ section .text
     
     waitpid:
         mov rax,22
+        int 0x80
+        ret
+
+    waitpid_nonblock:
+        mov rax,49
         int 0x80
         ret
 

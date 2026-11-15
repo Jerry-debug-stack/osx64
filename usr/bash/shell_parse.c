@@ -10,6 +10,7 @@
 #define TOK_SEMI 6
 #define TOK_AND 7
 #define TOK_OR 8
+#define TOK_BACKGROUND 9
 
 static int whitespace(char c)
 {
@@ -80,9 +81,8 @@ static int next_token(const char **cursor, shell_line_t *line, char **word)
     if (!*p) { *cursor = p; return TOK_END; }
     if (*p == '<') { *cursor = p + 1; return TOK_IN; }
     if (*p == '&') {
-        if (p[1] != '&') return -1;
-        *cursor = p + 2;
-        return TOK_AND;
+        *cursor = p + (p[1] == '&' ? 2 : 1);
+        return p[1] == '&' ? TOK_AND : TOK_BACKGROUND;
     }
     if (*p == '|') {
         *cursor = p + (p[1] == '|' ? 2 : 1);
@@ -163,17 +163,21 @@ int shell_parse(const char *input, shell_line_t *line)
                 command->append = redirect == TOK_APPEND;
             }
         } else if (token == TOK_PIPE || token == TOK_SEMI ||
-                   token == TOK_AND || token == TOK_OR || token == TOK_END) {
+                   token == TOK_AND || token == TOK_OR ||
+                   token == TOK_BACKGROUND || token == TOK_END) {
             if (!command->argc) return -1;
             command->separator = token == TOK_PIPE ? SHELL_SEP_PIPE :
                                  token == TOK_SEMI ? SHELL_SEP_SEMI :
                                  token == TOK_AND ? SHELL_SEP_AND :
-                                 token == TOK_OR ? SHELL_SEP_OR : SHELL_SEP_END;
+                                 token == TOK_OR ? SHELL_SEP_OR :
+                                 token == TOK_BACKGROUND ? SHELL_SEP_BACKGROUND :
+                                 SHELL_SEP_END;
             line->count++;
             if (token == TOK_END) return 0;
             token = next_token(&cursor, line, &word);
             if (token < 0 || (token == TOK_END &&
-                command->separator != SHELL_SEP_SEMI))
+                command->separator != SHELL_SEP_SEMI &&
+                command->separator != SHELL_SEP_BACKGROUND))
                 return -1;
             if (token == TOK_END) return 0; /* trailing semicolon */
             continue;
