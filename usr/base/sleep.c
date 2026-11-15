@@ -3,7 +3,7 @@
 
 int main(char *argv[])
 {
-    if (!argv || !argv[0] || argv[1]) {
+    if (!argv || !argv[0] || !argv[0][0] || argv[1]) {
         printf("usage: sleep seconds\n");
         return 2;
     }

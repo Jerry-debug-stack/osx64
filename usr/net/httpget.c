@@ -2,6 +2,7 @@
 #include "udns.h"
 #include "uprintf.h"
 #include "ustring.h"
+#include "http_response.h"
 
 static int decimal_port(const char *text, uint16_t *port)
 {
@@ -22,9 +23,14 @@ int main(char *argv[])
 {
     int argc = 0;
     if (argv)
-        while (argc < 5 && argv[argc]) argc++;
+        while (argc < 7 && argv[argc]) argc++;
+    const char *output = NULL;
+    if (argc >= 3 && !strcmp(argv[argc - 2], "-o")) {
+        output = argv[argc - 1];
+        argc -= 2;
+    }
     if (argc < 1 || argc > 4) {
-        printf("usage: httpget hostname|IPv4 [path] [port] [connect-IPv4]\n");
+        printf("usage: httpget hostname|IPv4 [path] [port] [connect-IPv4] [-o file]\n");
         exit(1);
     }
     const char *host = argv[0];
@@ -53,7 +59,7 @@ int main(char *argv[])
     }
     char request[TCP_SEND_MAX];
     int request_bytes = u_format(request, sizeof(request),
-                                 "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                                 "GET %s HTTP/1.1\r\nHost: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
                                  path, host);
     if (request_bytes <= 0 || request_bytes >= (int)sizeof(request) - 1) {
         printf("httpget: request too long\n");
@@ -70,6 +76,8 @@ int main(char *argv[])
         close(fd);
         exit(1);
     }
+    if (output)
+        exit(http_save_response(fd, output) ? 1 : 0);
     char buffer[1024];
     int failed = 0;
     for (;;) {
