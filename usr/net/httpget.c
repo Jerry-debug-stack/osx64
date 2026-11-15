@@ -1,0 +1,85 @@
+#include "sysapi.h"
+#include "udns.h"
+#include "uprintf.h"
+#include "ustring.h"
+
+static int decimal_port(const char *text, uint16_t *port)
+{
+    unsigned value = 0;
+    if (!text || !*text) return -1;
+    for (; *text; text++) {
+        if (*text < '0' || *text > '9' || value > 6553)
+            return -1;
+        value = value * 10 + *text - '0';
+        if (value > 65535) return -1;
+    }
+    if (!value) return -1;
+    *port = value;
+    return 0;
+}
+
+int main(char *argv[])
+{
+    if (!argv || !argv[0] ||
+        (argv[1] && argv[2] && argv[3])) {
+        printf("usage: httpget hostname|IPv4 [path] [port]\n");
+        exit(1);
+    }
+    const char *host = argv[0];
+    const char *path = argv[1] ? argv[1] : "/";
+    uint16_t port = 80;
+    if (argv[2] && decimal_port(argv[2], &port)) {
+        printf("httpget: invalid port\n");
+        exit(1);
+    }
+    if (path[0] != '/' || strchr(host, '\r') || strchr(host, '\n') ||
+        strchr(path, '\r') || strchr(path, '\n')) {
+        printf("httpget: invalid host or path\n");
+        exit(1);
+    }
+    udp_peer_t peer = {.port = port};
+    if (dns_parse_ipv4(host, &peer.ip) &&
+        dns_resolve_ipv4(host, &peer.ip)) {
+        printf("httpget: cannot resolve %s\n", host);
+        exit(1);
+    }
+    char request[TCP_SEND_MAX];
+    int request_bytes = u_format(request, sizeof(request),
+                                 "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                                 path, host);
+    if (request_bytes <= 0 || request_bytes >= (int)sizeof(request) - 1) {
+        printf("httpget: request too long\n");
+        exit(1);
+    }
+    int fd = tcp_connect(&peer, 8000);
+    if (fd < 0) {
+        printf("httpget: connect failed (%d)\n", fd);
+        exit(1);
+    }
+    int result = tcp_send(fd, request, request_bytes, 8000);
+    if (result != request_bytes) {
+        printf("httpget: send failed (%d)\n", result);
+        close(fd);
+        exit(1);
+    }
+    char buffer[1024];
+    int failed = 0;
+    for (;;) {
+        result = tcp_recv(fd, buffer, sizeof(buffer), 8000);
+        if (result == 0) break;
+        if (result < 0) {
+            printf("httpget: receive failed (%d)\n", result);
+            failed = 1;
+            break;
+        }
+        int written = 0;
+        while (written < result) {
+            ssize_t n = write(1, buffer + written, result - written);
+            if (n <= 0) { failed = 1; break; }
+            written += n;
+        }
+        if (failed) break;
+    }
+    if (tcp_close(fd, 3000)) failed = 1;
+    exit(failed ? 1 : 0);
+}
