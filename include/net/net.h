@@ -16,7 +16,8 @@ typedef struct net_device {
     int (*link_up)(void *context);
 } net_device_t;
 
-void net_configure(uint32_t ip);
+/* Zero address/mask/gateway leaves the NIC available for later DHCP. */
+int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway);
 int net_is_configured(void);
 int net_register_device(net_device_t *device);
 void net_receive(const uint8_t *frame, size_t length);

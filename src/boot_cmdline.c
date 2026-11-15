@@ -24,23 +24,24 @@ static bool token_starts_with(const char *text, const char *prefix,
     return true;
 }
 
-static bool extract_net_ip(const char *cmdline, size_t length, uint32_t *ip)
+static bool extract_ipv4_option(const char *cmdline, size_t length,
+                                const char *prefix, size_t prefix_length,
+                                uint32_t *value, bool *found)
 {
-    static const char prefix[] = "net.ip=";
-    *ip = 0;
-    bool found = false;
+    *value = 0;
+    *found = false;
     for (size_t start = 0; start < length;) {
         while (start < length && is_separator(cmdline[start])) start++;
         size_t end = start;
         while (end < length && !is_separator(cmdline[end])) end++;
-        if (end - start >= sizeof(prefix) - 1 &&
-            token_starts_with(cmdline + start, prefix, sizeof(prefix) - 1)) {
-            if (found) return false;
-            found = true;
+        if (end - start >= prefix_length &&
+            token_starts_with(cmdline + start, prefix, prefix_length)) {
+            if (*found) return false;
+            *found = true;
             uint32_t octets[4] = {0};
             size_t part = 0;
             size_t digits = 0;
-            for (size_t at = start + sizeof(prefix) - 1; at < end; at++) {
+            for (size_t at = start + prefix_length; at < end; at++) {
                 char ch = cmdline[at];
                 if (ch == '.') {
                     if (!digits || part == 3) return false;
@@ -54,12 +55,10 @@ static bool extract_net_ip(const char *cmdline, size_t length, uint32_t *ip)
                     return false;
                 }
             }
-            if (part != 3 || !digits || octets[0] == 0 ||
-                octets[0] == 127 || octets[0] >= 224 ||
-                octets[3] == 0 || octets[3] == 255)
+            if (part != 3 || !digits)
                 return false;
-            *ip = (octets[0] << 24) | (octets[1] << 16) |
-                  (octets[2] << 8) | octets[3];
+            *value = (octets[0] << 24) | (octets[1] << 16) |
+                     (octets[2] << 8) | octets[3];
         }
         start = end;
     }
@@ -160,13 +159,24 @@ void parse_cmd_line(MULTIBOOT_INFO *info) {
     size_t length = 0;
     while (length < limit && cmdline[length])
         length++;
-    uint32_t net_ip;
+    uint32_t net_ip, net_mask, net_gateway;
+    bool has_ip, has_mask, has_gateway;
     if (length == limit || !parse_user_source(cmdline, length) ||
-        !extract_net_ip(cmdline, length, &net_ip) ||
-        !extract_root_uuid(cmdline, length, rootuuid, sizeof(rootuuid))) {
-        wb_printf("[ PANIC ] invalid root=UUID, user=, or net.ip= option\n");
+        !extract_ipv4_option(cmdline, length, "net.ip=", 7,
+                             &net_ip, &has_ip) ||
+        !extract_ipv4_option(cmdline, length, "net.mask=", 9,
+                             &net_mask, &has_mask) ||
+        !extract_ipv4_option(cmdline, length, "net.gateway=", 12,
+                             &net_gateway, &has_gateway) ||
+        !extract_root_uuid(cmdline, length, rootuuid, sizeof(rootuuid)) ||
+        (!has_ip && (has_mask || has_gateway))) {
+        wb_printf("[ PANIC ] invalid root=UUID, user=, or net.* option\n");
         halt();
     }
-    net_configure(net_ip);
+    if (net_ip && !has_mask) net_mask = 0xffffff00U;
+    if (net_configure(net_ip, net_mask, net_gateway)) {
+        wb_printf("[ PANIC ] invalid IPv4 address, mask, or gateway\n");
+        halt();
+    }
     wb_printf("[CMDLINE] grub says that root is UUID=%s\n", rootuuid);
 }

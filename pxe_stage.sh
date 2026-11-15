@@ -24,6 +24,8 @@ if [[ -z "$root_uuid" ]]; then
     root_uuid=$(sed -nE 's/.*root=UUID=([0-9a-fA-F-]{36}).*/\1/p' "$source_config" | head -n 1)
 fi
 net_option=$(sed -nE 's/.*(net\.ip=[0-9.]+).*/\1/p' "$source_config" | head -n 1)
+net_mask_option=$(sed -nE 's/.*(net\.mask=[0-9.]+).*/\1/p' "$source_config" | head -n 1)
+net_gateway_option=$(sed -nE 's/.*(net\.gateway=[0-9.]+).*/\1/p' "$source_config" | head -n 1)
 if [[ ! "$root_uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
     echo "No valid PXE root UUID: $root_uuid" >&2
     exit 1
@@ -46,7 +48,7 @@ set default=$default_entry
 menuentry 'osx64 PXE kernel with RAM user bundle' {
     insmod multiboot
     insmod all_video
-    multiboot (tftp)/kernel.elf root=UUID=$root_uuid user=module $net_option
+    multiboot (tftp)/kernel.elf root=UUID=$root_uuid user=module $net_option $net_mask_option $net_gateway_option
     module (tftp)/user-update.tar osx64-user-update
     boot
 }
@@ -54,7 +56,7 @@ menuentry 'osx64 PXE kernel with RAM user bundle' {
 menuentry 'osx64 PXE kernel with installed disk userspace' {
     insmod multiboot
     insmod all_video
-    multiboot (tftp)/kernel.elf root=UUID=$root_uuid $net_option
+    multiboot (tftp)/kernel.elf root=UUID=$root_uuid $net_option $net_mask_option $net_gateway_option
     boot
 }
 EOF

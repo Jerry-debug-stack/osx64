@@ -20,6 +20,8 @@
 
 static net_device_t *active_device;
 static uint32_t local_ip;
+static uint32_t local_mask;
+static uint32_t default_gateway;
 static spinlock_t state_lock;
 static uint32_t cached_ip;
 static uint8_t cached_mac[6];
@@ -120,18 +122,59 @@ static int mac_equal(const uint8_t *a, const uint8_t *b)
     return 1;
 }
 
-static int same_subnet(uint32_t ip)
+static int unicast_ip(uint32_t ip)
 {
-    /* This first stage has a fixed /24 directly connected route only. */
-    return (ip & 0xffffff00U) == (local_ip & 0xffffff00U) &&
-           ip != local_ip && (ip & 255) != 0 && (ip & 255) != 255;
+    uint8_t first = ip >> 24;
+    return first && first != 127 && first < 224;
 }
 
-void net_configure(uint32_t ip)
+static int on_link(uint32_t ip)
 {
+    if (!local_ip || !local_mask || !unicast_ip(ip) || ip == local_ip ||
+        (ip & local_mask) != (local_ip & local_mask))
+        return 0;
+    uint32_t hosts = ~local_mask;
+    return hosts <= 1 || ((ip & hosts) != 0 && (ip & hosts) != hosts);
+}
+
+static int next_hop(uint32_t destination, uint32_t *hop)
+{
+    if (!local_ip || !unicast_ip(destination) || destination == local_ip)
+        return -1;
+    if ((destination & local_mask) == (local_ip & local_mask)) {
+        if (!on_link(destination)) return -1;
+        *hop = destination;
+    } else if (default_gateway) {
+        *hop = default_gateway;
+    } else {
+        return -1;
+    }
+    return 0;
+}
+
+int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
+{
+    if (ip) {
+        if (!unicast_ip(ip) || !mask ||
+            ((~mask & ((~mask) + 1U)) != 0) ||
+            (gateway && (!unicast_ip(gateway) || gateway == ip ||
+                         (gateway & mask) != (ip & mask))))
+            return -1;
+        uint32_t hosts = ~mask;
+        if (hosts > 1 && ((ip & hosts) == 0 || (ip & hosts) == hosts))
+            return -1;
+        if (gateway && hosts > 1 &&
+            ((gateway & hosts) == 0 || (gateway & hosts) == hosts))
+            return -1;
+    } else if (mask || gateway) {
+        return -1;
+    }
     local_ip = ip;
+    local_mask = mask;
+    default_gateway = gateway;
     spin_lock_init(&state_lock);
     spin_lock_init(&udp_lock);
+    return 0;
 }
 
 int net_is_configured(void)
@@ -141,13 +184,17 @@ int net_is_configured(void)
 
 int net_register_device(net_device_t *device)
 {
-    if (!local_ip || !device || !device->send || !device->poll ||
+    if (!device || !device->send || !device->poll ||
         !device->link_up || active_device)
         return -1;
     active_device = device;
-    wb_printf("[  NET  ] IPv4 %d.%d.%d.%d/24 MAC %x:%x:%x:%x:%x:%x\n",
-              (local_ip >> 24) & 255, (local_ip >> 16) & 255,
+    wb_printf("[  NET  ] IPv4 %d.%d.%d.%d mask %d.%d.%d.%d gateway %d.%d.%d.%d MAC %x:%x:%x:%x:%x:%x\n",
+              local_ip >> 24, (local_ip >> 16) & 255,
               (local_ip >> 8) & 255, local_ip & 255,
+              local_mask >> 24, (local_mask >> 16) & 255,
+              (local_mask >> 8) & 255, local_mask & 255,
+              default_gateway >> 24, (default_gateway >> 16) & 255,
+              (default_gateway >> 8) & 255, default_gateway & 255,
               device->mac[0], device->mac[1], device->mac[2],
               device->mac[3], device->mac[4], device->mac[5]);
     return 0;
@@ -191,7 +238,7 @@ static void receive_arp(const uint8_t *frame, size_t length)
     uint16_t operation = be16(arp + 6);
     uint32_t sender = be32(arp + 14);
     uint32_t target = be32(arp + 24);
-    if ((operation != 1 && operation != 2) || !same_subnet(sender) ||
+    if ((operation != 1 && operation != 2) || !on_link(sender) ||
         target != local_ip || !mac_equal(arp + 8, frame + 6))
         return;
     spin_lock(&state_lock);
@@ -245,7 +292,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     uint16_t total = be16(ip + 2);
     if (total < header_bytes || total > length - 14 ||
         (be16(ip + 6) & 0x3fff) != 0 ||
-        be32(ip + 16) != local_ip || !same_subnet(be32(ip + 12)))
+        be32(ip + 16) != local_ip || !unicast_ip(be32(ip + 12)))
         return;
     if (ip[9] == IP_UDP) {
         receive_udp(ip, header_bytes, total);
@@ -369,7 +416,7 @@ int net_udp_open(uint16_t port)
 static int resolve_mac(uint32_t destination, uint8_t mac[6])
 {
     if (!active_device || !active_device->link_up(active_device->context) ||
-        !same_subnet(destination)) return -1;
+        !on_link(destination)) return -1;
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         spin_lock(&state_lock);
@@ -400,7 +447,8 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         !user_buffer_accessible(task->cr3, user_data, length, false))
         return -1;
     udp_peer_t peer = *user_peer;
-    if (!peer.port || !same_subnet(peer.ip)) return -1;
+    uint32_t hop;
+    if (!peer.port || next_hop(peer.ip, &hop)) return -1;
     uint8_t frame[14 + 20 + 8 + UDP_PAYLOAD_MAX] = {0};
     uint8_t *ip = frame + 14;
     uint8_t *udp = ip + 20;
@@ -419,7 +467,7 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     put32(ip + 16, peer.ip);
     put16(ip + 10, checksum(ip, 20));
     uint8_t mac[6];
-    if (resolve_mac(peer.ip, mac)) return -1;
+    if (resolve_mac(hop, mac)) return -1;
     ethernet_header(frame, mac, ETH_IPV4);
     if (active_device->send(active_device->context, frame, 14 + 20 + 8 + length))
         return -1;
@@ -485,8 +533,9 @@ void net_poll_thread(void)
 
 int net_ping(uint32_t destination, uint32_t timeout_ms)
 {
+    uint32_t hop;
     if (!active_device || !active_device->link_up(active_device->context) ||
-        !same_subnet(destination) || !timeout_ms || timeout_ms > 10000)
+        next_hop(destination, &hop) || !timeout_ms || timeout_ms > 10000)
         return -1;
     uint8_t mac[6];
     uint8_t have_mac = 0;
@@ -499,7 +548,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     echo.answered = 0;
     echo.destination = destination;
     echo.identifier = next_identifier++;
-    if (cache_valid && cached_ip == destination) {
+    if (cache_valid && cached_ip == hop) {
         memcpy(mac, cached_mac, 6);
         have_mac = 1;
     }
@@ -508,13 +557,13 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     uint64_t started = hpet_counter_now();
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
     for (unsigned attempt = 0; !have_mac && attempt < 3; attempt++) {
-        send_arp(1, broadcast, destination, NULL);
+        send_arp(1, broadcast, hop, NULL);
         uint64_t retry = hpet_counter_now();
         while (hpet_elapsed_ms(retry, hpet_counter_now()) < 333 &&
                hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
             sys_yield();
             spin_lock(&state_lock);
-            if (cache_valid && cached_ip == destination) {
+            if (cache_valid && cached_ip == hop) {
                 memcpy(mac, cached_mac, 6);
                 have_mac = 1;
             }
