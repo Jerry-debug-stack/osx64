@@ -20,15 +20,17 @@ static int decimal_port(const char *text, uint16_t *port)
 
 int main(char *argv[])
 {
-    if (!argv || !argv[0] ||
-        (argv[1] && argv[2] && argv[3])) {
-        printf("usage: httpget hostname|IPv4 [path] [port]\n");
+    int argc = 0;
+    if (argv)
+        while (argc < 5 && argv[argc]) argc++;
+    if (argc < 1 || argc > 4) {
+        printf("usage: httpget hostname|IPv4 [path] [port] [connect-IPv4]\n");
         exit(1);
     }
     const char *host = argv[0];
-    const char *path = argv[1] ? argv[1] : "/";
+    const char *path = argc >= 2 ? argv[1] : "/";
     uint16_t port = 80;
-    if (argv[2] && decimal_port(argv[2], &port)) {
+    if (argc >= 3 && decimal_port(argv[2], &port)) {
         printf("httpget: invalid port\n");
         exit(1);
     }
@@ -38,7 +40,13 @@ int main(char *argv[])
         exit(1);
     }
     udp_peer_t peer = {.port = port};
-    if (dns_parse_ipv4(host, &peer.ip) &&
+    /* The optional address changes only the TCP destination. Keep the Host
+     * header intact for a local relay or a specific virtual host. */
+    if (argc == 4 && dns_parse_ipv4(argv[3], &peer.ip)) {
+        printf("httpget: invalid connect address\n");
+        exit(1);
+    }
+    if (argc != 4 && dns_parse_ipv4(host, &peer.ip) &&
         dns_resolve_ipv4(host, &peer.ip)) {
         printf("httpget: cannot resolve %s\n", host);
         exit(1);
