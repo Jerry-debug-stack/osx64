@@ -37,17 +37,10 @@ void enumerate_pcie_devices(void)
 {
     init_ahci_mem();
 
-    uint32_t lpc_addr = MAKE_PCIE_ADDR(0, 0x1F, 0, 0);
-    uint32_t pmbase = read_pcie(lpc_addr + 0x40) & 0xFF80; // 获取 PMBASE
-    if (pmbase) {
-        // 读取 SMI_EN
-        uint32_t smi_en = io_indword(pmbase + 0x30);
-        // 禁用 USB Legacy SMI
-        smi_en &= ~((1 << 3) | (1 << 17)); // 关闭 LEGACY_USB_EN 和 LEGACY_USB2_EN
-        io_outdword(pmbase + 0x30, smi_en);
-        // 清除挂起的 USB SMI 状态（如果有）
-        io_outdword(pmbase + 0x34, (1 << 3) | (1 << 17));
-    }
+    /* Let firmware handle each controller's OS-owned request. Disabling the
+     * global legacy USB SMI before the EHCI/xHCI handoff can prevent BIOS
+     * from releasing a controller that booted us from a USB disk. Each host
+     * driver disables its own legacy SMI sources after ownership transfers. */
 
     for (uint16_t bus = 0; bus < 256; bus++)
     {

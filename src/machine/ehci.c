@@ -507,6 +507,8 @@ static int ehci_take_control_from_bios(struct ehci_controller *hc) {
                 }
                 mdelay(1);
             }
+            wb_printf("[ EHCI  ] %d:%d:%d BIOS handoff timeout USBLEGSUP %#x\n",
+                      hc->bus, hc->dev, hc->func, legsup);
             return -1;
         }
         cap = next;
@@ -590,7 +592,9 @@ static int ehci_hw_init(struct ehci_controller *hc) {
         mdelay(1);
     }
     if (timeout <= 0) {
-        // 复位超时
+        wb_printf("[ EHCI  ] %d:%d:%d reset timeout USBCMD %#x\n",
+                  hc->bus, hc->dev, hc->func,
+                  ehci_read32(hc, op_base + EHCI_USBCMD));
         return -1;
     }
 
@@ -617,11 +621,19 @@ static int ehci_hw_init(struct ehci_controller *hc) {
     cmd &= ~EHCI_CMD_INT_THRESH_MASK;
     ehci_write32(hc,op_base + EHCI_USBCMD,cmd);
 
-    if (ehci_wait_running(hc, op_base) != 0)
+    if (ehci_wait_running(hc, op_base) != 0) {
+        wb_printf("[ EHCI  ] %d:%d:%d start failed USBSTS %#x\n",
+                  hc->bus, hc->dev, hc->func,
+                  ehci_read32(hc, op_base + EHCI_USBSTS));
         return ehci_stop_after_failed_start(hc, op_base) == 0 ? -1 : -2;
+    }
 
-    if (ehci_set_periodic_schedule(hc, op_base, 1) != 0)
+    if (ehci_set_periodic_schedule(hc, op_base, 1) != 0) {
+        wb_printf("[ EHCI  ] %d:%d:%d periodic schedule failed USBSTS %#x\n",
+                  hc->bus, hc->dev, hc->func,
+                  ehci_read32(hc, op_base + EHCI_USBSTS));
         return ehci_stop_after_failed_start(hc, op_base) == 0 ? -1 : -2;
+    }
 
     ehci_write32(hc,op_base + EHCI_CONFIGFLAG,EHCI_CFG_FLAG);
     for (int i = 0; i < hc->port_num; i++) {
@@ -638,7 +650,11 @@ static int ehci_hw_init(struct ehci_controller *hc) {
 
 int init_ehci_controller(uint8_t bus, uint8_t dev, uint8_t func) {
     struct ehci_controller *hc = ehci_alloc_controller(bus, dev, func);
-    if (!hc) return -1;
+    if (!hc) {
+        wb_printf("[ EHCI  ] %d:%d:%d controller allocation failed\n",
+                  bus, dev, func);
+        return -1;
+    }
 
     int ret = ehci_hw_init(hc);
     if (ret != 0) {
@@ -651,6 +667,8 @@ int init_ehci_controller(uint8_t bus, uint8_t dev, uint8_t func) {
         free_n_pages_4k(1, hc->periodic_frame_list_phy);
         io_unmap(hc->reg_base, 0x1000);
         kfree(hc);
+        wb_printf("[ EHCI  ] %d:%d:%d hardware initialization failed\n",
+                  bus, dev, func);
         return -1;
     }
 
@@ -1354,15 +1372,16 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
     setup[7] = 0;
 
     memset(buf, 0, sizeof(buf));
+    uint32_t error_token = 0;
     ret = ehci_submit_address_zero(hc, parent, port, speed,
                                    speed == EHCI_SPEED_HIGH ? 64 : 8,
-                                   setup, buf, 8, 1, NULL);
+                                   setup, buf, 8, 1, &error_token);
     uint8_t first_packet_size;
     if (ret != 8 || usb_device_ep0_packet_size(buf, 8,
                                                speed == EHCI_SPEED_HIGH,
                                                &first_packet_size) != 0) {
-        wb_printf("[ EHCI  ] enumeration failed port %d at %s: ret=%d\n",
-                  port, stage, ret);
+        wb_printf("[ EHCI  ] enumeration failed port %d at %s: ret=%d qTD token %#x\n",
+                  port, stage, ret, error_token);
         return NULL;
     }
     max_packet_size = first_packet_size;
@@ -3373,13 +3392,21 @@ void ehci_kernel_thread(void) {
             uint32_t op_base = hc->cap_length;
             uint64_t now = atomic_64_read(&wall_clock_ticks);
             uint32_t controller_status = ehci_read32(hc, op_base + EHCI_USBSTS);
+            uint32_t active_qtd_token = hc->active_req &&
+                    hc->active_req->qtd_head ? hc->active_req->qtd_head->token : 0;
+            uint32_t active_qh_token = hc->active_req &&
+                    hc->active_req->qh ? hc->active_req->qh->token : 0;
             int report_failure = 0;
-            if (controller_status & (EHCI_STS_SYSERR | EHCI_STS_HALTED))
+            const char *failure_cause = NULL;
+            if (controller_status & (EHCI_STS_SYSERR | EHCI_STS_HALTED)) {
+                failure_cause = "controller status";
                 report_failure = ehci_fail_controller(hc, now);
-            else if (hc->retiring_req &&
+            } else if (hc->retiring_req &&
                      usb_hcd_timed_out(hc->retire_started_ticks, now,
-                                       USB_HCD_RETIRE_TIMEOUT_SECONDS * CLOCK_FREQ))
+                                       USB_HCD_RETIRE_TIMEOUT_SECONDS * CLOCK_FREQ)) {
+                failure_cause = "schedule retirement timeout";
                 report_failure = ehci_fail_controller(hc, now);
+            }
             if (hc->failed && !list_empty(&hc->req_queue))
                 ehci_fail_controller(hc, now);
 
@@ -3420,13 +3447,16 @@ void ehci_kernel_thread(void) {
                 ehci_request_t *req = hc->active_req;
                 int complete = 0;
                 if (usb_hcd_timed_out(req->started_ticks, now,
-                                      USB_HCD_REQUEST_TIMEOUT_SECONDS * CLOCK_FREQ))
+                                      USB_HCD_REQUEST_TIMEOUT_SECONDS * CLOCK_FREQ)) {
+                    failure_cause = "request timeout";
                     report_failure = ehci_fail_controller(hc, now);
+                }
                 if (!hc->active_req)
                     goto ehci_request_done;
                 if (req->type == EHCI_REQ_BULK && req->bulk.phase_switching) {
                     int switched = ehci_bulk_phase_transition(hc, req, now);
                     if (switched == -2) {
+                        failure_cause = "bulk phase transition";
                         report_failure = ehci_fail_controller(hc, now);
                     } else if (switched == -1) {
                         req->status = -1;
@@ -3549,8 +3579,22 @@ ehci_request_done:
                 }
             }
             spin_unlock(&hc->lock);
-            if (report_failure)
-                wb_printf("[ EHCI  ] controller failed; waiting for HCHalted before DMA reclaim\n");
+            if (report_failure) {
+                wb_printf("[ EHCI  ] controller failed (%s): USBSTS %#x USBCMD %#x; waiting for HCHalted before DMA reclaim\n",
+                          failure_cause ? failure_cause : "unknown",
+                          controller_status,
+                          ehci_read32(hc, op_base + EHCI_USBCMD));
+                wb_printf("[ EHCI  ] %u:%u:%u PCI cmd/status %#x async %#x period %#x segment %#x QH %#lx qTD %#x overlay %#x\n",
+                          hc->bus, hc->dev, hc->func,
+                          read_pcie(MAKE_PCIE_ADDR_1(
+                              MAKE_PCIE_ADDR(hc->bus, hc->dev, hc->func, 0),
+                              0, STATUS_COMMAND)),
+                          ehci_read32(hc, op_base + EHCI_ASYNCLISTADDR),
+                          ehci_read32(hc, op_base + EHCI_PERIODICLISTBASE),
+                          ehci_read32(hc, op_base + EHCI_CTRLDSSEGMENT),
+                          hc->async_dummy_qh_phy, active_qtd_token,
+                          active_qh_token);
+            }
         }
         sys_yield();
     }

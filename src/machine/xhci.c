@@ -17,6 +17,7 @@
 #define XHCI_HANDOFF_TIMEOUT_MS 1000
 #define XHCI_RESET_TIMEOUT_MS   1000
 #define XHCI_COMMAND_TIMEOUT_MS 1000
+#define XHCI_MMIO_LIMIT_BYTES   65536
 
 typedef struct xhci_controller_state xhci_controller_state_t;
 typedef struct xhci_port_attachment xhci_port_attachment_t;
@@ -141,6 +142,62 @@ static void xhci_write32(volatile uint8_t *mmio, uint32_t offset,
     (void)xhci_read32(mmio, offset);
 }
 
+static int xhci_map_through(uint64_t phys, volatile void **mmio,
+                            size_t *mapped_bytes, uint64_t end)
+{
+    if (end <= *mapped_bytes) return 0;
+    if (end > XHCI_MMIO_LIMIT_BYTES) return -1;
+    size_t expanded_bytes = ((size_t)end + 4095u) & ~4095u;
+    volatile void *expanded =
+        (volatile void *)(uintptr_t)io_remap(phys, expanded_bytes);
+    if (!expanded) return -1;
+    io_unmap((uintptr_t)*mmio, *mapped_bytes);
+    *mmio = expanded;
+    *mapped_bytes = expanded_bytes;
+    return 0;
+}
+
+/* The first page contains HCCPARAMS1, but xECP and its linked entries can
+ * be elsewhere in the BAR. Map only through the entries we actually read. */
+static int xhci_map_extended_caps(uint64_t phys, volatile void **mmio,
+                                  size_t *mapped_bytes)
+{
+    uint32_t hcc1 = xhci_read32(*mmio, XHCI_HCCPARAMS1);
+    uint32_t offset = ((hcc1 >> 16) & 0xffffu) * 4u;
+    if (!offset) return 0;
+
+    for (unsigned cap = 0; cap < 64; cap++) {
+        if (offset < 0x20 ||
+            xhci_map_through(phys, mmio, mapped_bytes,
+                             (uint64_t)offset + 4) != 0) {
+            wb_printf("[ xHCI  ] cannot map xECP %#x (HCCPARAMS1 %#x)\n",
+                      offset, hcc1);
+            return -1;
+        }
+        uint32_t header = xhci_read32(*mmio, offset);
+        uint8_t id = header & 0xff;
+        if (id == 1 || id == 2) {
+            uint32_t required = id == 1 ? 8 : 16;
+            if (xhci_map_through(phys, mmio, mapped_bytes,
+                                 (uint64_t)offset + required) != 0)
+                return -1;
+            if (id == 2) {
+                uint32_t range = xhci_read32(*mmio, offset + 8);
+                uint32_t speed_ids = range >> 28;
+                if (xhci_map_through(phys, mmio, mapped_bytes,
+                                     (uint64_t)offset + 16 + speed_ids * 4) != 0)
+                    return -1;
+            }
+        }
+        uint8_t next = (header >> 8) & 0xff;
+        if (!next) return 0;
+        uint32_t following = offset + (uint32_t)next * 4;
+        if (following <= offset) return -1;
+        offset = following;
+    }
+    return -1;
+}
+
 static void xhci_clear_root_csc(volatile uint8_t *base,
                                 const xhci_caps_t *caps, uint8_t port)
 {
@@ -150,6 +207,43 @@ static void xhci_clear_root_csc(volatile uint8_t *base,
     if (status & XHCI_PORT_CSC)
         xhci_write32(base, offset,
                      (status & XHCI_PORT_NEUTRAL_MASK) | XHCI_PORT_CSC);
+}
+
+static int xhci_wait_usb3_root_port(volatile uint8_t *base,
+                                    uint32_t offset, unsigned port)
+{
+    uint32_t status = 0;
+    for (unsigned attempt = 0; attempt < 2; attempt++) {
+        for (int ms = 0; ms < XHCI_RESET_TIMEOUT_MS; ms++) {
+            status = xhci_read32(base, offset);
+            if ((status & (XHCI_PORT_CCS | XHCI_PORT_PED |
+                           XHCI_PORT_PR | XHCI_PORT_PLS_MASK |
+                           XHCI_PORT_SPEED_MASK)) ==
+                (XHCI_PORT_CCS | XHCI_PORT_PED | (4u << 10))) {
+                if (attempt) {
+                    xhci_write32(base, offset,
+                                 (status & XHCI_PORT_NEUTRAL_MASK) |
+                                 (status & (XHCI_PORT_WRC | XHCI_PORT_PRC)));
+                    wb_printf("[ xHCI  ] USB3 port %u warm reset complete PORTSC %#x\n",
+                              port, status);
+                }
+                return 0;
+            }
+            hpet_udelay(1000);
+        }
+        if (!attempt && (status & (XHCI_PORT_CCS | XHCI_PORT_PP)) ==
+                        (XHCI_PORT_CCS | XHCI_PORT_PP)) {
+            wb_printf("[ xHCI  ] USB3 port %u not ready PORTSC %#x; warm resetting\n",
+                      port, status);
+            xhci_write32(base, offset,
+                         (status & XHCI_PORT_NEUTRAL_MASK) | XHCI_PORT_WPR);
+            continue;
+        }
+        break;
+    }
+    wb_printf("[ xHCI  ] USB3 port %u still not ready PORTSC %#x\n",
+              port, status);
+    return -1;
 }
 
 int xhci_parse_caps(const volatile void *mmio, size_t mapped_bytes,
@@ -201,12 +295,20 @@ static int xhci_take_legacy_ownership(volatile uint8_t *base, size_t mapped)
     if (!offset) return 0; /* no extended capability list */
 
     for (int cap = 0; cap < 64; cap++) {
-        if (offset < 0x20 || offset > mapped - 4) return -1;
+        if (offset < 0x20 || offset > mapped - 4) {
+            wb_printf("[ xHCI  ] invalid xECP offset %#x (HCCPARAMS1 %#x, mapped %#x)\n",
+                      offset, hcc1, (uint32_t)mapped);
+            return -1;
+        }
         uint32_t header = xhci_read32(base, offset);
         uint8_t id = header & 0xff;
         uint8_t next = (header >> 8) & 0xff;
         if (id == 1) { /* USB Legacy Support, xHCI 1.2 §7.1 */
-            if (offset > mapped - 8) return -1;
+            if (offset > mapped - 8) {
+                wb_printf("[ xHCI  ] truncated USBLEGSUP at xECP %#x\n",
+                          offset);
+                return -1;
+            }
             /* BIOS and OS semaphores occupy different bytes. A dword write
              * could overwrite a concurrent BIOS ownership transition. */
             xhci_write8(base, offset + 3,
@@ -222,6 +324,8 @@ static int xhci_take_legacy_ownership(volatile uint8_t *base, size_t mapped)
                 mdelay(1);
             }
             if (!owned) {
+                wb_printf("[ xHCI  ] BIOS handoff timeout USBLEGSUP %#x\n",
+                          xhci_read32(base, offset));
                 xhci_write8(base, offset + 3,
                             xhci_read8(base, offset + 3) & ~1u);
                 return -1;
@@ -235,9 +339,15 @@ static int xhci_take_legacy_ownership(volatile uint8_t *base, size_t mapped)
         }
         if (!next) return 0;
         uint32_t following = offset + (uint32_t)next * 4;
-        if (following <= offset || following > mapped - 4) return -1;
+        if (following <= offset || following > mapped - 4) {
+            wb_printf("[ xHCI  ] invalid xECP link %#x -> %#x (header %#x)\n",
+                      offset, following, header);
+            return -1;
+        }
         offset = following;
     }
+    wb_printf("[ xHCI  ] xECP chain exceeds 64 entries (HCCPARAMS1 %#x)\n",
+              hcc1);
     return -1;
 }
 
@@ -258,7 +368,11 @@ int xhci_prepare_controller(volatile void *mmio, size_t mapped_bytes,
         }
         mdelay(1);
     }
-    if (!ready) return -1;
+    if (!ready) {
+        wb_printf("[ xHCI  ] controller-not-ready timeout USBSTS %#x\n",
+                  xhci_read32(base, op + XHCI_OP_USBSTS));
+        return -1;
+    }
 
     uint32_t cmd = xhci_read32(base, op + XHCI_OP_USBCMD);
     xhci_write32(base, op + XHCI_OP_USBCMD, cmd & ~XHCI_CMD_RUN);
@@ -270,7 +384,11 @@ int xhci_prepare_controller(volatile void *mmio, size_t mapped_bytes,
         }
         mdelay(1);
     }
-    if (!halted) return -1;
+    if (!halted) {
+        wb_printf("[ xHCI  ] halt timeout USBSTS %#x\n",
+                  xhci_read32(base, op + XHCI_OP_USBSTS));
+        return -1;
+    }
     xhci_write32(base, op + XHCI_OP_USBCMD,
                  (cmd & ~XHCI_CMD_RUN) | XHCI_CMD_HCRST);
     for (int ms = 0; ms < XHCI_RESET_TIMEOUT_MS; ms++) {
@@ -282,6 +400,9 @@ int xhci_prepare_controller(volatile void *mmio, size_t mapped_bytes,
             return 0;
         mdelay(1);
     }
+    wb_printf("[ xHCI  ] reset timeout USBCMD %#x USBSTS %#x\n",
+              xhci_read32(base, op + XHCI_OP_USBCMD),
+              xhci_read32(base, op + XHCI_OP_USBSTS));
     return -1;
 }
 
@@ -345,48 +466,71 @@ int xhci_configure_rings(volatile void *mmio, size_t mapped_bytes,
           dma->erst_physical > UINT32_MAX)) ||
         (size_t)caps->cap_length + XHCI_OP_CONFIG + 4 > mapped_bytes ||
         (uint64_t)caps->runtime_offset + XHCI_RT_ERDP + 8 > mapped_bytes ||
-        (uint64_t)caps->doorbell_offset + 4 > mapped_bytes)
+        (uint64_t)caps->doorbell_offset + 4 > mapped_bytes) {
+        wb_printf("[ xHCI  ] ring prerequisites invalid (mapped %#lx, runtime %#x, doorbell %#x)\n",
+                  (uint64_t)mapped_bytes, caps ? caps->runtime_offset : 0,
+                  caps ? caps->doorbell_offset : 0);
         return -1;
+    }
     volatile uint8_t *base = mmio;
     uint32_t status = xhci_read32(base, caps->cap_length + XHCI_OP_USBSTS);
-    if (!(status & XHCI_STS_HALTED) || (status & XHCI_STS_CNR))
+    if (!(status & XHCI_STS_HALTED) || (status & XHCI_STS_CNR)) {
+        wb_printf("[ xHCI  ] rings require halted and ready USBSTS %#x\n",
+                  status);
         return -1;
-    if ((xhci_read_address(base, caps->cap_length + XHCI_OP_DCBAAP,
-                           caps->dma_64bit) & ~63ull) !=
-        dma->dcbaa_physical)
+    }
+    uint64_t observed = xhci_read_address(base,
+                            caps->cap_length + XHCI_OP_DCBAAP,
+                            caps->dma_64bit) & ~63ull;
+    if (observed != dma->dcbaa_physical) {
+        wb_printf("[ xHCI  ] DCBAAP changed: read %#lx expected %#lx\n",
+                  observed, dma->dcbaa_physical);
         return -1;
+    }
 
     uint32_t config_offset = caps->cap_length + XHCI_OP_CONFIG;
     uint32_t config = xhci_read32(base, config_offset);
     xhci_write32(base, config_offset,
                  (config & ~0xffu) | caps->max_slots);
-    if ((xhci_read32(base, config_offset) & 0xffu) != caps->max_slots)
+    uint32_t slots = xhci_read32(base, config_offset) & 0xffu;
+    if (slots != caps->max_slots) {
+        wb_printf("[ xHCI  ] CONFIG readback: slots %u expected %u\n",
+                  slots, caps->max_slots);
         return -1;
+    }
 
     uint32_t crcr = caps->cap_length + XHCI_OP_CRCR;
+    /* CRCR.Command Ring Pointer reads as zero by specification, even after
+     * a successful write. Its first use is checked by the No Op completion. */
     xhci_write_address(base, crcr, dma->command_physical | 1u,
                        caps->dma_64bit);
-    if ((xhci_read_address(base, crcr, caps->dma_64bit) & ~63ull) !=
-        dma->command_physical)
-        return -1; /* RCS reads as zero on compliant controllers. */
 
     uint32_t runtime = caps->runtime_offset;
     xhci_write32(base, runtime + XHCI_RT_ERSTSZ, 1);
-    if ((xhci_read32(base, runtime + XHCI_RT_ERSTSZ) & 0xffffu) != 1)
+    uint32_t erst_size = xhci_read32(base, runtime + XHCI_RT_ERSTSZ) & 0xffffu;
+    if (erst_size != 1) {
+        wb_printf("[ xHCI  ] ERSTSZ readback: %#x expected 1\n", erst_size);
         return -1;
+    }
     xhci_write_address(base, runtime + XHCI_RT_ERDP,
                        dma->event_physical, caps->dma_64bit);
-    if ((xhci_read_address(base, runtime + XHCI_RT_ERDP,
-                           caps->dma_64bit) & ~15ull) !=
-        dma->event_physical)
+    observed = xhci_read_address(base, runtime + XHCI_RT_ERDP,
+                                 caps->dma_64bit) & ~15ull;
+    if (observed != dma->event_physical) {
+        wb_printf("[ xHCI  ] ERDP readback: %#lx expected %#lx\n",
+                  observed, dma->event_physical);
         return -1;
+    }
     /* ERSTBA is last: writing it enables the event-ring state machine. */
     xhci_write_address(base, runtime + XHCI_RT_ERSTBA,
                        dma->erst_physical, caps->dma_64bit);
-    if ((xhci_read_address(base, runtime + XHCI_RT_ERSTBA,
-                           caps->dma_64bit) & ~63ull) !=
-        dma->erst_physical)
+    observed = xhci_read_address(base, runtime + XHCI_RT_ERSTBA,
+                                 caps->dma_64bit) & ~63ull;
+    if (observed != dma->erst_physical) {
+        wb_printf("[ xHCI  ] ERSTBA readback: %#lx expected %#lx\n",
+                  observed, dma->erst_physical);
         return -1;
+    }
     return 0;
 }
 
@@ -1513,6 +1657,25 @@ static int xhci_disk_flush(block_device_t *disk)
                                    &attached->device, attached->slot,
                                    attached->next_tag++, cdb, sizeof(cdb),
                                    NULL, 0, 0);
+    if (result != 0) {
+        wb_printf("[ xHCI  ] SYNCHRONIZE CACHE failed for %s: BOT result %d\n",
+                  disk->name, result);
+        if (result == USB_BOT_COMMAND_FAILED) {
+            uint8_t sense_cdb[6] = {0x03, 0, 0, 0, 18, 0};
+            uint8_t sense[18] = {0};
+            int sense_result = xhci_bot_command(state->mmio, &state->caps,
+                              &state->dma, &attached->device, attached->slot,
+                              attached->next_tag++, sense_cdb,
+                              sizeof(sense_cdb), sense, sizeof(sense), 1);
+            if (sense_result == 0)
+                wb_printf("[ xHCI  ] sense response %#x key %#x ASC %#x ASCQ %#x\n",
+                          sense[0] & 0x7fu, sense[2] & 0x0fu,
+                          sense[12], sense[13]);
+            else
+                wb_printf("[ xHCI  ] REQUEST SENSE failed: BOT result %d\n",
+                          sense_result);
+        }
+    }
     if (result != 0 && result != USB_BOT_COMMAND_FAILED) {
         if ((result == USB_BOT_RESET_REQUIRED ||
              result == XHCI_BULK_STALL || result == XHCI_BOT_CSW_STALL) &&
@@ -2590,7 +2753,13 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
         }
     }
     if (!chosen) return 1;
+    uint32_t port_offset = caps->cap_length + XHCI_OP_PORT_BASE +
+                           (uint32_t)(chosen - 1) * XHCI_OP_PORT_STRIDE;
+    if (ports[chosen].major == 3)
+        wb_printf("[ xHCI  ] USB3 port %d before enumeration PORTSC %#x\n",
+                  chosen, xhci_read32(base, port_offset));
     uint32_t op = caps->cap_length;
+    const char *phase = "controller status";
     uint32_t status = xhci_read32(base, op + XHCI_OP_USBSTS);
     if (status & (XHCI_STS_HSE | XHCI_STS_HCE)) return -1;
     if (status & XHCI_STS_HALTED) {
@@ -2598,10 +2767,17 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
         xhci_write32(base, op + XHCI_OP_USBCMD, cmd | XHCI_CMD_RUN);
     }
     int result = -1;
+    uint8_t slot_id = 0;
+    phase = "controller start";
     if (xhci_wait_halted(base, op, 0) != 0) goto stop_slot_probe;
 
     uint8_t speed = 4;
-    if (ports[chosen].major == 2) {
+    if (ports[chosen].major == 3) {
+        phase = "USB3 port ready";
+        if (xhci_wait_usb3_root_port(base, port_offset, chosen) != 0)
+            goto stop_slot_probe;
+    } else {
+        phase = "USB2 port reset";
         if (xhci_reset_usb2_root_port(mmio, mapped_bytes, caps,
                                       ports, chosen, &speed) != 0)
             goto stop_slot_probe;
@@ -2611,7 +2787,7 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
         .control = (XHCI_TRB_TYPE_ENABLE_SLOT << 10) |
                    ((uint32_t)ports[chosen].slot_type << 16),
     };
-    uint8_t slot_id = 0;
+    phase = "Enable Slot";
     if (xhci_execute_command(base, caps, dma, &enable, &slot_id) != 0 ||
         !slot_id || slot_id > caps->max_slots)
         goto stop_slot_probe;
@@ -2621,6 +2797,7 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
     int hub_ready = 0;
     int hub_seen = 0;
     xhci_probe_result_t found = {.port = chosen, .slot = slot_id};
+    phase = "root device allocation";
     if (xhci_device_alloc_root(caps, pages, chosen, slot_id,
                                speed, device) == 0) {
         dma->dcbaa[slot_id] = device->output_physical;
@@ -2631,8 +2808,14 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
                        ((uint32_t)slot_id << 24),
         };
         uint8_t returned_slot = 0;
-        if (xhci_execute_command(base, caps, dma, &address,
-                                  &returned_slot) == 0 &&
+        uint8_t address_code = 0;
+        if (speed == 4)
+            wb_printf("[ xHCI  ] USB3 port %d before Address Device PORTSC %#x\n",
+                      chosen, xhci_read32(base, port_offset));
+        phase = "Address Device";
+        int address_ret = xhci_execute_command_completion(base, caps, dma,
+                                  &address, &returned_slot, &address_code);
+        if (address_ret == 0 && address_code == XHCI_COMPLETION_SUCCESS &&
             returned_slot == slot_id) {
             clflush_range(device->output, caps->context_bytes);
             addressed = (device->output[3] >> 27) == 2 &&
@@ -2641,6 +2824,7 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
             uint16_t config_bytes = 0;
             uint16_t ep0_packet = speed == 4 ? 9 :
                                   speed == 3 ? 64 : 8;
+            phase = "device descriptor";
             if (addressed &&
                 xhci_device_alloc_data(caps, pages, device) == 0 &&
                 (speed >= 3 ||
@@ -2669,6 +2853,7 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
                     wb_printf("[ xHCI  ] root port %d speed-id %d EP0 %d bytes device %x:%x\n",
                               chosen, speed, ep0_packet,
                               found.vendor, found.product);
+                phase = "configuration descriptor";
                 if (xhci_get_descriptor(base, caps, dma, device, slot_id,
                                         0x0200, 9, &received) == 0 &&
                     received == 9 &&
@@ -2684,6 +2869,7 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
                     if (matched == 0 || matched == -2) {
                         found.config_bytes = config_bytes;
                         described = 1;
+                        phase = "endpoint configuration";
                         if (matched == 0 &&
                             xhci_device_prepare_bot(caps, pages, device,
                                                      chosen, &found.bot) == 0) {
@@ -2706,6 +2892,7 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
                                                             device, slot_id,
                                                             found.bot.configuration) == 0) {
                                     configured = 1;
+                                    phase = "BOT inquiry/capacity";
                                     found.inquiry_ok =
                                         xhci_probe_bot_inquiry(base, caps,
                                                                dma, device,
@@ -2781,6 +2968,11 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
                     }
                 }
             }
+        } else {
+            wb_printf("[ xHCI  ] Address Device ret %d code %u slot %u expected %u input slot %#x EP0 %#x\n",
+                      address_ret, address_code, returned_slot, slot_id,
+                      device->input[caps->context_bytes / 4],
+                      device->input[caps->context_bytes / 2 + 1]);
         }
     }
     int ready = addressed && described && configured &&
@@ -2821,6 +3013,11 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
     }
 
 stop_slot_probe:
+    if (result < 0)
+        wb_printf("[ xHCI  ] port %d slot %d probe failed at %s: USBSTS %#x PORTSC %#x\n",
+                  chosen, slot_id, phase,
+                  xhci_read32(base, op + XHCI_OP_USBSTS),
+                  xhci_read32(base, port_offset));
     xhci_write32(base, op + XHCI_OP_USBCMD,
                  xhci_read32(base, op + XHCI_OP_USBCMD) & ~XHCI_CMD_RUN);
     if (xhci_wait_halted(base, op, 1) != 0) return -2;
@@ -2932,11 +3129,18 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
     volatile void *mmio = (volatile void *)(uintptr_t)io_remap(phys, mapped_bytes);
     if (!mmio) return -1;
     xhci_caps_t caps;
-    int ret = xhci_parse_caps(mmio, 4096, &caps);
+    const char *stage = "capabilities";
+    int ret = xhci_parse_caps(mmio, mapped_bytes, &caps);
     if (ret == 0) {
-        ret = xhci_prepare_controller(mmio, 4096, &caps);
+        stage = "extended capability mapping";
+        ret = xhci_map_extended_caps(phys, &mmio, &mapped_bytes);
     }
     if (ret == 0) {
+        stage = "BIOS handoff/reset";
+        ret = xhci_prepare_controller(mmio, mapped_bytes, &caps);
+    }
+    if (ret == 0) {
+        stage = "MMIO expansion";
         uint64_t end = caps.runtime_offset + XHCI_RT_ERDP + 8u;
         uint64_t doorbell_end = (uint64_t)caps.doorbell_offset +
                                 ((uint64_t)caps.max_slots + 1) * 4;
@@ -2945,24 +3149,16 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
                             XHCI_OP_PORT_BASE +
                             (uint64_t)caps.max_ports * XHCI_OP_PORT_STRIDE;
         if (end < port_end) end = port_end;
-        if (end > 65536) ret = -1;
-        else if (end > mapped_bytes) {
-            size_t expanded_bytes = (end + 4095u) & ~4095u;
-            volatile void *expanded =
-                (volatile void *)(uintptr_t)io_remap(phys, expanded_bytes);
-            if (!expanded) ret = -1;
-            else {
-                io_unmap((uintptr_t)mmio, mapped_bytes);
-                mmio = expanded;
-                mapped_bytes = expanded_bytes;
-            }
-        }
+        if (end > XHCI_MMIO_LIMIT_BYTES) ret = -1;
+        else if (end > mapped_bytes)
+            ret = xhci_map_through(phys, &mmio, &mapped_bytes, end);
     }
     xhci_controller_state_t *state = NULL;
     int unsafe_dma = 0;
     int bus_master_added = 0;
     int retained_state = 0;
     if (ret == 0) {
+        stage = "state allocation";
         state = kmalloc(sizeof(*state));
         if (!state) ret = -1;
     }
@@ -2972,19 +3168,27 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
             .mapped_bytes = mapped_bytes, .caps = caps,
         };
         mutex_init(&state->io_lock);
+        stage = "supported protocols";
         ret = xhci_parse_protocols(mmio, mapped_bytes, &caps,
                                    state->ports);
-        if (ret == 0)
+        if (ret == 0) {
+            stage = "DMA allocation";
             ret = xhci_dma_alloc(&caps, xhci_pages(state), &state->dma);
+        }
         if (ret == 0) state->dma.event_context = state;
-        if (ret == 0)
+        if (ret == 0) {
+            stage = "DCBAA";
             ret = xhci_install_dcbaa(mmio, mapped_bytes, &caps,
                                      state->dma.dcbaa_physical);
-        if (ret == 0)
+        }
+        if (ret == 0) {
+            stage = "rings";
             ret = xhci_configure_rings(mmio, mapped_bytes, &caps,
                                        &state->dma);
+        }
     }
     if (ret == 0) {
+        stage = "PCI bus master";
         uint32_t pci_command =
             read_pcie(MAKE_PCIE_ADDR_1(address, 0, STATUS_COMMAND));
         if (!(pci_command & PCI_CMD_BUS_MASTER)) {
@@ -2997,6 +3201,7 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
             ret = -1;
     }
     if (ret == 0) {
+        stage = "command ring";
         ret = xhci_probe_command_ring(mmio, mapped_bytes, &caps,
                                       &state->dma);
         if (ret == -2) unsafe_dma = 1;
@@ -3009,6 +3214,7 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
                 xhci_clear_root_csc(mmio, &caps, port);
     }
     if (ret == 0) {
+        stage = "port enumeration";
         for (unsigned port = 1; port <= caps.max_ports; port++) {
             if (!state->ports[port].major) continue;
             xhci_probe_new_device(state, port, 1, false);
@@ -3071,8 +3277,8 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
                 kfree(state);
             }
         }
-        wb_printf("[ xHCI  ] %d:%d:%d initialization failed\n",
-                  bus, dev, func);
+        wb_printf("[ xHCI  ] %d:%d:%d initialization failed at %s\n",
+                  bus, dev, func, stage);
     }
     if (ret != 0 && !unsafe_dma && !retained_state) {
         io_unmap((uintptr_t)mmio, mapped_bytes);

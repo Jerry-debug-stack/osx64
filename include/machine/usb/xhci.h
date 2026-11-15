@@ -24,11 +24,14 @@
 #define XHCI_PORT_CCS       (1u << 0)
 #define XHCI_PORT_PED       (1u << 1)
 #define XHCI_PORT_PR        (1u << 4)
+#define XHCI_PORT_PLS_MASK  (0xfu << 5)
 #define XHCI_PORT_PP        (1u << 9)
 #define XHCI_PORT_SPEED_MASK (0xfu << 10)
 #define XHCI_PORT_CSC       (1u << 17)
 #define XHCI_PORT_PEC       (1u << 18)
+#define XHCI_PORT_WRC       (1u << 19)
 #define XHCI_PORT_PRC       (1u << 21)
+#define XHCI_PORT_WPR       (1u << 31)
 /* PORTSC read-only and RWS fields. Excludes reset, strobe and RW1CS bits. */
 #define XHCI_PORT_NEUTRAL_MASK \
     ((1u << 0) | (1u << 3) | (0xfu << 5) | (1u << 9) | \
