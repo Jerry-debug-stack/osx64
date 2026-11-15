@@ -4,6 +4,7 @@
 #include "uprintf.h"
 #include "ustring.h"
 #include "release_select.h"
+#include "archive.h"
 
 #define SOURCE_ROOT "/run/os"
 #define COPY_DEPTH_MAX 16
@@ -223,14 +224,8 @@ static int create_ready(const char *root, const char *id)
     return result;
 }
 
-static int install(void)
+static int new_release(char id[16], char target[80])
 {
-    const char *root = getenv("OS_ROOT");
-    if (!root || strcmp(root, SOURCE_ROOT) != 0) {
-        printf("osctl: boot with user=module before installing\n");
-        return -1;
-    }
-    if (!regular_file(SOURCE_ROOT "/bash")) return -1;
     int store = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
     if (store < 0) {
         if (mkdir(RELEASE_STORE, 0755) != 0) return -1;
@@ -247,10 +242,9 @@ static int install(void)
     }
     close(store);
     if (!candidate) return -1;
-    char id[16], target[80];
     while (candidate) {
         format_id(id, candidate);
-        if (path_join(target, sizeof(target), RELEASE_STORE, id) != 0)
+        if (path_join(target, 80, RELEASE_STORE, id) != 0)
             return -1;
         int fd = open(target, O_RDONLY, 0);
         if (fd < 0) break;
@@ -258,10 +252,46 @@ static int install(void)
         candidate++;
     }
     if (!candidate) return -1;
+    return 0;
+}
+
+static int install(void)
+{
+    const char *root = getenv("OS_ROOT");
+    if (!root || strcmp(root, SOURCE_ROOT) != 0) {
+        printf("osctl: boot with user=module before installing\n");
+        return -1;
+    }
+    if (!regular_file(SOURCE_ROOT "/bash")) return -1;
+    char id[16], target[80];
+    if (new_release(id, target)) return -1;
     printf("osctl: copying %s to %s\n", SOURCE_ROOT, target);
     if (copy_tree(SOURCE_ROOT, target, 0) != 0 || sync() != 0 ||
         create_ready(target, id) != 0 || sync() != 0) {
         printf("osctl: install incomplete; existing selection unchanged\n");
+        return -1;
+    }
+    printf("osctl: installed %s; run 'osctl use %s' to select it\n", id, id);
+    return 0;
+}
+
+static int remove_tree(const char *path, unsigned depth);
+
+static int install_archive(const char *source)
+{
+    if (archive_process(source, NULL, 0) != 0) {
+        printf("osctl: invalid or incomplete archive\n");
+        return -1;
+    }
+    char id[16], target[80];
+    if (new_release(id, target) != 0 || mkdir(target, 0755) != 0)
+        return -1;
+    printf("osctl: extracting %s to %s\n", source, target);
+    if (archive_process(source, target, 1) != 0 || sync() != 0 ||
+        create_ready(target, id) != 0 || sync() != 0) {
+        printf("osctl: install incomplete; existing selection unchanged\n");
+        if (remove_tree(target, 0) != 0)
+            printf("osctl: incomplete directory %s needs removal\n", target);
         return -1;
     }
     printf("osctl: installed %s; run 'osctl use %s' to select it\n", id, id);
@@ -408,20 +438,22 @@ static int remove_release(const char *id)
 int main(char *argv[])
 {
     if (!argv || !argv[0]) {
-        printf("usage: osctl list | status | install | use ID | rollback | remove ID\n");
+        printf("usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
         exit(1);
     }
     int result = -1;
     if (strcmp(argv[0], "list") == 0 && !argv[1]) result = list();
     else if (strcmp(argv[0], "status") == 0 && !argv[1]) result = status();
     else if (strcmp(argv[0], "install") == 0 && !argv[1]) result = install();
+    else if (strcmp(argv[0], "install-archive") == 0 && argv[1] && !argv[2])
+        result = install_archive(argv[1]);
     else if (strcmp(argv[0], "use") == 0 && argv[1] && !argv[2])
         result = select_release(argv[1]);
     else if (strcmp(argv[0], "rollback") == 0 && !argv[1])
         result = rollback();
     else if (strcmp(argv[0], "remove") == 0 && argv[1] && !argv[2])
         result = remove_release(argv[1]);
-    else printf("usage: osctl list | status | install | use ID | rollback | remove ID\n");
+    else printf("usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
     if (result != 0) printf("osctl: operation failed\n");
     exit(result == 0 ? 0 : 1);
 }
