@@ -35,7 +35,8 @@ extern uint64_t *vir_ptable4;
 #define AHCI_RECOVERY_POLL_US 100
 #define AHCI_RECOVERY_POLLS 10000
 #define AHCI_IDENTIFY_POLLS 100000
-#define AHCI_PORT_IRQS ((1U << 0) | (1U << 1) | AHCI_PORT_FATAL_IS)
+#define AHCI_PORT_IRQS ((1U << 0) | AHCI_PORT_FATAL_IS)
+#define AHCI_PORT_PIO_IRQ (1U << 1)
 
 /* No device lock, allocation, or request completion in hard IRQ. The event
  * helper defers the worker wake if this IRQ interrupted a held spinlock. */
@@ -121,6 +122,9 @@ static void ahci_register_device(hba_mem_t *hba, int port_no)
         ahci_discard_device(d);
         return;
     }
+    d->dma_supported = !!(d->identify.capabilities & (1U << 8));
+    wb_printf("[ AHCI  ] port %d ATA %s data commands\n", port_no,
+              d->dma_supported ? "DMA" : "PIO");
     if (ahci_register_block_device(d)) {
         ahci_discard_device(d);
         return;
@@ -166,7 +170,8 @@ void *init_ahci_disk(int pcie_addr)
                 ahci_device_t *dev = &ahci_mgr.dev[i];
                 if (dev->hba != hbamem) continue;
                 dev->port->is = UINT32_MAX;
-                dev->port->ie = AHCI_PORT_IRQS;
+                dev->port->ie = AHCI_PORT_IRQS |
+                                (dev->dma_supported ? 0 : AHCI_PORT_PIO_IRQ);
             }
             hbamem->ghc |= 1U << 1;
             wb_printf("[ AHCI  ] MSI IRQ %d, event-driven completion\n", irq);
@@ -294,7 +299,11 @@ void ahci_kernel_thread(void) {
                 if (ahci_send(
                     dev->port, req->lba, req->count, req->buffer,
                     req->flush ? COMMAND_FLUSH_CACHE_EXT :
-                    req->write ? COMMAND_WRITE_LBA48 : COMMAND_READ_LBA48,
+                    req->write ?
+                        (dev->dma_supported ? COMMAND_WRITE_DMA_LBA48 :
+                                              COMMAND_WRITE_LBA48) :
+                        (dev->dma_supported ? COMMAND_READ_DMA_LBA48 :
+                                              COMMAND_READ_LBA48),
                     req->flush ? 0 : dev->logical_sector_bytes, s, req->cr3
                 ) != 0) {
                     dev->active[s] = NULL;
@@ -516,7 +525,8 @@ int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf,
     hba_cmd_header_t *cmdheader = easy_phy2linear(port->clb | ((uint64_t)port->clbu << 32));
     cmdheader += slot;
     cmdheader->cfl = sizeof(fis_reg_h2d_t) / sizeof(uint32_t); // Command FIS size
-    if (command == COMMAND_WRITE_LBA48)
+    if (command == COMMAND_WRITE_LBA48 ||
+        command == COMMAND_WRITE_DMA_LBA48)
         cmdheader->w = 1;
     else
         cmdheader->w = 0;
