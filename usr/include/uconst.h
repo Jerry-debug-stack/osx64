@@ -70,6 +70,8 @@
 
 #define REBOOT_CMD_POWER_OFF 0
 #define REBOOT_CMD_RESTART 1
+#define REBOOT_CMD_FORCE_RESTART 2
+#define REBOOT_CMD_FORCE_POWER_OFF 3
 
 #ifdef __GNUC__
 #define UNUSED __attribute__((unused))

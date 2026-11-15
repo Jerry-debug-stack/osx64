@@ -228,6 +228,14 @@ static int ehci_submit_control_request_detail(struct ehci_controller *hc,
                                                 void *data, int len, int dir,
                                                 uint32_t *error_token);
 static int ehci_submit_scsi_command(struct ehci_device *dev, uint8_t *cdb, int cdb_len,void *data, int data_len, int dir,ehci_request_t **tmp);
+static int ehci_cache_command(void *context, const uint8_t *cdb,
+                               uint8_t cdb_length, void *data,
+                               uint16_t data_length, int data_in)
+{
+    return ehci_submit_scsi_command(context, (uint8_t *)cdb, cdb_length,
+                                     data, data_length, data_in,
+                                     NULL);
+}
 static int ehci_submit_rw_request(struct ehci_device *dev, int write, uint64_t lba, uint32_t count, void *buffer);
 
 static int ehci_map_data_packet(struct ehci_qtd *qtd, uint64_t va,
@@ -1632,6 +1640,7 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
         ret = -1;
         goto err;
     }
+    dev->cache_policy = usb_scsi_probe_cache(ehci_cache_command, dev);
     return dev;
 
 err:
@@ -1688,8 +1697,15 @@ static int ehci_block_write(struct block_device* dev,uint64_t lba,uint32_t count
 
 static int ehci_block_flush(struct block_device *disk)
 {
-    uint8_t cdb[10] = {0x35}; /* SCSI SYNCHRONIZE CACHE (10), IMMED=0 */
-    return ehci_submit_scsi_command(disk->private_data, cdb, sizeof(cdb),
+    struct ehci_device *dev = disk->private_data;
+    if (dev->cache_policy == USB_SCSI_CACHE_WRITE_THROUGH ||
+        dev->cache_policy == USB_SCSI_CACHE_WCE_DISABLED) return 0;
+    if (dev->cache_policy != USB_SCSI_CACHE_FLUSH10 &&
+        dev->cache_policy != USB_SCSI_CACHE_FLUSH16) return -1;
+    uint8_t cdb[16] = {0};
+    uint8_t length = dev->cache_policy == USB_SCSI_CACHE_FLUSH16 ? 16 : 10;
+    cdb[0] = length == 16 ? 0x91 : 0x35;
+    return ehci_submit_scsi_command(dev, cdb, length,
                                     NULL, 0, 0, NULL) == 0 ? 0 : -1;
 }
 
@@ -1704,8 +1720,11 @@ static int ehci_register_block_device(struct ehci_device *dev)
     bdev->removable_usb = 1;
 
     bdev->read  = ehci_block_read;
-    bdev->write = ehci_block_write;
+    bdev->write = dev->cache_policy == USB_SCSI_CACHE_UNSAFE ?
+                  NULL : ehci_block_write;
     bdev->flush = ehci_block_flush;
+    wb_printf("[ EHCI  ] USB cache policy: %s\n",
+              usb_scsi_cache_policy_name(dev->cache_policy));
 
     if (block_register(bdev,false)) {
         kfree(bdev);

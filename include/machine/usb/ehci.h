@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "machine/usb/config.h"
+#include "machine/usb/bot.h"
 #include "lib/wait_queue.h"
 #include "lib/safelist.h"
 #include "lib/atomic.h"
@@ -383,6 +384,7 @@ typedef struct ehci_device {
     mutex_t bot_lock;
     int bot_reset_required;
     struct block_device *disk;
+    usb_scsi_cache_policy_t cache_policy;
 
 } ehci_device_t;
 

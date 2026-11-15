@@ -6,6 +6,7 @@
 #include "lib/wait_queue.h"
 #include "lib/atomic.h"
 #include "machine/usb/config.h"
+#include "machine/usb/bot.h"
 #include <stdbool.h>
 
 struct block_device;
@@ -211,6 +212,7 @@ typedef struct usb_device {
     uint16_t bulk_in_packet;
     uint16_t bulk_out_packet;
     struct block_device *disk;         // 已发布的 BOT 整盘；离线撤销后清空
+    usb_scsi_cache_policy_t cache_policy;
 
     // 存储设备容量 (简化)
     uint64_t block_count;

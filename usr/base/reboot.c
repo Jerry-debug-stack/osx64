@@ -1,14 +1,20 @@
 #include "sysapi.h"
 #include "uconst.h"
 #include "uprintf.h"
+#include "ustring.h"
 
 int main(char *argv[])
 {
-    if (argv && argv[0]) {
-        printf("reboot\nto restart your computer\n");
+    int force = argv && argv[0] &&
+                (!strcmp(argv[0], "-f") ||
+                 !strcmp(argv[0], "--force")) && !argv[1];
+    if (argv && argv[0] && !force) {
+        printf("usage: reboot [-f|--force]\n");
         exit(1);
     }
-    reboot(REBOOT_CMD_RESTART);
+    if (force)
+        printf("reboot: forcing restart without sync\n");
+    reboot(force ? REBOOT_CMD_FORCE_RESTART : REBOOT_CMD_RESTART);
     printf("reboot failed\n");
     exit(1);
 }

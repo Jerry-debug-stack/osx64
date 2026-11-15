@@ -11,6 +11,25 @@
 /* Host submission/transport failed without a valid CSW; do not request sense. */
 #define USB_BOT_TRANSPORT_FAILED -8
 
+/* Zero is deliberately unsafe: a failed or incomplete probe cannot enable writes. */
+typedef enum {
+    USB_SCSI_CACHE_UNSAFE = 0,
+    USB_SCSI_CACHE_WRITE_THROUGH,
+    USB_SCSI_CACHE_WCE_DISABLED,
+    USB_SCSI_CACHE_FLUSH10,
+    USB_SCSI_CACHE_FLUSH16,
+} usb_scsi_cache_policy_t;
+
+typedef int (*usb_scsi_command_fn)(void *context, const uint8_t *cdb,
+                                    uint8_t cdb_length, void *data,
+                                    uint16_t data_length, int data_in);
+/* MODE SENSE determines WCE. A successful SYNCHRONIZE CACHE with IMMED=0
+ * establishes the flush path; otherwise, if WCE=1, try MODE SELECT to turn
+ * it off and verify by reading the page again before allowing writes. */
+usb_scsi_cache_policy_t usb_scsi_probe_cache(usb_scsi_command_fn command,
+                                               void *context);
+const char *usb_scsi_cache_policy_name(usb_scsi_cache_policy_t policy);
+
 int usb_bot_make_cbw(uint8_t cbw[USB_BOT_CBW_LENGTH], uint32_t tag,
                      uint32_t transfer_length, uint8_t lun, int data_in,
                      const uint8_t *cdb, uint8_t cdb_length);

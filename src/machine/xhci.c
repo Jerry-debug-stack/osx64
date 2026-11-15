@@ -45,6 +45,7 @@ struct xhci_port_attachment {
     uint64_t block_count;
     uint32_t block_size;
     uint32_t next_tag;
+    usb_scsi_cache_policy_t cache_policy;
 };
 
 struct xhci_controller_state {
@@ -1641,10 +1642,29 @@ static int xhci_disk_write(block_device_t *disk, uint64_t lba,
     return xhci_disk_rw(disk, lba, count, (void *)buffer, 1);
 }
 
+/* Probe runs while the controller I/O lock is held, before disk publication. */
+static int xhci_cache_command(void *context, const uint8_t *cdb,
+                               uint8_t cdb_length, void *data,
+                               uint16_t data_length, int data_in)
+{
+    xhci_port_attachment_t *attached = context;
+    xhci_controller_state_t *state = attached->controller;
+    return xhci_bot_command(state->mmio, &state->caps, &state->dma,
+                            &attached->device, attached->slot,
+                            attached->next_tag++, cdb, cdb_length,
+                            data, data_length, data_in);
+}
+
 static int xhci_disk_flush(block_device_t *disk)
 {
     xhci_port_attachment_t *attached = disk->private_data;
     if (!attached) return -1;
+    if (attached->cache_policy == USB_SCSI_CACHE_WRITE_THROUGH ||
+        attached->cache_policy == USB_SCSI_CACHE_WCE_DISABLED)
+        return 0;
+    if (attached->cache_policy != USB_SCSI_CACHE_FLUSH10 &&
+        attached->cache_policy != USB_SCSI_CACHE_FLUSH16)
+        return -1;
     xhci_controller_state_t *state = attached->controller;
     mutex_lock(&state->io_lock);
     if (__atomic_load_n(&attached->failed, __ATOMIC_ACQUIRE) ||
@@ -1652,10 +1672,12 @@ static int xhci_disk_flush(block_device_t *disk)
         mutex_unlock(&state->io_lock);
         return -1;
     }
-    uint8_t cdb[10] = {0x35}; /* SCSI SYNCHRONIZE CACHE (10), IMMED=0 */
+    uint8_t cdb[16] = {0};
+    uint8_t cdb_length = attached->cache_policy == USB_SCSI_CACHE_FLUSH16 ? 16 : 10;
+    cdb[0] = cdb_length == 16 ? 0x91 : 0x35; /* IMMED=0 */
     int result = xhci_bot_command(state->mmio, &state->caps, &state->dma,
                                    &attached->device, attached->slot,
-                                   attached->next_tag++, cdb, sizeof(cdb),
+                                   attached->next_tag++, cdb, cdb_length,
                                    NULL, 0, 0);
     if (result != 0) {
         wb_printf("[ xHCI  ] SYNCHRONIZE CACHE failed for %s: BOT result %d\n",
@@ -1714,8 +1736,11 @@ static int xhci_register_disk(xhci_port_attachment_t *attached)
     disk->block_size = attached->block_size;
     disk->total_blocks = attached->block_count;
     disk->read = xhci_disk_read;
-    disk->write = xhci_disk_write;
+    disk->write = attached->cache_policy == USB_SCSI_CACHE_UNSAFE ?
+                  NULL : xhci_disk_write;
     disk->flush = xhci_disk_flush;
+    wb_printf("[ xHCI  ] USB cache policy: %s\n",
+              usb_scsi_cache_policy_name(attached->cache_policy));
     attached->disk = disk;
     if (block_register(disk, false) != 0) {
         attached->disk = NULL;
@@ -2169,6 +2194,7 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
     if (ready) {
         child->bot = bot;
         child->next_tag = 0x10000;
+        child->cache_policy = usb_scsi_probe_cache(xhci_cache_command, child);
         parent->children[port] = child;
         if (child->device.tt_hub_slot) {
             child->device.clear_tt_bulk = xhci_clear_child_tt_bulk;
@@ -2273,6 +2299,8 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
                 attached->block_count = probe.block_count;
                 attached->block_size = probe.block_size;
                 attached->next_tag = 0x10000;
+                attached->cache_policy = usb_scsi_probe_cache(xhci_cache_command,
+                                                                attached);
                 state->attached[port] = attached;
                 mutex_unlock(&state->io_lock);
                 if (xhci_register_disk(attached) == 0) {

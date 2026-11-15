@@ -41,5 +41,12 @@ int sys_reboot(int cmd)
             return -1;
         system_reboot();
     }
+    else if (cmd == REBOOT_CMD_FORCE_RESTART){
+        /* Explicit recovery path when a device cannot complete sync. */
+        system_reboot();
+    }
+    else if (cmd == REBOOT_CMD_FORCE_POWER_OFF){
+        acpi_shutdown();
+    }
     return -1;
 }
