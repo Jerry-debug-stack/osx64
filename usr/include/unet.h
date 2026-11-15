@@ -34,10 +34,11 @@ typedef struct net_interface_info {
 /* A datagram larger than capacity is discarded and recvfrom returns -2. */
 #define UDP_PAYLOAD_MAX 1472
 
-/* Current TCP sends one segment at a time and accepts one user read of at
- * most TCP_RECV_MAX bytes. A listener binds the configured IPv4 address,
- * has one unaccepted connection slot, and refuses excess SYNs. */
-#define TCP_SEND_MAX 536
+/* TCP advertises an Ethernet-sized MSS and sends at most eight segments
+ * before waiting for their cumulative ACK. TCP_SEND_MAX is the size of one
+ * user write, not the size of one wire segment. */
+#define TCP_MSS_MAX 1460
+#define TCP_SEND_MAX 16384
 #define TCP_RECV_MAX 1460
 
 #endif

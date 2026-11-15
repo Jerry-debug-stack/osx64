@@ -44,7 +44,7 @@ int main(char *argv[])
         int failed = 0;
         uint64_t echoed = 0;
         for (;;) {
-            char bytes[TCP_SEND_MAX];
+            char bytes[TCP_RECV_MAX];
             int size = tcp_recv(fd, bytes, sizeof(bytes), 8000);
             if (size == 0) break;
             if (size < 0 || tcp_send(fd, bytes, size, 8000) != size) {

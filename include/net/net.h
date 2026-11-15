@@ -7,12 +7,15 @@
 
 #define NET_ETH_FRAME_MAX 1514
 
-/* The driver owns its DMA buffers. send() copies a complete Ethernet frame. */
+/* The driver owns its DMA buffers. send() copies a complete Ethernet frame;
+ * a negative return means no frame was queued, so a caller may retry. */
 typedef struct net_device {
     uint8_t mac[6];
     void *context;
     int (*send)(void *context, const uint8_t *frame, size_t length);
-    void (*poll)(void *context);
+    /* Number of RX descriptors retired; the poller uses it to stay awake
+     * briefly while traffic is flowing. */
+    unsigned (*poll)(void *context);
     int (*link_up)(void *context);
 } net_device_t;
 

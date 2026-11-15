@@ -282,7 +282,7 @@ static int e1000e_link_up(void *context)
            (reg_read(dev, REG_TCTL) & TCTL_EN) != 0;
 }
 
-static void e1000e_poll(void *context)
+static unsigned e1000e_poll(void *context)
 {
     e1000e_device_t *dev = context;
     /* PCH2 starts with link down. Enable TX only after PHY link comes up. */
@@ -291,15 +291,17 @@ static void e1000e_poll(void *context)
     if (link && !(tctl & TCTL_EN)) {
         reg_write(dev, REG_TCTL, tctl | TCTL_EN);
         (void)reg_read(dev, REG_TCTL);
-        return; /* Do not queue a frame in the same poll as TX enable. */
+        return 0; /* Do not queue a frame in the same poll as TX enable. */
     } else if (!link && (tctl & TCTL_EN)) {
         reg_write(dev, REG_TCTL, tctl & ~TCTL_EN);
-        return;
+        return 0;
     }
+    unsigned received = 0;
     for (unsigned done = 0; done < E1000_RING_COUNT; done++) {
         volatile e1000_rx_desc_t *desc = &dev->rx_ring[dev->rx_next];
         if (!(desc->status & DESC_DD))
             break;
+        received++;
         uint16_t length = desc->length;
         uint8_t status = desc->status;
         uint8_t errors = desc->errors;
@@ -317,6 +319,7 @@ static void e1000e_poll(void *context)
         dev->rx_next = (dev->rx_next + 1) % E1000_RING_COUNT;
         reg_write(dev, REG_RDT, retired);
     }
+    return received;
 }
 
 int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
