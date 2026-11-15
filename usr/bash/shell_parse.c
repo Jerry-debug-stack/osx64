@@ -8,6 +8,8 @@
 #define TOK_APPEND 4
 #define TOK_PIPE 5
 #define TOK_SEMI 6
+#define TOK_AND 7
+#define TOK_OR 8
 
 static int whitespace(char c)
 {
@@ -19,14 +21,73 @@ static int operator(char c)
     return c == '<' || c == '>' || c == '|' || c == ';' || c == '&';
 }
 
+static int append_byte(shell_line_t *line, char byte)
+{
+    if (byte == SHELL_VAR_START || byte == SHELL_VAR_END ||
+        line->used >= sizeof(line->storage) - 1)
+        return -1;
+    line->storage[line->used++] = byte;
+    return 0;
+}
+
+static int variable_first(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+static int variable_rest(char c)
+{
+    return variable_first(c) || (c >= '0' && c <= '9');
+}
+
+static int append_reference(shell_line_t *line, const char *name, size_t length)
+{
+    if (length + 2 >= sizeof(line->storage) - line->used) return -1;
+    line->storage[line->used++] = SHELL_VAR_START;
+    memcpy(line->storage + line->used, name, length);
+    line->used += length;
+    line->storage[line->used++] = SHELL_VAR_END;
+    return 0;
+}
+
+static int append_dollar(const char **cursor, shell_line_t *line)
+{
+    const char *p = *cursor + 1;
+    if (*p == '?') {
+        if (append_reference(line, p, 1) != 0) return -1;
+        *cursor = p + 1;
+        return 0;
+    }
+    int braced = *p == '{';
+    if (braced) p++;
+    if (!variable_first(*p)) {
+        if (braced || append_byte(line, '$') != 0) return -1;
+        (*cursor)++;
+        return 0;
+    }
+    const char *name = p++;
+    while (variable_rest(*p)) p++;
+    if (braced && *p != '}') return -1;
+    if (append_reference(line, name, (size_t)(p - name)) != 0) return -1;
+    *cursor = p + braced;
+    return 0;
+}
+
 static int next_token(const char **cursor, shell_line_t *line, char **word)
 {
     const char *p = *cursor;
     while (whitespace(*p)) p++;
     if (!*p) { *cursor = p; return TOK_END; }
     if (*p == '<') { *cursor = p + 1; return TOK_IN; }
-    if (*p == '&') return -1;
-    if (*p == '|') { *cursor = p + 1; return TOK_PIPE; }
+    if (*p == '&') {
+        if (p[1] != '&') return -1;
+        *cursor = p + 2;
+        return TOK_AND;
+    }
+    if (*p == '|') {
+        *cursor = p + (p[1] == '|' ? 2 : 1);
+        return p[1] == '|' ? TOK_OR : TOK_PIPE;
+    }
     if (*p == ';') { *cursor = p + 1; return TOK_SEMI; }
     if (*p == '>') {
         *cursor = p + (p[1] == '>' ? 2 : 1);
@@ -39,22 +100,32 @@ static int next_token(const char **cursor, shell_line_t *line, char **word)
             char quote = *p++;
             started = 1;
             while (*p && *p != quote) {
+                int escaped = 0;
                 if (quote == '"' && *p == '\\') {
                     p++;
                     if (!*p) return -1;
+                    escaped = 1;
                 }
-                if (line->used >= SHELL_INPUT_MAX) return -1;
-                line->storage[line->used++] = *p++;
+                if (quote == '"' && *p == '$' && !escaped) {
+                    if (append_dollar(&p, line) != 0) return -1;
+                } else if (append_byte(line, *p++) != 0) {
+                    return -1;
+                }
             }
             if (*p != quote) return -1;
             p++;
         } else {
+            int escaped = 0;
             if (*p == '\\') {
                 p++;
                 if (!*p) return -1;
+                escaped = 1;
             }
-            if (line->used >= SHELL_INPUT_MAX) return -1;
-            line->storage[line->used++] = *p++;
+            if (*p == '$' && !escaped) {
+                if (append_dollar(&p, line) != 0) return -1;
+            } else if (append_byte(line, *p++) != 0) {
+                return -1;
+            }
             started = 1;
         }
     }
@@ -91,14 +162,18 @@ int shell_parse(const char *input, shell_line_t *line)
                 command->output = word;
                 command->append = redirect == TOK_APPEND;
             }
-        } else if (token == TOK_PIPE || token == TOK_SEMI || token == TOK_END) {
+        } else if (token == TOK_PIPE || token == TOK_SEMI ||
+                   token == TOK_AND || token == TOK_OR || token == TOK_END) {
             if (!command->argc) return -1;
-            command->separator = token == TOK_PIPE ? '|' :
-                                 token == TOK_SEMI ? ';' : 0;
+            command->separator = token == TOK_PIPE ? SHELL_SEP_PIPE :
+                                 token == TOK_SEMI ? SHELL_SEP_SEMI :
+                                 token == TOK_AND ? SHELL_SEP_AND :
+                                 token == TOK_OR ? SHELL_SEP_OR : SHELL_SEP_END;
             line->count++;
             if (token == TOK_END) return 0;
             token = next_token(&cursor, line, &word);
-            if (token < 0 || (token == TOK_END && command->separator == '|'))
+            if (token < 0 || (token == TOK_END &&
+                command->separator != SHELL_SEP_SEMI))
                 return -1;
             if (token == TOK_END) return 0; /* trailing semicolon */
             continue;

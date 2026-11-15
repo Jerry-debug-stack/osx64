@@ -35,7 +35,7 @@ static shell_function_t functions[] = {
     { (void*)0, (void*)0 }
 };
 
-static int run_line(shell_line_t *line);
+static int run_line(shell_line_t *line, int previous_status);
 static int run_pipeline(shell_command_t *commands, int count);
 
 char* non_argv[] = { 0 };
@@ -152,7 +152,7 @@ int main(char* argv[])
             printf("syntax error!\n");
             last_status = 1;
         } else {
-            last_status = run_line(line);
+            last_status = run_line(line, last_status);
         }
     }
     if (script_fd >= 0)
@@ -220,9 +220,40 @@ static int run_builtin_parent(shell_command_t *command, shell_function_t *builti
     return ret;
 }
 
+/* A single assignment changes the shell environment. In a pipeline it runs
+ * in the already-forked child, just like any other command in that pipeline. */
+static int run_assignment(shell_command_t *command, int update_command_path)
+{
+    if (command->argc != 1 || command->input || command->output) return -1;
+    char *word = command->argv[0];
+    char *equals = strchr(word, '=');
+    if (!equals || equals == word) return -1;
+    for (char *p = word; p < equals; p++) {
+        int letter = (*p >= 'A' && *p <= 'Z') ||
+                     (*p >= 'a' && *p <= 'z') || *p == '_';
+        int digit = *p >= '0' && *p <= '9';
+        if (!letter && (p == word || !digit)) return -1;
+    }
+    *equals = 0;
+    shell_path_t new_path;
+    int is_path = strcmp(word, "PATH") == 0;
+    int result = 0;
+    if (is_path && update_command_path &&
+        import_path(equals + 1, &new_path) != 0)
+        result = 1;
+    else if (setenv(word, equals + 1, 1) != 0)
+        result = 1;
+    else if (is_path && update_command_path)
+        command_path = new_path;
+    *equals = '=';
+    return result;
+}
+
 static int run_pipeline(shell_command_t *commands, int count)
 {
     if (count == 1) {
+        int assignment = run_assignment(&commands[0], 1);
+        if (assignment >= 0) return assignment;
         shell_function_t *builtin = find_builtin(commands[0].argv[0]);
         if (builtin)
             return run_builtin_parent(&commands[0], builtin);
@@ -252,6 +283,8 @@ static int run_pipeline(shell_command_t *commands, int count)
             if (builtin)
                 exit(builtin->func(commands[i].argv + 1,
                                    commands[i].argc - 1));
+            int assignment = run_assignment(&commands[i], 0);
+            if (assignment >= 0) exit(assignment);
             char resolved[USER_PATH_MAX_BYTES];
             int found = shell_path_resolve(&command_path, commands[i].argv[0],
                                           resolved, sizeof(resolved));
@@ -284,14 +317,98 @@ static int run_pipeline(shell_command_t *commands, int count)
     return result;
 }
 
-static int run_line(shell_line_t *line)
+static int expand_word(shell_line_t *line, const char *source,
+                       int last_status, char **result)
 {
-    int status = 0;
+    if (!source) {
+        *result = NULL;
+        return 0;
+    }
+    size_t start = line->expanded_used;
+    while (*source) {
+        const char *value = NULL;
+        char number[32];
+        if (*source == SHELL_VAR_START) {
+            const char *end = strchr(source + 1, SHELL_VAR_END);
+            if (!end) return -1;
+            if (end == source + 2 && source[1] == '?') {
+                u_format(number, sizeof(number), "%d", last_status);
+                value = number;
+            } else {
+                size_t length = (size_t)(end - source - 1);
+                char name[SHELL_INPUT_MAX + 1];
+                if (!length || length >= sizeof(name)) return -1;
+                memcpy(name, source + 1, length);
+                name[length] = 0;
+                value = getenv(name);
+                if (!value) value = "";
+            }
+            source = end + 1;
+        } else {
+            number[0] = *source++;
+            number[1] = 0;
+            value = number;
+        }
+        size_t length = strlen(value);
+        if (length >= sizeof(line->expanded_storage) - line->expanded_used)
+            return -1;
+        memcpy(line->expanded_storage + line->expanded_used, value, length);
+        line->expanded_used += length;
+    }
+    if (line->expanded_used >= sizeof(line->expanded_storage)) return -1;
+    line->expanded_storage[line->expanded_used++] = 0;
+    *result = line->expanded_storage + start;
+    return 0;
+}
+
+static int expand_command(shell_line_t *line, const shell_command_t *source,
+                          shell_command_t *destination, int last_status)
+{
+    memset(destination, 0, sizeof(*destination));
+    destination->argc = source->argc;
+    destination->append = source->append;
+    destination->separator = source->separator;
+    for (int i = 0; i < source->argc; i++)
+        if (expand_word(line, source->argv[i], last_status,
+                        &destination->argv[i]) != 0)
+            return -1;
+    if (expand_word(line, source->input, last_status,
+                    &destination->input) != 0 ||
+        expand_word(line, source->output, last_status,
+                    &destination->output) != 0)
+        return -1;
+    return 0;
+}
+
+static int run_line(shell_line_t *line, int previous_status)
+{
+    int status = previous_status;
+    int connector = SHELL_SEP_SEMI;
     for (int first = 0; first < line->count;) {
         int end = first;
-        while (end + 1 < line->count && line->commands[end].separator == '|')
+        while (end + 1 < line->count &&
+               line->commands[end].separator == SHELL_SEP_PIPE)
             end++;
-        status = run_pipeline(&line->commands[first], end - first + 1);
+        int execute = connector == SHELL_SEP_SEMI ||
+                      (connector == SHELL_SEP_AND && status == 0) ||
+                      (connector == SHELL_SEP_OR && status != 0);
+        if (execute) {
+            line->expanded_used = 0;
+            for (int i = first; i <= end; i++) {
+                if (expand_command(line, &line->commands[i],
+                                   &line->expanded_commands[i - first],
+                                   status) != 0) {
+                    printf("shell: expanded line too long\n");
+                    status = 1;
+                    execute = 0;
+                    break;
+                }
+            }
+            if (execute)
+                status = run_pipeline(line->expanded_commands, end - first + 1);
+            if (status < 0) status = 1;
+        }
+        connector = line->commands[end].separator;
         first = end + 1;
     }
     return status;
