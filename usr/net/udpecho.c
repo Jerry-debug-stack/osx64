@@ -1,0 +1,54 @@
+#include "sysapi.h"
+#include "uprintf.h"
+#include "unet.h"
+
+static int parse_port(const char *text, uint16_t *port)
+{
+    unsigned value = 0;
+    if (!text || !*text) return -1;
+    for (; *text; text++) {
+        if (*text < '0' || *text > '9' || value > 6553) return -1;
+        value = value * 10 + (unsigned)(*text - '0');
+        if (value > 65535) return -1;
+    }
+    if (!value) return -1;
+    *port = value;
+    return 0;
+}
+
+static int direct_peer(const udp_peer_t *peer)
+{
+    net_interface_info_t info;
+    if (net_get_info(&info) || !info.ipv4.address ||
+        !info.ipv4.netmask) return 0;
+    return (peer->ip & info.ipv4.netmask) ==
+           (info.ipv4.address & info.ipv4.netmask);
+}
+
+int main(char *argv[])
+{
+    uint16_t port;
+    if (!argv || !argv[0] || argv[1] || parse_port(argv[0], &port)) {
+        printf("usage: udpecho port\n");
+        return 2;
+    }
+    int socket = udp_open(port);
+    if (socket < 0) {
+        printf("udpecho: cannot bind port %u\n", port);
+        return 1;
+    }
+    printf("udpecho: listening on port %u (direct subnet only)\n", port);
+    for (;;) {
+        udp_peer_t peer;
+        char bytes[UDP_PAYLOAD_MAX];
+        int size = udp_recvfrom(socket, &peer, bytes, sizeof(bytes), 10000);
+        if (size == -3 || size == -2) continue;
+        if (size < 0) break;
+        if (direct_peer(&peer) &&
+            udp_sendto(socket, &peer, bytes, (size_t)size) != size)
+            printf("udpecho: reply failed\n");
+    }
+    close(socket);
+    printf("udpecho: listener stopped\n");
+    return 1;
+}

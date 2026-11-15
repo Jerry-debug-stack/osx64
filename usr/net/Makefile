@@ -6,3 +6,4 @@ $(eval $(call user_program,resolve,usr/net/resolve.c usr/pub/dns.c,os/resolve,ne
 $(eval $(call user_program,httpget,usr/net/httpget.c usr/net/http_response.c usr/pub/dns.c,os/httpget,net))
 $(eval $(call user_program,netecho,usr/net/netecho.c,os/netecho,net))
 $(eval $(call user_program,httpserve,usr/net/httpserve.c,os/httpserve,net))
+$(eval $(call user_program,udpecho,usr/net/udpecho.c,os/udpecho,net))
