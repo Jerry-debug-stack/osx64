@@ -26,6 +26,9 @@ or `nil, message`. `osx.run(command, ...)` searches the inherited `PATH`,
 forks, executes a program without Shell parsing, waits, and returns its exit
 status, or `nil, message` if setup fails. This OS passes arguments without an
 `argv[0]` slot to user programs; `osx.run` follows that convention.
+`osx.exit([status])` exits a script or the interactive interpreter; use it to
+leave `lua>`, because this OS terminal does not currently implement a Ctrl-D
+EOF control character.
 
 `compat.c` and `jump.asm` supply only the C runtime symbols needed by Lua's
 core. They use the C locale and x86-64 floating point instructions. Number

@@ -458,6 +458,18 @@ static int os_run(lua_State *L)
     return 1;
 }
 
+static int os_exit(lua_State *L)
+{
+    int status = 0;
+    if (lua_gettop(L) > 0)
+    {
+        if (!lua_isinteger(L, 1))
+            return error_pair(L, "exit: expected integer status");
+        status = (int)lua_tointeger(L, 1);
+    }
+    exit(status);
+}
+
 static void register_function(lua_State *L, const char *name, lua_CFunction function)
 {
     lua_pushcfunction(L, function);
@@ -496,6 +508,8 @@ static void register_functions(lua_State *L)
     lua_setfield(L, -2, "listdir");
     lua_pushcfunction(L, os_run);
     lua_setfield(L, -2, "run");
+    lua_pushcfunction(L, os_exit);
+    lua_setfield(L, -2, "exit");
     lua_setglobal(L, "osx");
 }
 
