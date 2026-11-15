@@ -89,8 +89,11 @@ static int receive_packet(int fd, udp_peer_t *server, int *tid_known,
             continue;
         }
         if (size < 4) continue;
-        if (!*tid_known && (number(packet) != initial_opcode ||
-                           number(packet + 2) != initial_block))
+        /* A rejected RRQ/WRQ may receive ERROR instead of the first DATA or
+         * ACK. Accept that first response so the server's reason is shown. */
+        if (!*tid_known && number(packet) != TFTP_ERROR &&
+            (number(packet) != initial_opcode ||
+             number(packet + 2) != initial_block))
             continue;
         if (!*tid_known) {
             if (!source.port) continue;
