@@ -1001,15 +1001,30 @@ open_fail:
     return NULL;
 }
 
+static bool vfs_stream_io(const struct file *file)
+{
+    /* devfs records the device kind on its dentry, not in inode->mode. */
+    return (file->dentry &&
+            (file->dentry->flags & DENTRY_CHARACTER_DEV)) ||
+           (file->inode->mode & S_IFMT) == S_IFCHR ||
+           (file->inode->mode & S_IFMT) == S_IFIFO;
+}
+
 ssize_t vfs_read(struct file *file, char *buf, size_t count)
 {
     if (!file || !file->file_ops || !file->file_ops->read)
         return -1;
-    mutex_lock(&file->lock);
+    /* A terminal or pipe read can sleep waiting for input. Its peer may use
+     * the same open file (dup/fork), so holding the offset lock would also
+     * block that peer's write. These streams do not use file->pos. */
+    bool stream = vfs_stream_io(file);
+    if (!stream)
+        mutex_lock(&file->lock);
     read_lock(&file->inode->i_meta_lock);
     ssize_t ret = file->file_ops->read(file, buf, count, (int64_t*)&file->pos);
     read_unlock(&file->inode->i_meta_lock);
-    mutex_unlock(&file->lock);
+    if (!stream)
+        mutex_unlock(&file->lock);
     return ret;
 }
 
@@ -1017,10 +1032,12 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
 {
     if (!file || !file->file_ops || !file->file_ops->write)
         return -1;
-    mutex_lock(&file->lock);
+    bool stream = vfs_stream_io(file);
+    if (!stream)
+        mutex_lock(&file->lock);
     mutex_lock(&file->inode->i_data_lock);
     /* Regular writes change size and data observed by readers. Device and
-     * pipe I/O must keep the shared lock so their peers can make progress. */
+     * pipe I/O take the metadata lock for reading, allowing peers to read. */
     bool regular = S_ISREG(file->inode->mode);
     if (regular)
         write_lock(&file->inode->i_meta_lock);
@@ -1034,7 +1051,8 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
     else
         read_unlock(&file->inode->i_meta_lock);
     mutex_unlock(&file->inode->i_data_lock);
-    mutex_unlock(&file->lock);
+    if (!stream)
+        mutex_unlock(&file->lock);
     return ret;
 }
 

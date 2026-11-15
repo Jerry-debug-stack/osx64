@@ -6,8 +6,8 @@
 #include "lib/string.h"
 #include "task.h"
 
-/* A user page may fault during a copy.  Stage it outside the pipe spinlock;
- * VFS still serializes readers by file.lock and writers by i_data_lock. */
+/* A user page may fault during a copy. Stage it outside the pipe spinlock;
+ * the pipe ring lock serializes readers and VFS serializes writers. */
 #define PIPE_IO_STAGE_BYTES 1024
 
 int fd_alloc(pcb_t *proc);
