@@ -17,6 +17,7 @@ BUILD_CONFIG := o2-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '
 PRESET ?= default
 PXE_USER_MODE ?= module
 PXE_ROOT_UUID ?=
+PXE_SOURCE_CONFIG ?= grub.cfg
 ifneq ($(words $(PRESET)),1)
 $(error PRESET must be one simple name)
 endif
@@ -148,9 +149,9 @@ $(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(PRESET_FILE) $(STAGE_READY)
 .PHONY: user-bundle pxe-stage
 user-bundle: $(USER_BOOT_BUNDLE)
 
-pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) grub.cfg pxe_stage.sh
+pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) $(PXE_SOURCE_CONFIG) pxe_stage.sh
 	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR to the TFTP root' >&2; exit 2; }
-	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) grub.cfg "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
+	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) "$(PXE_SOURCE_CONFIG)" "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
 
 $(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
 	@mkdir -p $(dir $@)
