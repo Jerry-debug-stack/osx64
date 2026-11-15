@@ -937,6 +937,13 @@ create_fail_start:
     return NULL;
 
 found:
+    /* Path lookup does not traverse symbolic links today. Reject a final
+     * link explicitly when the caller requests O_NOFOLLOW. */
+    if ((flags & O_NOFOLLOW) &&
+        (dentry->inode->mode & S_IFMT) == S_IFLNK) {
+        dentry_put(dentry);
+        return NULL;
+    }
     // 分配 file 结构
     file = (struct file *)kmalloc(sizeof(struct file));
     if (!file) {
