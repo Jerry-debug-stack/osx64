@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "unet.h"
 
 #define NET_ETH_FRAME_MAX 1514
 
@@ -22,5 +23,10 @@ void net_receive(const uint8_t *frame, size_t length);
 void net_poll_thread(void);
 /* IPv4 addresses are packed in network byte order (a.b.c.d => a<<24|...). */
 int net_ping(uint32_t destination, uint32_t timeout_ms);
+/* The UDP handle is an fd: close/dup/fork follow the usual fd lifetime. */
+int net_udp_open(uint16_t port);
+int net_udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
+int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
+                     uint32_t timeout_ms);
 
 #endif

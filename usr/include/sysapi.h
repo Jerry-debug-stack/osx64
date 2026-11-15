@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "uterminal.h"
+#include "unet.h"
 
 typedef int64_t ssize_t;
 typedef int64_t loff_t; 
@@ -66,5 +67,9 @@ int tty_getattr(int fd, termios_t *settings);
 int tty_setattr(int fd, const termios_t *settings);
 int tty_getsize(int fd, tty_size_t *size);
 int net_ping(uint32_t destination, uint32_t timeout_ms);
+int udp_open(uint16_t local_port);
+int udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
+int udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
+                 uint32_t timeout_ms);
 
 #endif

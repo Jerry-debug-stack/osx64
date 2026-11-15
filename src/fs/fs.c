@@ -1368,7 +1368,7 @@ off_t sys_lseek(int fd, off_t offset, int whence)
     uint64_t base;
     inode_t *inode;
 
-    if (!file)
+    if (!file || !file->inode)
         return -1;
 
     mutex_lock(&file->lock);
@@ -1723,7 +1723,7 @@ int sys_ftruncate(int fd, off_t length)
         return -1;
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
-    if (!file)
+    if (!file || !file->inode)
         return -1;
 
     // 检查写入权限（根据打开模式）
@@ -2176,7 +2176,7 @@ int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count)
     if (!file)
         return -1;
 
-    if (!S_ISDIR(file->inode->mode))
+    if (!file->inode || !S_ISDIR(file->inode->mode))
         return -1;
 
     if (!file->file_ops || !file->file_ops->readdir)
@@ -2246,7 +2246,7 @@ int kernel_fstat(int fd, stat_t *stat){
     if (file->inode){
         stat->mode = file->inode->mode;
     }else{
-        stat->mode = S_IFREG;
+        stat->mode = file->file_ops && !file->dentry ? S_IFSOCK : S_IFREG;
     }
 next:
     if (file->inode) {

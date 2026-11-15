@@ -302,4 +302,7 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     user_tty_getsize,
     user_execve,
     net_ping,
+    net_udp_open,
+    net_udp_sendto,
+    net_udp_recvfrom,
 };
