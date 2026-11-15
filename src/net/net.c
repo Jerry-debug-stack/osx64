@@ -4,6 +4,7 @@
 #include "lib/safelist.h"
 #include "lib/string.h"
 #include "lib/timer.h"
+#include "lib/irq_event.h"
 #include "fs/fs.h"
 #include "mm/mm.h"
 #include "task.h"
@@ -28,6 +29,8 @@
 #define TCP_BURST_SEGMENTS 8
 
 static net_device_t *active_device;
+static irq_event_t net_event;
+static uint8_t net_event_ready;
 static spinlock_t state_lock;
 /* Updated together under state_lock. Packet paths take a short snapshot. */
 static net_ipv4_config_t ipv4;
@@ -337,6 +340,9 @@ int net_register_device(net_device_t *device)
     if (!device || !device->send || !device->poll ||
         !device->link_up || active_device)
         return -1;
+    if (irq_event_init(&net_event, 5))
+        return -1;
+    net_event_ready = 1;
     active_device = device;
     net_ipv4_config_t config = config_snapshot(NULL);
     wb_printf("[  NET  ] IPv4 %d.%d.%d.%d mask %d.%d.%d.%d gateway %d.%d.%d.%d MAC %x:%x:%x:%x:%x:%x\n",
@@ -1545,10 +1551,15 @@ void net_receive(const uint8_t *frame, size_t length)
 void net_poll_thread(void)
 {
     uint64_t last_traffic = 0;
+    uint64_t seen = net_event_ready ? irq_event_sequence(&net_event) : 0;
     for (;;) {
         unsigned received = active_device ?
             active_device->poll(active_device->context) : 0;
         if (received) last_traffic = hpet_counter_now();
+        if (active_device && active_device->irq_driven) {
+            irq_event_wait(&net_event, &seen);
+            continue;
+        }
         /* Once a flow starts, drain ACKs promptly without monopolizing a
          * CPU. Return to the slower idle cadence after traffic stops. */
         if (active_device && last_traffic &&
@@ -1561,6 +1572,12 @@ void net_poll_thread(void)
         while (hpet_elapsed_ms(started, hpet_counter_now()) < interval)
             sys_yield();
     }
+}
+
+void net_irq_notify(void)
+{
+    if (net_event_ready)
+        irq_event_signal_irq(&net_event);
 }
 
 int net_ping(uint32_t destination, uint32_t timeout_ms)

@@ -8,6 +8,7 @@
 #include "lib/string.h"
 #include "lib/timer.h"
 #include "view/view.h"
+#include "machine/apic.h"
 
 /* 82579LM (PCH2) and QEMU's 82574L share these descriptor registers. */
 #define E1000_MMIO_BYTES 0x20000
@@ -17,6 +18,7 @@
 #define REG_CTRL_EXT 0x0018
 #define REG_FEXTNVM3 0x003c
 #define REG_ICR    0x00c0
+#define REG_IMS    0x00d0
 #define REG_IMC    0x00d8
 #define REG_RCTL   0x0100
 #define REG_PBA    0x1000
@@ -70,6 +72,10 @@
 #define TX_CMD_RS   (1U << 3)
 #define DESC_DD    1U
 #define RX_EOP     2U
+#define ICR_LSC    (1U << 2)
+#define ICR_RXO    (1U << 6)
+#define ICR_RXT0   (1U << 7)
+#define E1000E_RX_IRQS (ICR_LSC | ICR_RXO | ICR_RXT0)
 
 typedef struct e1000_rx_desc {
     uint64_t address;
@@ -105,6 +111,15 @@ typedef struct e1000e_device {
 } e1000e_device_t;
 
 static e1000e_device_t nic;
+static uint32_t reg_read(e1000e_device_t *dev, uint32_t offset);
+
+static void e1000e_irq(void)
+{
+    uint32_t cause = nic.mmio ? reg_read(&nic, REG_ICR) : 0;
+    if (cause & E1000E_RX_IRQS)
+        net_irq_notify();
+    set_EOI();
+}
 
 static uint32_t reg_read(e1000e_device_t *dev, uint32_t offset)
 {
@@ -417,6 +432,16 @@ int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
     nic.netdev.link_up = e1000e_link_up;
     if (net_register_device(&nic.netdev))
         goto fail_dma;
+    int irq = pci_enable_msi(pci, e1000e_irq);
+    if (irq >= 0) {
+        (void)reg_read(&nic, REG_ICR);
+        nic.netdev.irq_driven = 1;
+        reg_write(&nic, REG_IMS, E1000E_RX_IRQS);
+        (void)reg_read(&nic, REG_IMS);
+        wb_printf("[ E1000E] MSI IRQ %d, event-driven RX\n", irq);
+    } else {
+        wb_printf("[ E1000E] MSI unavailable; polling fallback\n");
+    }
     wb_printf("[ E1000E] PCI %d:%d.%d device %x link %s\n", bus, slot,
               function, device_id, e1000e_link_up(&nic) ? "up" : "down");
     return 0;

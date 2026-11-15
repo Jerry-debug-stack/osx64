@@ -13,10 +13,10 @@ typedef struct net_device {
     uint8_t mac[6];
     void *context;
     int (*send)(void *context, const uint8_t *frame, size_t length);
-    /* Number of RX descriptors retired; the poller uses it to stay awake
-     * briefly while traffic is flowing. */
+    /* Number of RX descriptors retired by the thread. */
     unsigned (*poll)(void *context);
     int (*link_up)(void *context);
+    uint8_t irq_driven;
 } net_device_t;
 
 /* Zero address/mask/gateway leaves the NIC available for later DHCP. */
@@ -25,6 +25,8 @@ int net_is_configured(void);
 int net_register_device(net_device_t *device);
 void net_receive(const uint8_t *frame, size_t length);
 void net_poll_thread(void);
+/* Called only by a NIC hard IRQ after its interrupt cause was acknowledged. */
+void net_irq_notify(void);
 /* IPv4 addresses are packed in network byte order (a.b.c.d => a<<24|...). */
 int net_ping(uint32_t destination, uint32_t timeout_ms);
 /* The UDP handle is an fd: close/dup/fork follow the usual fd lifetime. */
