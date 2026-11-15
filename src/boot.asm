@@ -547,6 +547,9 @@ section .text64high
         mov rax, [rbx + rax]
         test rax, rax
         jz .bad
+        ; The interrupt gate cleared IF. Syscalls can wait for device workers
+        ; and BSP timer ticks, so run their C handlers with interrupts enabled.
+        sti
         call rax
     .out:
         cli
@@ -576,6 +579,7 @@ section .text64high
     
     .fork:
         mov rdi,rsp
+        sti
         call fork_enter
         jmp .out
 
