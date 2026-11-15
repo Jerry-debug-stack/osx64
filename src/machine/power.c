@@ -1,19 +1,10 @@
 #include "const.h"
 #include "lib/io.h"
 #include "uconst.h"
+#include "machine/acpi.h"
+#include "view/view.h"
 
 int sys_sync(void);
-
-_Noreturn void acpi_shutdown()
-{
-    asm volatile("cli");
-    
-    io_outword(0xb004, 0x2000);
-    io_outword(0x604, 0x2000);
-    io_outword(0x4004, 0x3400);
-    while (1)
-        asm volatile("hlt");
-}
 
 _Noreturn void system_reboot()
 {
@@ -32,9 +23,11 @@ _Noreturn void system_reboot()
 int sys_reboot(int cmd)
 {
     if (cmd == REBOOT_CMD_POWER_OFF){
+        wb_printf("[ POWER ] syncing before power-off\n");
         if (sys_sync() < 0)
             return -1;
-        acpi_shutdown();
+        wb_printf("[ POWER ] sync complete\n");
+        return acpi_shutdown();
     }
     else if (cmd == REBOOT_CMD_RESTART){
         if (sys_sync() < 0)
@@ -46,7 +39,7 @@ int sys_reboot(int cmd)
         system_reboot();
     }
     else if (cmd == REBOOT_CMD_FORCE_POWER_OFF){
-        acpi_shutdown();
+        return acpi_shutdown();
     }
     return -1;
 }

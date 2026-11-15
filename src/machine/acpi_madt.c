@@ -7,6 +7,7 @@
 #include "mm/mm.h"
 #include "mm/page_pool.h"
 #include "lib/string.h"
+#include "machine/acpi.h"
 
 extern MM_MANAGER mm;
 
@@ -26,18 +27,6 @@ struct rsdp_descriptor_2 {
     uint64_t xsdt_address;
     uint8_t ext_checksum;
     uint8_t reserved[3];
-} __attribute__((packed));
-
-struct acpi_sdt_header {
-    char signature[4];
-    uint32_t length;
-    uint8_t revision;
-    uint8_t checksum;
-    char oem_id[6];
-    char oem_table_id[8];
-    uint32_t oem_revision;
-    uint32_t creator_id;
-    uint32_t creator_revision;
 } __attribute__((packed));
 
 struct acpi_hpet {
@@ -122,17 +111,40 @@ static struct rsdp_descriptor *find_rsdp(void) {
 }
 
 // 读取表头之前先确认它在已经建立的物理直映范围内；再验证长度和校验和。
-static struct acpi_sdt_header *get_acpi_table(uint32_t address, size_t minimum_length) {
+const struct acpi_sdt_header *acpi_table_at(uint64_t address,
+                                            size_t minimum_length) {
     uint64_t mapped_end = (mm.hpa + 0x1fffffUL) & ~0x1fffffUL;
     if (!address || address > mapped_end ||
         sizeof(struct acpi_sdt_header) > mapped_end - address)
         return NULL;
 
-    struct acpi_sdt_header *header = easy_phy2linear(address);
+    const struct acpi_sdt_header *header = easy_phy2linear(address);
     if (header->length < minimum_length || header->length > mapped_end - address ||
-        !validate_checksum(header, header->length))
+        !validate_checksum((void *)header, header->length))
         return NULL;
     return header;
+}
+
+const struct acpi_sdt_header *acpi_find_table(const char signature[4],
+                                               size_t minimum_length,
+                                               uint32_t index)
+{
+    if (!rsdp) return NULL;
+    const struct acpi_sdt_header *rsdt =
+        acpi_table_at(rsdp->rsdt_address, sizeof(*rsdt));
+    if (!rsdt || !has_signature(rsdt->signature, "RSDT") ||
+        (rsdt->length - sizeof(*rsdt)) % sizeof(uint32_t))
+        return NULL;
+    const uint32_t *entries = (const uint32_t *)((const uint8_t *)rsdt +
+                                                  sizeof(*rsdt));
+    uint32_t count = (rsdt->length - sizeof(*rsdt)) / sizeof(uint32_t);
+    for (uint32_t i = 0; i < count; i++) {
+        const struct acpi_sdt_header *table =
+            acpi_table_at(entries[i], minimum_length);
+        if (table && has_signature(table->signature, signature) && !index--)
+            return table;
+    }
+    return NULL;
 }
 
 // 查找MADT表
@@ -142,7 +154,7 @@ static struct madt *find_madt(void) {
     }
     
     // 获取RSDT地址
-    struct acpi_sdt_header *rsdt = get_acpi_table(rsdp->rsdt_address, sizeof(struct acpi_sdt_header));
+    const struct acpi_sdt_header *rsdt = acpi_table_at(rsdp->rsdt_address, sizeof(struct acpi_sdt_header));
     if (!rsdt || !has_signature(rsdt->signature, "RSDT") ||
         (rsdt->length - sizeof(*rsdt)) % sizeof(uint32_t)) {
         return NULL;
@@ -154,7 +166,7 @@ static struct madt *find_madt(void) {
     
     // 查找APIC表
     for (uint32_t i = 0; i < entry_count; i++) {
-        struct acpi_sdt_header *header = get_acpi_table(entries[i], sizeof(struct madt));
+        const struct acpi_sdt_header *header = acpi_table_at(entries[i], sizeof(struct madt));
         if (!header)
             continue;
         
@@ -170,7 +182,7 @@ extern uint64_t hpet_base;
 static void init_hpet_from_acpi(void) {
     if (!rsdp) return;
 
-    struct acpi_sdt_header *rsdt = get_acpi_table(rsdp->rsdt_address, sizeof(struct acpi_sdt_header));
+    const struct acpi_sdt_header *rsdt = acpi_table_at(rsdp->rsdt_address, sizeof(struct acpi_sdt_header));
     if (!rsdt || !has_signature(rsdt->signature, "RSDT") ||
         (rsdt->length - sizeof(*rsdt)) % sizeof(uint32_t)) return;
 
@@ -178,7 +190,7 @@ static void init_hpet_from_acpi(void) {
     uint32_t *entries = (uint32_t *)((uintptr_t)rsdt + sizeof(struct acpi_sdt_header));
 
     for (uint32_t i = 0; i < entry_count; i++) {
-        struct acpi_sdt_header *header = get_acpi_table(entries[i], sizeof(struct acpi_hpet));
+        const struct acpi_sdt_header *header = acpi_table_at(entries[i], sizeof(struct acpi_hpet));
         if (!header)
             continue;
         if (has_signature(header->signature, "HPET")) {

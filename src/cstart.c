@@ -4,6 +4,7 @@
 #include "view/view.h"
 #include "machine/cpu.h"
 #include "machine/uart.h"
+#include "machine/acpi.h"
 #include "machine/apic.h"
 #include "fs/pty.h"
 #include "boot_user_bundle.h"
@@ -46,6 +47,7 @@ _Noreturn void cstart(MULTIBOOT_INFO* info)
     init_view(global_multiboot_info);
     parse_cmd_line(global_multiboot_info);
     init_acpi_madt();
+    acpi_power_init();
     init_apic_bsp();
     wb_printf("[SYSTEM ] apic ready\n");
     init_protect(1);
