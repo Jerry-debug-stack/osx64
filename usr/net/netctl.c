@@ -1,0 +1,81 @@
+#include "sysapi.h"
+#include "uprintf.h"
+#include "ustring.h"
+
+static int parse_ip(const char *text, uint32_t *result)
+{
+    uint32_t part[4] = {0};
+    int index = 0, digits = 0;
+    if (!text || !*text) return -1;
+    for (const char *p = text; *p; p++) {
+        if (*p == '.') {
+            if (!digits || index == 3) return -1;
+            index++;
+            digits = 0;
+        } else if (*p >= '0' && *p <= '9') {
+            if (++digits > 3) return -1;
+            part[index] = part[index] * 10 + *p - '0';
+            if (part[index] > 255) return -1;
+        } else {
+            return -1;
+        }
+    }
+    if (index != 3 || !digits) return -1;
+    *result = (part[0] << 24) | (part[1] << 16) |
+              (part[2] << 8) | part[3];
+    return 0;
+}
+
+static void print_ip(uint32_t address)
+{
+    printf("%u.%u.%u.%u", address >> 24, (address >> 16) & 255,
+           (address >> 8) & 255, address & 255);
+}
+
+static int show(void)
+{
+    net_interface_info_t info;
+    if (net_get_info(&info)) {
+        printf("netctl: no supported Ethernet device\n");
+        return -1;
+    }
+    printf("Ethernet %s MAC %x:%x:%x:%x:%x:%x\n",
+           info.link_up ? "up" : "down",
+           info.mac[0], info.mac[1], info.mac[2],
+           info.mac[3], info.mac[4], info.mac[5]);
+    printf("address "); print_ip(info.ipv4.address);
+    printf(" mask "); print_ip(info.ipv4.netmask);
+    printf(" gateway "); print_ip(info.ipv4.gateway);
+    if (info.ipv4.lease_seconds)
+        printf(" lease duration %u seconds", info.ipv4.lease_seconds);
+    printf("\n");
+    return 0;
+}
+
+int main(char *argv[])
+{
+    if (!argv || !argv[0] ||
+        (!strcmp(argv[0], "show") && !argv[1]))
+        exit(show() ? 1 : 0);
+    net_ipv4_config_t config = {0};
+    if (!strcmp(argv[0], "clear") && !argv[1]) {
+        if (net_set_config(&config)) {
+            printf("netctl: could not clear network configuration\n");
+            exit(1);
+        }
+        exit(show() ? 1 : 0);
+    }
+    if (!strcmp(argv[0], "static") && argv[1] && argv[2] &&
+        (!argv[3] || !argv[4]) &&
+        !parse_ip(argv[1], &config.address) &&
+        !parse_ip(argv[2], &config.netmask) &&
+        (!argv[3] || !parse_ip(argv[3], &config.gateway))) {
+        if (net_set_config(&config)) {
+            printf("netctl: invalid address, mask, or gateway\n");
+            exit(1);
+        }
+        exit(show() ? 1 : 0);
+    }
+    printf("usage: netctl [show|clear|static IP MASK [GATEWAY]]\n");
+    exit(1);
+}

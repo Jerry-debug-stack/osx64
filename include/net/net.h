@@ -29,5 +29,7 @@ int net_udp_open(uint16_t port);
 int net_udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
 int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                      uint32_t timeout_ms);
+int net_get_info(net_interface_info_t *user_info);
+int net_set_config(const net_ipv4_config_t *user_config);
 
 #endif

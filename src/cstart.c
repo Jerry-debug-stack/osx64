@@ -87,8 +87,8 @@ void init(void){
     enumerate_pcie_devices();
 
     kernel_thread_link_init("ahci",ahci_kernel_thread,NULL);
-    if (net_is_configured())
-        kernel_thread_link_init("net",net_poll_thread,NULL);
+    /* DHCP must receive broadcasts before the interface has an address. */
+    kernel_thread_link_init("net",net_poll_thread,NULL);
     kernel_thread_link_init("uhci",uhci_kernel_thread,NULL);
     kernel_thread_link_init("ehci",ehci_kernel_thread,NULL);
     

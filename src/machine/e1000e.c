@@ -322,7 +322,7 @@ static void e1000e_poll(void *context)
 int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
                  uint16_t device_id)
 {
-    if (!net_is_configured() || nic.mmio)
+    if (nic.mmio)
         return -1;
     uint32_t pci = MAKE_PCIE_ADDR(bus, slot, function, 0);
     uint32_t bar = read_pcie(MAKE_PCIE_ADDR_2(pci, 0x10));

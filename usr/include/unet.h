@@ -11,6 +11,21 @@ typedef struct udp_peer {
     uint16_t reserved;
 } udp_peer_t;
 
+typedef struct net_ipv4_config {
+    uint32_t address;
+    uint32_t netmask;
+    uint32_t gateway;
+    /* 0 means a static address; UINT32_MAX is an infinite DHCP lease. */
+    uint32_t lease_seconds;
+} net_ipv4_config_t;
+
+typedef struct net_interface_info {
+    net_ipv4_config_t ipv4;
+    uint8_t mac[6];
+    uint8_t link_up;
+    uint8_t reserved;
+} net_interface_info_t;
+
 /* A datagram larger than capacity is discarded and recvfrom returns -2. */
 #define UDP_PAYLOAD_MAX 1472
 

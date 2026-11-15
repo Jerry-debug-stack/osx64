@@ -38,6 +38,8 @@ global net_ping
 global udp_open
 global udp_sendto
 global udp_recvfrom
+global net_get_info
+global net_set_config
 
 section .text
     bits 64
@@ -238,5 +240,15 @@ section .text
 
     udp_recvfrom:
         mov rax,40
+        int 0x80
+        ret
+
+    net_get_info:
+        mov rax,41
+        int 0x80
+        ret
+
+    net_set_config:
+        mov rax,42
         int 0x80
         ret

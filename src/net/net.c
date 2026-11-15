@@ -19,10 +19,11 @@
 #define ICMP_ECHO_REQUEST 8
 
 static net_device_t *active_device;
-static uint32_t local_ip;
-static uint32_t local_mask;
-static uint32_t default_gateway;
 static spinlock_t state_lock;
+/* Updated together under state_lock. Packet paths take a short snapshot. */
+static net_ipv4_config_t ipv4;
+static uint32_t config_generation = 1;
+static uint64_t lease_started;
 static uint32_t cached_ip;
 static uint8_t cached_mac[6];
 static uint8_t cache_valid;
@@ -49,6 +50,7 @@ static struct {
     uint8_t answered;
     uint16_t identifier;
     uint32_t destination;
+    uint32_t generation;
     uint64_t sent_ticks;
     uint64_t reply_ticks;
 } echo;
@@ -128,31 +130,53 @@ static int unicast_ip(uint32_t ip)
     return first && first != 127 && first < 224;
 }
 
-static int on_link(uint32_t ip)
+static net_ipv4_config_t config_snapshot(uint32_t *generation)
 {
-    if (!local_ip || !local_mask || !unicast_ip(ip) || ip == local_ip ||
-        (ip & local_mask) != (local_ip & local_mask))
+    spin_lock(&state_lock);
+    if (ipv4.address && ipv4.lease_seconds &&
+        ipv4.lease_seconds != UINT32_MAX &&
+        hpet_elapsed_ms(lease_started, hpet_counter_now()) >=
+            (uint64_t)ipv4.lease_seconds * 1000) {
+        /* A one-shot DHCP client must not keep an expired address alive. */
+        ipv4 = (net_ipv4_config_t){0};
+        config_generation++;
+        cache_valid = 0;
+    }
+    net_ipv4_config_t config = ipv4;
+    if (generation) *generation = config_generation;
+    spin_unlock(&state_lock);
+    return config;
+}
+
+static int on_link(const net_ipv4_config_t *config, uint32_t ip)
+{
+    if (!config->address || !config->netmask || !unicast_ip(ip) ||
+        ip == config->address ||
+        (ip & config->netmask) != (config->address & config->netmask))
         return 0;
-    uint32_t hosts = ~local_mask;
+    uint32_t hosts = ~config->netmask;
     return hosts <= 1 || ((ip & hosts) != 0 && (ip & hosts) != hosts);
 }
 
-static int next_hop(uint32_t destination, uint32_t *hop)
+static int next_hop(const net_ipv4_config_t *config,
+                    uint32_t destination, uint32_t *hop)
 {
-    if (!local_ip || !unicast_ip(destination) || destination == local_ip)
+    if (!config->address || !unicast_ip(destination) ||
+        destination == config->address)
         return -1;
-    if ((destination & local_mask) == (local_ip & local_mask)) {
-        if (!on_link(destination)) return -1;
+    if ((destination & config->netmask) ==
+        (config->address & config->netmask)) {
+        if (!on_link(config, destination)) return -1;
         *hop = destination;
-    } else if (default_gateway) {
-        *hop = default_gateway;
+    } else if (config->gateway) {
+        *hop = config->gateway;
     } else {
         return -1;
     }
     return 0;
 }
 
-int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
+static int valid_config(uint32_t ip, uint32_t mask, uint32_t gateway)
 {
     if (ip) {
         if (!unicast_ip(ip) || !mask ||
@@ -169,17 +193,64 @@ int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
     } else if (mask || gateway) {
         return -1;
     }
-    local_ip = ip;
-    local_mask = mask;
-    default_gateway = gateway;
+    return 0;
+}
+
+int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
+{
+    if (valid_config(ip, mask, gateway)) return -1;
     spin_lock_init(&state_lock);
     spin_lock_init(&udp_lock);
+    ipv4 = (net_ipv4_config_t){ip, mask, gateway, 0};
     return 0;
 }
 
 int net_is_configured(void)
 {
-    return local_ip != 0;
+    return config_snapshot(NULL).address != 0;
+}
+
+int net_get_info(net_interface_info_t *user_info)
+{
+    if (!active_device ||
+        !user_buffer_accessible(get_current()->cr3, user_info,
+                                sizeof(*user_info), true))
+        return -1;
+    net_interface_info_t info = {0};
+    info.ipv4 = config_snapshot(NULL);
+    memcpy(info.mac, active_device->mac, sizeof(info.mac));
+    info.link_up = active_device->link_up(active_device->context) != 0;
+    *user_info = info;
+    return 0;
+}
+
+int net_set_config(const net_ipv4_config_t *user_config)
+{
+    if (!active_device ||
+        !user_buffer_accessible(get_current()->cr3, user_config,
+                                sizeof(*user_config), false))
+        return -1;
+    net_ipv4_config_t config = *user_config;
+    if ((config.lease_seconds && !config.address) ||
+        valid_config(config.address, config.netmask, config.gateway))
+        return -1;
+    spin_lock(&state_lock);
+    ipv4 = config;
+    lease_started = hpet_counter_now();
+    config_generation++;
+    cache_valid = 0;
+    spin_unlock(&state_lock);
+    /* A queued datagram for the previous address cannot be delivered after
+     * reconfiguration. Keep user copies and NIC work outside this lock. */
+    spin_lock(&udp_lock);
+    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
+        if (udp_sockets[i]) {
+            udp_sockets[i]->head = 0;
+            udp_sockets[i]->count = 0;
+        }
+    }
+    spin_unlock(&udp_lock);
+    return 0;
 }
 
 int net_register_device(net_device_t *device)
@@ -188,13 +259,14 @@ int net_register_device(net_device_t *device)
         !device->link_up || active_device)
         return -1;
     active_device = device;
+    net_ipv4_config_t config = config_snapshot(NULL);
     wb_printf("[  NET  ] IPv4 %d.%d.%d.%d mask %d.%d.%d.%d gateway %d.%d.%d.%d MAC %x:%x:%x:%x:%x:%x\n",
-              local_ip >> 24, (local_ip >> 16) & 255,
-              (local_ip >> 8) & 255, local_ip & 255,
-              local_mask >> 24, (local_mask >> 16) & 255,
-              (local_mask >> 8) & 255, local_mask & 255,
-              default_gateway >> 24, (default_gateway >> 16) & 255,
-              (default_gateway >> 8) & 255, default_gateway & 255,
+              config.address >> 24, (config.address >> 16) & 255,
+              (config.address >> 8) & 255, config.address & 255,
+              config.netmask >> 24, (config.netmask >> 16) & 255,
+              (config.netmask >> 8) & 255, config.netmask & 255,
+              config.gateway >> 24, (config.gateway >> 16) & 255,
+              (config.gateway >> 8) & 255, config.gateway & 255,
               device->mac[0], device->mac[1], device->mac[2],
               device->mac[3], device->mac[4], device->mac[5]);
     return 0;
@@ -209,7 +281,8 @@ static void ethernet_header(uint8_t *frame, const uint8_t *destination,
 }
 
 static void send_arp(uint16_t operation, const uint8_t *destination,
-                     uint32_t target_ip, const uint8_t *target_mac)
+                     uint32_t target_ip, const uint8_t *target_mac,
+                     const net_ipv4_config_t *config)
 {
     uint8_t frame[60] = {0};
     ethernet_header(frame, destination, ETH_ARP);
@@ -220,7 +293,7 @@ static void send_arp(uint16_t operation, const uint8_t *destination,
     arp[5] = 4;
     put16(arp + 6, operation);
     memcpy(arp + 8, active_device->mac, 6);
-    put32(arp + 14, local_ip);
+    put32(arp + 14, config->address);
     if (target_mac)
         memcpy(arp + 18, target_mac, 6);
     put32(arp + 24, target_ip);
@@ -238,16 +311,20 @@ static void receive_arp(const uint8_t *frame, size_t length)
     uint16_t operation = be16(arp + 6);
     uint32_t sender = be32(arp + 14);
     uint32_t target = be32(arp + 24);
-    if ((operation != 1 && operation != 2) || !on_link(sender) ||
-        target != local_ip || !mac_equal(arp + 8, frame + 6))
+    uint32_t generation;
+    net_ipv4_config_t config = config_snapshot(&generation);
+    if ((operation != 1 && operation != 2) || !on_link(&config, sender) ||
+        target != config.address || !mac_equal(arp + 8, frame + 6))
         return;
     spin_lock(&state_lock);
-    cached_ip = sender;
-    memcpy(cached_mac, arp + 8, 6);
-    cache_valid = 1;
+    if (config_generation == generation) {
+        cached_ip = sender;
+        memcpy(cached_mac, arp + 8, 6);
+        cache_valid = 1;
+    }
     spin_unlock(&state_lock);
-    if (operation == 1)
-        send_arp(2, arp + 8, sender, arp + 8);
+    if (operation == 1 && config_snapshot(NULL).address == config.address)
+        send_arp(2, arp + 8, sender, arp + 8, &config);
 }
 
 static void receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
@@ -259,7 +336,8 @@ static void receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
     if (length < 8 || length > available || length - 8 > UDP_PAYLOAD_MAX ||
         !be16(udp + 2)) return;
     uint32_t source_ip = be32(ip + 12);
-    if (be16(udp + 6) && udp_checksum(source_ip, local_ip, udp, length))
+    if (be16(udp + 6) &&
+        udp_checksum(source_ip, be32(ip + 16), udp, length))
         return;
 
     spin_lock(&udp_lock);
@@ -290,10 +368,23 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         length < 14U + header_bytes || checksum(ip, header_bytes) != 0)
         return;
     uint16_t total = be16(ip + 2);
+    uint32_t source = be32(ip + 12);
+    uint32_t destination = be32(ip + 16);
+    uint32_t generation;
+    net_ipv4_config_t config = config_snapshot(&generation);
     if (total < header_bytes || total > length - 14 ||
         (be16(ip + 6) & 0x3fff) != 0 ||
-        be32(ip + 16) != local_ip || !unicast_ip(be32(ip + 12)))
+        !unicast_ip(source))
         return;
+    bool dhcp_reply = ip[9] == IP_UDP &&
+                      total - header_bytes >= 8 &&
+                      be16(ip + header_bytes + 2) == 68;
+    if (destination != config.address || !config.address) {
+        if (!dhcp_reply ||
+            (destination != 0xffffffffU &&
+             (config.address || !unicast_ip(destination))))
+            return;
+    }
     if (ip[9] == IP_UDP) {
         receive_udp(ip, header_bytes, total);
         return;
@@ -303,10 +394,10 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     size_t icmp_bytes = total - header_bytes;
     if (icmp_bytes < 8 || icmp[1] != 0 || checksum(icmp, icmp_bytes) != 0)
         return;
-    uint32_t source = be32(ip + 12);
     if (icmp[0] == ICMP_ECHO_REPLY) {
         spin_lock(&state_lock);
-        if (echo.active && icmp_bytes == 16 &&
+        if (echo.active && echo.generation == config_generation &&
+            icmp_bytes == 16 &&
             memcmp(icmp + 8, "osx64net", 8) == 0 &&
             source == echo.destination &&
             be16(icmp + 4) == echo.identifier && be16(icmp + 6) == 1) {
@@ -328,7 +419,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     put16(out_ip + 6, 0x4000); /* Do not fragment. */
     out_ip[8] = 64;
     out_ip[9] = IP_ICMP;
-    put32(out_ip + 12, local_ip);
+    put32(out_ip + 12, config.address);
     put32(out_ip + 16, source);
     put16(out_ip + 10, checksum(out_ip, 20));
     uint8_t *out_icmp = out_ip + 20;
@@ -336,7 +427,10 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     out_icmp[0] = ICMP_ECHO_REPLY;
     put16(out_icmp + 2, 0);
     put16(out_icmp + 2, checksum(out_icmp, icmp_bytes));
-    active_device->send(active_device->context, reply, reply_bytes);
+    uint32_t now_generation;
+    (void)config_snapshot(&now_generation);
+    if (now_generation == generation)
+        active_device->send(active_device->context, reply, reply_bytes);
 }
 
 static int udp_release(inode_t *inode, file_t *file)
@@ -413,24 +507,30 @@ int net_udp_open(uint16_t port)
     return fd;
 }
 
-static int resolve_mac(uint32_t destination, uint8_t mac[6])
+static int resolve_mac(uint32_t destination, uint8_t mac[6],
+                       const net_ipv4_config_t *config,
+                       uint32_t generation)
 {
     if (!active_device || !active_device->link_up(active_device->context) ||
-        !on_link(destination)) return -1;
+        !on_link(config, destination)) return -1;
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         spin_lock(&state_lock);
-        bool found = cache_valid && cached_ip == destination;
+        bool found = config_generation == generation &&
+                     cache_valid && cached_ip == destination;
+        bool changed = config_generation != generation;
         if (found) memcpy(mac, cached_mac, 6);
         spin_unlock(&state_lock);
+        if (changed) return -1;
         if (found) return 0;
-        send_arp(1, broadcast, destination, NULL);
+        send_arp(1, broadcast, destination, NULL, config);
         uint64_t started = hpet_counter_now();
         while (hpet_elapsed_ms(started, hpet_counter_now()) < 333)
             sys_yield();
     }
     spin_lock(&state_lock);
-    bool found = cache_valid && cached_ip == destination;
+    bool found = config_generation == generation &&
+                 cache_valid && cached_ip == destination;
     if (found) memcpy(mac, cached_mac, 6);
     spin_unlock(&state_lock);
     return found ? 0 : -1;
@@ -447,8 +547,14 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         !user_buffer_accessible(task->cr3, user_data, length, false))
         return -1;
     udp_peer_t peer = *user_peer;
+    uint32_t generation;
+    net_ipv4_config_t config = config_snapshot(&generation);
+    bool dhcp_broadcast = sock->port == 68 && peer.port == 67 &&
+                          peer.ip == 0xffffffffU;
     uint32_t hop;
-    if (!peer.port || next_hop(peer.ip, &hop)) return -1;
+    if (!peer.port || (!dhcp_broadcast &&
+                       next_hop(&config, peer.ip, &hop))) return -1;
+    uint32_t source_ip = dhcp_broadcast ? 0 : config.address;
     uint8_t frame[14 + 20 + 8 + UDP_PAYLOAD_MAX] = {0};
     uint8_t *ip = frame + 14;
     uint8_t *udp = ip + 20;
@@ -456,18 +562,24 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     put16(udp + 2, peer.port);
     put16(udp + 4, 8 + length);
     memcpy(udp + 8, user_data, length);
-    uint16_t check = udp_checksum(local_ip, peer.ip, udp, 8 + length);
+    uint16_t check = udp_checksum(source_ip, peer.ip, udp, 8 + length);
     put16(udp + 6, check ? check : 0xffff);
     ip[0] = 0x45;
     put16(ip + 2, 20 + 8 + length);
     put16(ip + 6, 0x4000);
     ip[8] = 64;
     ip[9] = IP_UDP;
-    put32(ip + 12, local_ip);
+    put32(ip + 12, source_ip);
     put32(ip + 16, peer.ip);
     put16(ip + 10, checksum(ip, 20));
     uint8_t mac[6];
-    if (resolve_mac(hop, mac)) return -1;
+    if (dhcp_broadcast)
+        memset(mac, 0xff, sizeof(mac));
+    else if (resolve_mac(hop, mac, &config, generation))
+        return -1;
+    uint32_t now_generation;
+    (void)config_snapshot(&now_generation);
+    if (now_generation != generation) return -1;
     ethernet_header(frame, mac, ETH_IPV4);
     if (active_device->send(active_device->context, frame, 14 + 20 + 8 + length))
         return -1;
@@ -533,20 +645,24 @@ void net_poll_thread(void)
 
 int net_ping(uint32_t destination, uint32_t timeout_ms)
 {
+    uint32_t generation;
+    net_ipv4_config_t config = config_snapshot(&generation);
     uint32_t hop;
     if (!active_device || !active_device->link_up(active_device->context) ||
-        next_hop(destination, &hop) || !timeout_ms || timeout_ms > 10000)
+        next_hop(&config, destination, &hop) ||
+        !timeout_ms || timeout_ms > 10000)
         return -1;
     uint8_t mac[6];
     uint8_t have_mac = 0;
     spin_lock(&state_lock);
-    if (echo.active) {
+    if (echo.active || config_generation != generation) {
         spin_unlock(&state_lock);
         return -2;
     }
     echo.active = 1;
     echo.answered = 0;
     echo.destination = destination;
+    echo.generation = generation;
     echo.identifier = next_identifier++;
     if (cache_valid && cached_ip == hop) {
         memcpy(mac, cached_mac, 6);
@@ -557,7 +673,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     uint64_t started = hpet_counter_now();
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
     for (unsigned attempt = 0; !have_mac && attempt < 3; attempt++) {
-        send_arp(1, broadcast, hop, NULL);
+        send_arp(1, broadcast, hop, NULL, &config);
         uint64_t retry = hpet_counter_now();
         while (hpet_elapsed_ms(retry, hpet_counter_now()) < 333 &&
                hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
@@ -572,7 +688,9 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
         }
     }
     int result = -3;
-    if (have_mac &&
+    uint32_t now_generation;
+    (void)config_snapshot(&now_generation);
+    if (have_mac && now_generation == generation &&
         hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
         uint8_t frame[14 + 20 + 16] = {0};
         ethernet_header(frame, mac, ETH_IPV4);
@@ -582,7 +700,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
         put16(ip + 6, 0x4000);
         ip[8] = 64;
         ip[9] = IP_ICMP;
-        put32(ip + 12, local_ip);
+        put32(ip + 12, config.address);
         put32(ip + 16, destination);
         put16(ip + 10, checksum(ip, 20));
         uint8_t *icmp = ip + 20;
@@ -600,6 +718,11 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
             while (hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
                 sys_yield();
                 spin_lock(&state_lock);
+                if (config_generation != generation) {
+                    result = -1;
+                    spin_unlock(&state_lock);
+                    break;
+                }
                 if (echo.answered) {
                     result = (int)hpet_elapsed_ms(echo.sent_ticks,
                                                   echo.reply_ticks);
