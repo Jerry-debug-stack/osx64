@@ -6,7 +6,7 @@
 
 也可以在已经运行的系统中下载当前构建生成的 `boot-bundle-default.tar` 或其 gzip 文件，再执行 `osctl install-archive /run/user-update.tar.gz`，无需先以 `user=module` 重启。安装后仍须单独执行 `osctl use ID`；当前进程不会被替换，下一次磁盘用户态启动才切换。归档必须是以 `os/` 开头的 ustar，只支持普通文件和目录；压缩时使用标准 gzip/DEFLATE。解包上限为 64 MiB、单文件 16 MiB、1024 项。路径穿越、截断、损坏的 gzip 校验、缺少 ELF `os/bash` 都会拒绝，且不会改变选择记录。失败的版本目录会尽量清理；若清理失败，可通过 `osctl status` 找到未完成目录，再由 `osctl remove ID` 删除。
 
-gzip 解码使用移植的 miniz inflate 核心，版本和许可证见 `vendor/miniz/README.osx64`。gzip 的 CRC32 用于发现传输损坏，不证明发布者身份；从不可信更新源安装时还需要签名验证。
+gzip 解码使用移植的 miniz inflate 核心，版本和许可证见 `vendor/miniz/README.osx64`。用户也可直接使用 [`gzip`](../gzip/README.md) 压缩、解压或校验普通文件。gzip 的 CRC32 用于发现传输损坏，不证明发布者身份；从不可信更新源安装时还需要签名验证。
 
 安装顺序是复制并读回文件、`sync`、写完成标记、再次 `sync`。只有带完成标记和 `bash` 的目录可以被选择。选择记录交替写入两个文件，含代数和校验值；内核优先使用代数较大的有效记录，如果对应版本不完整，则尝试另一条记录，最后回到旧目录。切换本身只改选择记录，不移动正在运行的目录。
 

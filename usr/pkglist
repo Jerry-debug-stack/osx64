@@ -10,5 +10,6 @@ hexeditor
 mbedit
 mkfs.ext2
 osctl
+gzip
 lua
 net
