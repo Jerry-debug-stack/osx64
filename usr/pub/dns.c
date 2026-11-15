@@ -1,0 +1,258 @@
+#include "sysapi.h"
+#include "udns.h"
+#include "ustring.h"
+
+#define DNS_PORT 53
+#define DNS_PACKET_MAX 512
+#define DNS_NAME_MAX 253
+#define DNS_CNAME_LIMIT 4
+
+static uint16_t get16(const uint8_t *data)
+{
+    return ((uint16_t)data[0] << 8) | data[1];
+}
+
+static uint32_t get32(const uint8_t *data)
+{
+    return ((uint32_t)get16(data) << 16) | get16(data + 2);
+}
+
+static void put16(uint8_t *data, uint16_t value)
+{
+    data[0] = value >> 8;
+    data[1] = value;
+}
+
+static char lower(char c)
+{
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+int dns_parse_ipv4(const char *text, uint32_t *address)
+{
+    if (!text || !address) return -1;
+    uint32_t octets[4] = {0};
+    int part = 0, digits = 0;
+    for (const char *at = text; *at; at++) {
+        if (*at == '.') {
+            if (!digits || part == 3) return -1;
+            part++;
+            digits = 0;
+        } else if (*at >= '0' && *at <= '9') {
+            if (++digits > 3) return -1;
+            octets[part] = octets[part] * 10 + *at - '0';
+            if (octets[part] > 255) return -1;
+        } else return -1;
+    }
+    if (part != 3 || !digits || !octets[0] || octets[0] == 127 ||
+        octets[0] >= 224) return -1;
+    *address = octets[0] << 24 | octets[1] << 16 |
+               octets[2] << 8 | octets[3];
+    return 0;
+}
+
+static int canonical_name(const char *input, char output[DNS_NAME_MAX + 1])
+{
+    if (!input) return -1;
+    size_t length = strlen(input);
+    if (length && input[length - 1] == '.') length--;
+    if (!length || length > DNS_NAME_MAX) return -1;
+    unsigned label = 0;
+    for (size_t i = 0; i < length; i++) {
+        char ch = lower(input[i]);
+        if (ch == '.') {
+            if (!label) return -1;
+            label = 0;
+        } else {
+            if (!((ch >= 'a' && ch <= 'z') ||
+                  (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') ||
+                ++label > 63) return -1;
+        }
+        output[i] = ch;
+    }
+    if (!label) return -1;
+    output[length] = 0;
+    return 0;
+}
+
+static int make_query(const char *name, uint16_t id,
+                      uint8_t packet[DNS_PACKET_MAX])
+{
+    memset(packet, 0, DNS_PACKET_MAX);
+    put16(packet, id);
+    put16(packet + 2, 0x0100); /* Recursion desired. */
+    put16(packet + 4, 1);      /* One A/IN question. */
+    size_t at = 12;
+    const char *label = name;
+    for (const char *p = name;; p++) {
+        if (*p != '.' && *p) continue;
+        size_t length = (size_t)(p - label);
+        if (!length || length > 63 || at + length + 6 > DNS_PACKET_MAX)
+            return -1;
+        packet[at++] = length;
+        memcpy(packet + at, label, length);
+        at += length;
+        if (!*p) break;
+        label = p + 1;
+    }
+    packet[at++] = 0;
+    put16(packet + at, 1); at += 2; /* A */
+    put16(packet + at, 1); at += 2; /* IN */
+    return (int)at;
+}
+
+/* Decode compressed names with bounded backward pointers and total length. */
+static int read_name(const uint8_t *packet, size_t size, size_t *offset,
+                     char name[DNS_NAME_MAX + 1])
+{
+    size_t cursor = *offset, output = 0;
+    bool jumped = false;
+    unsigned pointers = 0;
+    for (;;) {
+        if (cursor >= size) return -1;
+        uint8_t label = packet[cursor++];
+        if (!label) {
+            if (!jumped) *offset = cursor;
+            name[output] = 0;
+            return 0;
+        }
+        if ((label & 0xc0) == 0xc0) {
+            if (cursor >= size || ++pointers > 16) return -1;
+            size_t target = ((size_t)(label & 0x3f) << 8) | packet[cursor];
+            if (target >= cursor - 1) return -1;
+            if (!jumped) *offset = cursor + 1;
+            cursor = target;
+            jumped = true;
+            continue;
+        }
+        if (label & 0xc0 || label > 63 || cursor + label > size ||
+            output + label + (output != 0) > DNS_NAME_MAX) return -1;
+        if (output) name[output++] = '.';
+        for (unsigned i = 0; i < label; i++) {
+            char ch = lower((char)packet[cursor++]);
+            if (ch < 33 || ch > 126) return -1;
+            name[output++] = ch;
+        }
+    }
+}
+
+/* 0: A answer, 1: CNAME needs another query, -8: unrelated response. */
+static int parse_answer(const uint8_t *packet, size_t size, uint16_t id,
+                        const char *question, uint32_t *address,
+                        char alias[DNS_NAME_MAX + 1])
+{
+    if (size < 12 || get16(packet) != id) return -8;
+    uint16_t flags = get16(packet + 2);
+    if (!(flags & 0x8000) || (flags & 0x7800) || get16(packet + 4) != 1)
+        return -8;
+    if (flags & 0x0200) return -5; /* TCP fallback is not implemented. */
+    if ((flags & 15) == 3) return -4; /* NXDOMAIN. */
+    if ((flags & 15) != 0) return -6;
+    size_t answers = get16(packet + 6), at = 12;
+    char name[DNS_NAME_MAX + 1];
+    if (read_name(packet, size, &at, name) || strcmp(name, question) ||
+        at + 4 > size || get16(packet + at) != 1 ||
+        get16(packet + at + 2) != 1) return -8;
+    at += 4;
+    size_t answer_start = at;
+    char current[DNS_NAME_MAX + 1];
+    strcpy(current, question);
+    for (unsigned chain = 0; chain <= DNS_CNAME_LIMIT; chain++) {
+        at = answer_start;
+        char next[DNS_NAME_MAX + 1] = {0};
+        for (size_t i = 0; i < answers; i++) {
+            if (read_name(packet, size, &at, name) || at + 10 > size)
+                return -7;
+            uint16_t type = get16(packet + at);
+            uint16_t klass = get16(packet + at + 2);
+            size_t length = get16(packet + at + 8);
+            at += 10;
+            if (length > size - at) return -7;
+            if (klass == 1 && !strcmp(name, current)) {
+                if (type == 1 && length == 4) {
+                    *address = get32(packet + at);
+                    return 0;
+                }
+                if (type == 5) {
+                    size_t end = at + length, cursor = at;
+                    if (read_name(packet, size, &cursor, next) || cursor != end)
+                        return -7;
+                }
+            }
+            at += length;
+        }
+        if (!next[0]) {
+            if (strcmp(current, question)) {
+                strcpy(alias, current);
+                return 1;
+            }
+            return -6;
+        }
+        strcpy(current, next);
+    }
+    strcpy(alias, current);
+    return 1;
+}
+
+static int query_one(int socket_fd, const char *name, uint32_t server,
+                     uint16_t id, uint32_t *address,
+                     char alias[DNS_NAME_MAX + 1])
+{
+    uint8_t query[DNS_PACKET_MAX], response[DNS_PACKET_MAX];
+    int bytes = make_query(name, id, query);
+    if (bytes < 0) return -1;
+    udp_peer_t destination = {.ip = server, .port = DNS_PORT};
+    for (unsigned attempt = 0; attempt < 3; attempt++) {
+        if (udp_sendto(socket_fd, &destination, query, bytes) != bytes)
+            return -3;
+        utimespec_t clock;
+        if (clock_gettime(&clock)) return -3;
+        uint64_t started = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
+        uint32_t timeout = 1000U << attempt;
+        for (;;) {
+            if (clock_gettime(&clock)) return -3;
+            uint64_t now = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
+            if (now - started >= timeout) break;
+            udp_peer_t source;
+            int size = udp_recvfrom(socket_fd, &source, response,
+                                    sizeof(response), timeout - (now - started));
+            if (size == -3) break;
+            if (size == -2) return -5;
+            if (size < 0) return -3;
+            if (source.ip != server || source.port != DNS_PORT) continue;
+            int result = parse_answer(response, size, id, name,
+                                      address, alias);
+            if (result != -8) return result;
+        }
+    }
+    return -3;
+}
+
+int dns_resolve_ipv4_at(const char *name, uint32_t server, uint32_t *address)
+{
+    if (!address || !server) return -2;
+    char current[DNS_NAME_MAX + 1];
+    if (canonical_name(name, current)) return -1;
+    int socket_fd = udp_open(0);
+    if (socket_fd < 0) return -3;
+    utimespec_t clock;
+    if (clock_gettime(&clock)) { close(socket_fd); return -3; }
+    uint16_t id = (uint16_t)(clock.tv_nsec ^ clock.tv_sec ^ server);
+    int result = -6;
+    for (unsigned chain = 0; chain <= DNS_CNAME_LIMIT; chain++) {
+        char alias[DNS_NAME_MAX + 1] = {0};
+        result = query_one(socket_fd, current, server, ++id,
+                           address, alias);
+        if (result != 1) break;
+        strcpy(current, alias);
+    }
+    close(socket_fd);
+    return result == 1 ? -6 : result;
+}
+
+int dns_resolve_ipv4(const char *name, uint32_t *address)
+{
+    net_interface_info_t info;
+    if (net_get_info(&info)) return -3;
+    return dns_resolve_ipv4_at(name, info.ipv4.dns, address);
+}

@@ -1,4 +1,5 @@
 #include "sysapi.h"
+#include "udns.h"
 #include "uconst.h"
 #include "uio.h"
 #include "uprintf.h"
@@ -34,27 +35,6 @@ static int decimal(const char *text, unsigned max, unsigned *result)
         value = value * 10 + *p - '0';
     }
     *result = value;
-    return 0;
-}
-
-static int parse_ip(const char *text, uint32_t *ip)
-{
-    unsigned octet[4] = {0};
-    for (int i = 0; i < 4; i++) {
-        const char *start = text;
-        unsigned n = 0;
-        while (*text >= '0' && *text <= '9') text++;
-        if (text == start || text - start > 3) return -1;
-        char part[4] = {0};
-        memcpy(part, start, text - start);
-        if (decimal(part, 255, &n)) return -1;
-        octet[i] = n;
-        if (i < 3) {
-            if (*text++ != '.') return -1;
-        } else if (*text) return -1;
-    }
-    if (!octet[0] || octet[0] >= 224) return -1;
-    *ip = (octet[0] << 24) | (octet[1] << 16) | (octet[2] << 8) | octet[3];
     return 0;
 }
 
@@ -285,12 +265,13 @@ int main(char *argv[])
     if (!argv || !argv[0] || !argv[1] || !argv[2] || !argv[3] ||
         (argv[4] && argv[5]) ||
         (strcmp(argv[0], "get") && strcmp(argv[0], "put"))) {
-        printf("usage: tftp get|put IPv4 remote-path local-path [port]\n");
+        printf("usage: tftp get|put IPv4|hostname remote-path local-path [port]\n");
         exit(1);
     }
     udp_peer_t server = {.port = 69};
     unsigned port;
-    if (parse_ip(argv[1], &server.ip) ||
+    if ((dns_parse_ipv4(argv[1], &server.ip) &&
+         dns_resolve_ipv4(argv[1], &server.ip)) ||
         (argv[4] && (decimal(argv[4], 65535, &port) || !port))) {
         printf("tftp: invalid address or port\n");
         exit(1);
