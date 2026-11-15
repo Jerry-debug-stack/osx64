@@ -8,6 +8,7 @@
 #include "task.h"
 #include "machine/usb/scan.h"
 #include "uterminal.h"
+#include "net/net.h"
 
 uint64_t sys_time(void);
 int sys_open(const char *path, int flags, int mode);
@@ -300,4 +301,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     user_tty_setattr,
     user_tty_getsize,
     user_execve,
+    net_ping,
 };

@@ -65,5 +65,6 @@ int usb_unplug(const char *path);
 int tty_getattr(int fd, termios_t *settings);
 int tty_setattr(int fd, const termios_t *settings);
 int tty_getsize(int fd, tty_size_t *size);
+int net_ping(uint32_t destination, uint32_t timeout_ms);
 
 #endif

@@ -9,6 +9,7 @@
 #include "fs/pty.h"
 #include "boot_user_bundle.h"
 #include "user_boot.h"
+#include "net/net.h"
 
 MULTIBOOT_INFO* global_multiboot_info;
 
@@ -76,6 +77,7 @@ void ehci_initial_scan(void);
 void ehci_topology_thread(void);
 void xhci_topology_thread(void);
 void usb_scan_init(void);
+void net_poll_thread(void);
 
 void init(void){
     wb_printf("[SYSTEM ] enter init progress!\n");
@@ -85,6 +87,8 @@ void init(void){
     enumerate_pcie_devices();
 
     kernel_thread_link_init("ahci",ahci_kernel_thread,NULL);
+    if (net_is_configured())
+        kernel_thread_link_init("net",net_poll_thread,NULL);
     kernel_thread_link_init("uhci",uhci_kernel_thread,NULL);
     kernel_thread_link_init("ehci",ehci_kernel_thread,NULL);
     

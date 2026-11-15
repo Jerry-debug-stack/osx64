@@ -53,6 +53,16 @@ static uint64_t hpet_elapsed(uint64_t start, uint64_t now) {
     return (now - start) & hpet_counter_mask;
 }
 
+uint64_t hpet_counter_now(void)
+{
+    return hpet_read(HPET_MAIN_COUNTER);
+}
+
+uint64_t hpet_elapsed_ms(uint64_t start, uint64_t end)
+{
+    return hpet_elapsed(start, end) * 1000 / hpet_frequency_hz;
+}
+
 // --- HPET 初始化函数 ---
 int init_hpet_timer(void) {
     uint64_t cap = hpet_read(HPET_GEN_CAP);

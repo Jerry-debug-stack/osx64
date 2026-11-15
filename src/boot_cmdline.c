@@ -6,6 +6,7 @@
 #include "mm/page_pool.h"
 #include "view/view.h"
 #include "user_boot.h"
+#include "net/net.h"
 
 #define ROOT_UUID_LENGTH 36
 #define CMDLINE_MAX_LENGTH 4096
@@ -14,6 +15,56 @@ extern char rootuuid[ROOT_UUID_LENGTH + 1];
 extern MM_MANAGER mm;
 bool boot_user_module;
 static bool is_separator(char ch);
+
+static bool token_starts_with(const char *text, const char *prefix,
+                              size_t length)
+{
+    for (size_t i = 0; i < length; i++)
+        if (text[i] != prefix[i]) return false;
+    return true;
+}
+
+static bool extract_net_ip(const char *cmdline, size_t length, uint32_t *ip)
+{
+    static const char prefix[] = "net.ip=";
+    *ip = 0;
+    bool found = false;
+    for (size_t start = 0; start < length;) {
+        while (start < length && is_separator(cmdline[start])) start++;
+        size_t end = start;
+        while (end < length && !is_separator(cmdline[end])) end++;
+        if (end - start >= sizeof(prefix) - 1 &&
+            token_starts_with(cmdline + start, prefix, sizeof(prefix) - 1)) {
+            if (found) return false;
+            found = true;
+            uint32_t octets[4] = {0};
+            size_t part = 0;
+            size_t digits = 0;
+            for (size_t at = start + sizeof(prefix) - 1; at < end; at++) {
+                char ch = cmdline[at];
+                if (ch == '.') {
+                    if (!digits || part == 3) return false;
+                    part++;
+                    digits = 0;
+                } else if (ch >= '0' && ch <= '9') {
+                    if (++digits > 3) return false;
+                    octets[part] = octets[part] * 10 + ch - '0';
+                    if (octets[part] > 255) return false;
+                } else {
+                    return false;
+                }
+            }
+            if (part != 3 || !digits || octets[0] == 0 ||
+                octets[0] == 127 || octets[0] >= 224 ||
+                octets[3] == 0 || octets[3] == 255)
+                return false;
+            *ip = (octets[0] << 24) | (octets[1] << 16) |
+                  (octets[2] << 8) | octets[3];
+        }
+        start = end;
+    }
+    return true;
+}
 
 static bool parse_user_source(const char *cmdline, size_t length)
 {
@@ -109,10 +160,13 @@ void parse_cmd_line(MULTIBOOT_INFO *info) {
     size_t length = 0;
     while (length < limit && cmdline[length])
         length++;
+    uint32_t net_ip;
     if (length == limit || !parse_user_source(cmdline, length) ||
+        !extract_net_ip(cmdline, length, &net_ip) ||
         !extract_root_uuid(cmdline, length, rootuuid, sizeof(rootuuid))) {
-        wb_printf("[ PANIC ] invalid root=UUID or user= option\n");
+        wb_printf("[ PANIC ] invalid root=UUID, user=, or net.ip= option\n");
         halt();
     }
+    net_configure(net_ip);
     wb_printf("[CMDLINE] grub says that root is UUID=%s\n", rootuuid);
 }

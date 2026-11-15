@@ -11,3 +11,4 @@ mbedit
 mkfs.ext2
 osctl
 lua
+net

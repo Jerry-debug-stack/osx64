@@ -34,6 +34,7 @@ global usb_unplug
 global tty_getattr
 global tty_setattr
 global tty_getsize
+global net_ping
 
 section .text
     bits 64
@@ -214,5 +215,10 @@ section .text
 
     tty_getsize:
         mov rax,35
+        int 0x80
+        ret
+
+    net_ping:
+        mov rax,37
         int 0x80
         ret

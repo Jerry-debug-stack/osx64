@@ -6,12 +6,15 @@
 #include "const.h"
 #include "lib/io.h"
 #include "fs/sysfs.h"
+#include "machine/net/e1000e.h"
 
 void *init_ahci_disk(int pcie_addr);
 int init_uhci_controller(uint8_t bus, uint8_t dev, uint8_t func);
 int init_ehci_controller(uint8_t bus, uint8_t dev, uint8_t func);
 int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func);
-static void pci_match_driver(uint8_t bus, uint8_t dev, uint8_t func, uint8_t class, uint8_t subclass, uint8_t progif);
+static void pci_match_driver(uint8_t bus, uint8_t dev, uint8_t func,
+                             uint16_t vendor, uint16_t device,
+                             uint8_t class, uint8_t subclass, uint8_t progif);
 void init_ahci_mem(void);
 
 static void pci_scan_function(uint8_t bus, uint8_t dev, uint8_t func)
@@ -30,7 +33,8 @@ static void pci_scan_function(uint8_t bus, uint8_t dev, uint8_t func)
         wb_printf("[  PCI  ] sysfs entry unavailable for %d:%d:%d\n",
                   bus, dev, func);
     wb_printf("[  PCI  ] %d:%d:%d class %x subclass %x progif %x\n", bus, dev, func, class, subclass, progif);
-    pci_match_driver(bus, dev, func, class, subclass, progif);
+    pci_match_driver(bus, dev, func, vendor & 0xffff, vendor >> 16,
+                     class, subclass, progif);
 }
 
 void enumerate_pcie_devices(void)
@@ -61,10 +65,18 @@ void enumerate_pcie_devices(void)
     }
 }
 
-static void pci_match_driver(uint8_t bus, uint8_t dev, uint8_t func, uint8_t class, uint8_t subclass, uint8_t progif)
+static void pci_match_driver(uint8_t bus, uint8_t dev, uint8_t func,
+                             uint16_t vendor, uint16_t device,
+                             uint8_t class, uint8_t subclass, uint8_t progif)
 {
     switch (class)
     {
+
+    case 0x02: // Ethernet controller
+        if (subclass == 0 && vendor == 0x8086 &&
+            (device == 0x1502 || device == 0x10d3))
+            e1000e_probe(bus, dev, func, device);
+        break;
 
     case 0x01: // Mass storage
         if (subclass == 0x06 && progif == 0x01)

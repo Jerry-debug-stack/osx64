@@ -1,0 +1,26 @@
+#ifndef OS_NET_H
+#define OS_NET_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define NET_ETH_FRAME_MAX 1514
+
+/* The driver owns its DMA buffers. send() copies a complete Ethernet frame. */
+typedef struct net_device {
+    uint8_t mac[6];
+    void *context;
+    int (*send)(void *context, const uint8_t *frame, size_t length);
+    void (*poll)(void *context);
+    int (*link_up)(void *context);
+} net_device_t;
+
+void net_configure(uint32_t ip);
+int net_is_configured(void);
+int net_register_device(net_device_t *device);
+void net_receive(const uint8_t *frame, size_t length);
+void net_poll_thread(void);
+/* IPv4 addresses are packed in network byte order (a.b.c.d => a<<24|...). */
+int net_ping(uint32_t destination, uint32_t timeout_ms);
+
+#endif
