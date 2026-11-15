@@ -5,6 +5,8 @@
 #include "mem.h"
 #include "uprintf.h"
 
+#define BLOCK_BATCH_BYTES (32 * 1024)
+
 /* Offsets and lengths at the dd interface are bytes. Block-device syscalls
  * instead count logical blocks, whose size comes from fstat().
  * 返回 0 成功，-1 失败。
@@ -16,10 +18,26 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
     off_t cur_off = offset;
 
     if (block_size) {
-        /* 块设备：逐扇区读取 */
+        /* Full aligned sectors can use one block-device request. Keep the
+         * partial edge on the existing one-sector scratch path. */
         while (remaining > 0) {
             off_t sector = cur_off / block_size;
             size_t sector_off = cur_off % block_size;
+            if (!sector_off && remaining >= block_size) {
+                size_t blocks = remaining / block_size;
+                size_t limit = BLOCK_BATCH_BYTES / block_size;
+                if (blocks > limit) blocks = limit;
+                if (lseek(fd, sector, SEEK_SET) == -1 ||
+                    read(fd, ptr, blocks) != (ssize_t)blocks) {
+                    printf("read (block device)\n");
+                    return -1;
+                }
+                size_t bytes = blocks * block_size;
+                ptr += bytes;
+                cur_off += bytes;
+                remaining -= bytes;
+                continue;
+            }
             size_t to_read = block_size - sector_off;
             if (to_read > remaining)
                 to_read = remaining;
@@ -75,10 +93,26 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
     off_t cur_off = offset;
 
     if (block_size) {
-        /* 块设备：逐扇区处理，必要时先读后写（读-修改-写） */
+        /* Batch full sectors; only partial edge sectors need read-modify-
+         * write. The raw block interface counts sectors, not bytes. */
         while (remaining > 0) {
             off_t sector = cur_off / block_size;
             size_t sector_off = cur_off % block_size;
+            if (!sector_off && remaining >= block_size) {
+                size_t blocks = remaining / block_size;
+                size_t limit = BLOCK_BATCH_BYTES / block_size;
+                if (blocks > limit) blocks = limit;
+                if (lseek(fd, sector, SEEK_SET) == -1 ||
+                    write(fd, ptr, blocks) != (ssize_t)blocks) {
+                    printf("write (block device) error\n");
+                    return -1;
+                }
+                size_t bytes = blocks * block_size;
+                ptr += bytes;
+                cur_off += bytes;
+                remaining -= bytes;
+                continue;
+            }
             size_t to_write = block_size - sector_off;
             if (to_write > remaining)
                 to_write = remaining;
