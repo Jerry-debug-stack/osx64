@@ -43,7 +43,7 @@ static int release_ready(const char *id)
     if (fd < 0) return 0;
     int ready = kernel_read(fd, marker, sizeof(marker)) == sizeof(marker) &&
                 kernel_read(fd, &extra, 1) == 0 &&
-                memcmp(marker, (void *)id, RELEASE_ID_LENGTH) != 0 &&
+                memcmp(marker, id, RELEASE_ID_LENGTH) == 0 &&
                 marker[RELEASE_ID_LENGTH] == '\n';
     sys_close(fd);
     if (!ready) return 0;

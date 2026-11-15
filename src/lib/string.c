@@ -24,14 +24,14 @@ void *memmove(void *dest, const void *src, size_t n) {
     return dest;
 }
 
-uint8_t memcmp(void* a, void* b, uint32_t length)
+int memcmp(const void *a, const void *b, size_t length)
 {
-    uint8_t* p = a;
-    uint8_t* q = b;
-    for (uint32_t i = 0; i < length; i++)
+    const uint8_t *p = a;
+    const uint8_t *q = b;
+    for (size_t i = 0; i < length; i++)
         if (p[i] != q[i])
-            return 0;
-    return 1;
+            return (int)p[i] - (int)q[i];
+    return 0;
 }
 
 uint32_t strlen(const char* str)
