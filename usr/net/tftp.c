@@ -119,7 +119,7 @@ static int receive_with_retries(int fd, udp_peer_t *server, int *tid_known,
     for (int retry = 0; retry < TFTP_RETRIES; retry++) {
         int size = receive_packet(fd, server, tid_known, incoming, capacity,
                                   initial_opcode, initial_block);
-        if (size != -3) return size;
+        if (size != NET_ERR_TIMEOUT) return size;
         if (send_packet(fd, last_peer, last, last_size)) return -1;
     }
     return -3;

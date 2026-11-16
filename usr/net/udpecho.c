@@ -48,7 +48,8 @@ int main(char *argv[])
     for (;;) {
         udp_peer_t peer;
         int size = udp_recvfrom(socket, &peer, bytes, UDP_RECV_MAX, 10000);
-        if (size == -3 || size == -2) continue;
+        if (size == NET_ERR_TIMEOUT || size == NET_UDP_ERR_TRUNCATED)
+            continue;
         if (size == NET_ERR_ICMP) {
             net_icmp_error_t error;
             if (net_get_error(socket, &error) == 1)

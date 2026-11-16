@@ -185,7 +185,7 @@ static int wait_reply(int socket_fd, uint32_t xid, const uint8_t mac[6],
         udp_peer_t source;
         int size = udp_recvfrom(socket_fd, &source, packet, sizeof(packet),
                                 timeout_ms - (uint32_t)(now - started));
-        if (size == -3) return -3;
+        if (size == NET_ERR_TIMEOUT) return -3;
         if (size < 0) return -1;
         dhcp_reply_t reply;
         if (source.port != DHCP_SERVER_PORT ||

@@ -32,7 +32,8 @@ int main(char *argv[])
     for (;;) {
         udp_peer_t peer;
         int fd = tcp_accept(listener, &peer, 10000);
-        if (fd == -3 || fd == -2) continue;
+        if (fd == NET_ERR_TIMEOUT || fd == NET_TCP_ERR_ACCEPT_RETRY)
+            continue;
         if (fd < 0) break;
         net_interface_info_t info;
         if (net_get_info(&info) || !info.ipv4.address ||

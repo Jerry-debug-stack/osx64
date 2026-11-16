@@ -130,7 +130,8 @@ int main(char *argv[])
     for (;;) {
         udp_peer_t peer;
         int client = tcp_accept(listener, &peer, 10000);
-        if (client == -3 || client == -2) continue;
+        if (client == NET_ERR_TIMEOUT ||
+            client == NET_TCP_ERR_ACCEPT_RETRY) continue;
         if (client < 0) break;
         if (direct_peer(&peer)) {
             int status = request_status(client);

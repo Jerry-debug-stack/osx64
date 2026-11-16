@@ -274,8 +274,8 @@ static int query_one(int socket_fd, const char *name, uint32_t server,
             udp_peer_t source;
             int size = udp_recvfrom(socket_fd, &source, response,
                                     sizeof(response), timeout - (now - started));
-            if (size == -3) break;
-            if (size == -2) {
+            if (size == NET_ERR_TIMEOUT) break;
+            if (size == NET_UDP_ERR_TRUNCATED) {
                 if (source.ip != server || source.port != DNS_PORT)
                     continue;
                 return query_tcp(query, bytes, name, server, id,
