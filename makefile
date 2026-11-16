@@ -15,6 +15,10 @@ u_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmo
 # Flags and tools that affect shared build artifacts determine their cache key.
 BUILD_CONFIG := o2-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '$(ld)' '$(gcc)' '$(objcopy)' | sha256sum | cut -c1-12)
 PRESET ?= default
+# Optional machine-local PXE settings live outside the Git checkout.
+PXE_LOCAL_CONFIG ?= ../notes/net/8570p-local.env
+-include $(PXE_LOCAL_CONFIG)
+PXE_DIR ?=
 PXE_USER_MODE ?= module
 PXE_ROOT_UUID ?=
 PXE_SOURCE_CONFIG ?= grub.cfg
@@ -150,7 +154,8 @@ $(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(PRESET_FILE) $(STAGE_READY)
 user-bundle: $(USER_BOOT_BUNDLE)
 
 pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) $(PXE_SOURCE_CONFIG) pxe_stage.sh
-	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR to the TFTP root' >&2; exit 2; }
+	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR in $(PXE_LOCAL_CONFIG)' >&2; exit 2; }
+	@test -n "$(PXE_ROOT_UUID)" || { echo 'Set PXE_ROOT_UUID in $(PXE_LOCAL_CONFIG); refusing to use the install-image UUID' >&2; exit 2; }
 	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) "$(PXE_SOURCE_CONFIG)" "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
 
 $(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
