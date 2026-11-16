@@ -96,7 +96,8 @@ int tcp_set_nodelay(int fd, int enabled);
 int tcp_get_status(int fd, net_tcp_status_t *status);
 /* A positive result is bytes accepted into TCP, not bytes ACKed by the peer.
  * The network thread sends and retransmits accepted bytes. Later writes can
- * join the 16 KiB per-connection buffer; -3 means this call accepted nothing. */
+ * join the 64 KiB per-connection buffer; each call accepts at most 16 KiB.
+ * A -3 result means this call accepted nothing. */
 int tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 /* Urgent bytes remain in the ordinary byte stream; get_status reports the
  * receive boundary. See RFC 6093. */

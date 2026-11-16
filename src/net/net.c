@@ -2929,16 +2929,18 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
     spin_unlock(&tcp_lock);
     if (dead) return -1;
     /* Keep confirmed bytes from pinning the front of the bounded send
-     * buffer. tx_busy excludes concurrent appends while the network thread
-     * compacts it; snd_nxt and snd_una remain absolute sequence numbers. */
+     * buffer. tx_busy excludes appends while copying; tcp_lock publishes
+     * base/length/sent together for tcp_get_status. */
     if (unacked != tx->base) {
         size_t confirmed = (size_t)(unacked - tx->base);
         if (confirmed > tx->sent || confirmed > tx->length)
             return -1;
         memmove(tx->data, tx->data + confirmed, tx->length - confirmed);
+        spin_lock(&tcp_lock);
         tx->base = unacked;
         tx->length -= confirmed;
         tx->sent -= confirmed;
+        spin_unlock(&tcp_lock);
         *space_freed = true;
     }
     if (unacked == tx->base + tx->length) return 2;
