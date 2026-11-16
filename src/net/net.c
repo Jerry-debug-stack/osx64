@@ -53,6 +53,8 @@
 #define TCP_SWS_OVERRIDE_MS 200
 #define TCP_RX_UPDATE_THRESHOLD TCP_MSS_MAX
 #define TCP_DATA_FAILURE_MS 120000
+#define TCP_TIME_WAIT_MS 240000
+#define TCP_TIME_WAIT_SLOTS 512
 
 static net_device_t *active_device;
 static irq_event_t net_event;
@@ -157,7 +159,7 @@ typedef struct tcp_socket {
     /* sending: 1 while the syscall drives tx, 2 after it returns with
      * accepted bytes and the network thread takes over. */
     uint8_t sending, tx_busy, releasing;
-    uint8_t fin_acked, peer_fin, reset, error_valid, icmp_hard;
+    uint8_t fin_acked, peer_fin, active_closer, reset, error_valid, icmp_hard;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
     uint8_t duplicate_acks, fast_recovery, fast_retransmit_pending;
     net_icmp_error_t last_error;
@@ -176,6 +178,14 @@ typedef struct tcp_socket {
  * neither network sends nor user-page access occurs with this lock held. */
 static spinlock_t tcp_lock;
 static tcp_socket_t *tcp_sockets[TCP_SOCKETS_MAX];
+typedef struct tcp_time_wait {
+    uint32_t local_ip, remote_ip, generation;
+    uint32_t snd_nxt, rcv_nxt;
+    uint16_t local_port, remote_port;
+    uint64_t started_at;
+    uint8_t valid;
+} tcp_time_wait_t;
+static tcp_time_wait_t tcp_time_wait[TCP_TIME_WAIT_SLOTS];
 static uint16_t next_tcp_port = 49152;
 static struct {
     uint8_t active;
@@ -1135,6 +1145,83 @@ static size_t tcp_refuse_segment(uint8_t *frame, const uint8_t *ip,
     return 14 + 40;
 }
 
+/* A completed active close retains only the wire identity and sequence
+ * numbers, leaving active TCP slots available for new connections. These
+ * helpers run with tcp_lock held. */
+static void tcp_time_wait_store(const tcp_socket_t *sock)
+{
+    uint64_t now = hpet_counter_now();
+    tcp_time_wait_t *selected = &tcp_time_wait[0];
+    for (unsigned i = 0; i < TCP_TIME_WAIT_SLOTS; i++) {
+        tcp_time_wait_t *entry = &tcp_time_wait[i];
+        if (!entry->valid ||
+            hpet_elapsed_ms(entry->started_at, now) >= TCP_TIME_WAIT_MS) {
+            selected = entry;
+            break;
+        }
+        if (hpet_elapsed_ms(entry->started_at, now) >
+            hpet_elapsed_ms(selected->started_at, now))
+            selected = entry;
+    }
+    *selected = (tcp_time_wait_t){
+        .local_ip = sock->local_ip, .remote_ip = sock->remote_ip,
+        .generation = sock->generation,
+        .local_port = sock->local_port, .remote_port = sock->remote_port,
+        .snd_nxt = sock->snd_nxt, .rcv_nxt = sock->rcv_nxt,
+        .started_at = now, .valid = 1
+    };
+}
+
+static tcp_time_wait_t *tcp_time_wait_find(uint32_t local_ip,
+                                           uint16_t local_port,
+                                           uint32_t remote_ip,
+                                           uint16_t remote_port,
+                                           uint32_t generation)
+{
+    uint64_t now = hpet_counter_now();
+    for (unsigned i = 0; i < TCP_TIME_WAIT_SLOTS; i++) {
+        tcp_time_wait_t *entry = &tcp_time_wait[i];
+        if (!entry->valid) continue;
+        if (hpet_elapsed_ms(entry->started_at, now) >= TCP_TIME_WAIT_MS) {
+            entry->valid = 0;
+            continue;
+        }
+        if (entry->generation == generation &&
+            entry->local_ip == local_ip &&
+            entry->local_port == local_port &&
+            entry->remote_ip == remote_ip &&
+            entry->remote_port == remote_port)
+            return entry;
+    }
+    return NULL;
+}
+
+static size_t tcp_time_wait_ack(uint8_t *frame, const uint8_t *incoming_ip,
+                                const tcp_time_wait_t *entry)
+{
+    ethernet_header(frame, incoming_ip - 8, ETH_IPV4);
+    uint8_t *ip = frame + 14;
+    memset(ip, 0, 40);
+    ip[0] = 0x45;
+    put16(ip + 2, 40);
+    put16(ip + 6, 0x4000);
+    ip[8] = 64;
+    ip[9] = IP_TCP;
+    put32(ip + 12, entry->local_ip);
+    put32(ip + 16, entry->remote_ip);
+    put16(ip + 10, checksum(ip, 20));
+    uint8_t *tcp = ip + 20;
+    put16(tcp, entry->local_port);
+    put16(tcp + 2, entry->remote_port);
+    put32(tcp + 4, entry->snd_nxt);
+    put32(tcp + 8, entry->rcv_nxt);
+    tcp[12] = 5 << 4;
+    tcp[13] = TCP_ACK;
+    put16(tcp + 16, tcp_checksum(entry->local_ip, entry->remote_ip,
+                                 tcp, 20));
+    return 14 + 40;
+}
+
 static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                         uint32_t generation)
 {
@@ -1173,6 +1260,18 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             sock = candidate;
             break;
         }
+    }
+    tcp_time_wait_t *closed = !sock ? tcp_time_wait_find(
+        local_ip, local_port, source_ip, source_port, generation) : NULL;
+    if (closed) {
+        /* The peer may have missed our final ACK. Ignore old ACK/RST/SYN
+         * traffic, but acknowledge a repeated FIN and restart 2 MSL. */
+        if ((flags & TCP_FIN) && !(flags & (TCP_RST | TCP_SYN)) &&
+            seq + (uint32_t)(bytes - tcp_header) + 1 == closed->rcv_nxt) {
+            reply_bytes = tcp_time_wait_ack(reply, ip, closed);
+            closed->started_at = hpet_counter_now();
+        }
+        goto tcp_received;
     }
     if (!sock &&
         (flags & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN) {
@@ -2134,6 +2233,9 @@ static int tcp_release(inode_t *inode, file_t *file)
     spin_lock(&tcp_lock);
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
         if (tcp_sockets[i] == sock) tcp_sockets[i] = NULL;
+    if (sock->active_closer && sock->fin_acked && sock->peer_fin &&
+        current_generation == sock->generation)
+        tcp_time_wait_store(sock);
     if (sock->state == TCP_LISTEN) {
         pending = sock->pending;
         sock->pending = NULL;
@@ -2369,6 +2471,9 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
             if (tcp_sockets[i] && tcp_sockets[i]->local_port == candidate)
                 used = true;
+        if (!used && tcp_time_wait_find(config.address, candidate,
+                                        peer.ip, peer.port, generation))
+            used = true;
         if (!used) { sock->local_port = candidate; break; }
     }
     if (slot < 0 || !sock->local_port ||
@@ -2814,6 +2919,7 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
     }
     already_closed = sock->state == TCP_CLOSED;
     if (sock->state == TCP_ESTABLISHED || sock->state == TCP_CLOSE_WAIT) {
+        sock->active_closer = sock->state == TCP_ESTABLISHED;
         bytes = tcp_frame(frame, sock, sock->snd_nxt,
                           TCP_FIN | TCP_ACK, NULL, 0);
         sock->snd_nxt++;
