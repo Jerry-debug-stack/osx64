@@ -121,6 +121,15 @@ $(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(ST
 PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(3)
 endef
 
+# Called by a package for versioned data, such as a system service unit.
+# Arguments: source file, path relative to STAGE_SYSTEM, owner package.
+define package_file
+$(STAGE_SYSTEM)/$(2): $(1) usr/$(3)/Makefile $(PRESET_FILE) $(STAGE_READY)
+	@mkdir -p $$(dir $$@)
+	cp -- $$< $$@
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(2)
+endef
+
 include $(PACKAGE_MAKEFILES)
 
 ifneq ($(words $(PACKAGE_INSTALLED)),$(words $(sort $(PACKAGE_INSTALLED))))
@@ -128,6 +137,12 @@ $(error Two packages install to the same path)
 endif
 ifneq ($(filter-out $(STAGE_SYSTEM)/%,$(PACKAGE_INSTALLED)),)
 $(error Package installation escapes the staged partitions)
+endif
+ifneq ($(words $(SERVICE_UNITS)),$(words $(sort $(SERVICE_UNITS))))
+$(error Duplicate system service unit)
+endif
+ifneq ($(filter-out $(SERVICE_UNITS),$(BOOT_SERVICES)),)
+$(error Boot service has no selected package unit: $(filter-out $(SERVICE_UNITS),$(BOOT_SERVICES)))
 endif
 -include $(KERNEL_C_OBJS:.o=.d) $(PUB_OBJS:.o=.d) $(USER_OBJS:.o=.d)
 
@@ -142,12 +157,25 @@ $(STAGE_BOOT)/grub/grub.cfg: grub.cfg $(STAGE_READY)
 $(STAGE_BOOT)/osx64-boot.marker: $(STAGE_READY)
 	@printf 'osx64 boot partition\n' > $@
 
+SYSTEM_SERVICE_FILES := $(addprefix $(STAGE_SYSTEM)/os/etc/services/system/,$(addsuffix .service,$(SERVICE_UNITS)))
+BOOT_SERVICE_LIST := $(STAGE_SYSTEM)/os/etc/services/boot.list
+$(BOOT_SERVICE_LIST): $(SYSTEM_SERVICE_FILES) $(PRESET_FILE) $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	@: > $@.tmp
+	@set -eu; for unit in $(sort $(BOOT_SERVICES)); do \
+	  case "$$unit" in *[!a-z0-9._-]*|'') echo "Invalid boot service: $$unit" >&2; exit 1;; esac; \
+	  test -f "$(STAGE_SYSTEM)/os/etc/services/system/$$unit.service" || \
+	    { echo "Missing boot service unit: $$unit" >&2; exit 1; }; \
+	  printf '%s\n' "$$unit" >> $@.tmp; \
+	done
+	@mv -- $@.tmp $@
+
 STAGED_FILES := $(STAGE_BOOT)/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
-    $(STAGE_BOOT)/osx64-boot.marker $(PACKAGE_INSTALLED)
+    $(STAGE_BOOT)/osx64-boot.marker $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST)
 
 # The PXE module overlays /root/os in RAM during development boots.
 USER_BOOT_BUNDLE := $(USER_PKG_DIR)/boot-bundle-$(PRESET).tar
-$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(PRESET_FILE) $(STAGE_READY)
+$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST) $(PRESET_FILE) $(STAGE_READY)
 	@test -z "$(filter-out $(STAGE_SYSTEM)/os/%,$(PACKAGE_INSTALLED))" || { \
   echo 'PXE user bundle currently supports only system/os package files' >&2; exit 1; }
 	@mkdir -p $(dir $@)
