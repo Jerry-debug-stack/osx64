@@ -22,6 +22,10 @@
 #define ARP_REQUEST_INTERVAL_MS 1000
 #define ICMP_ECHO_REPLY 0
 #define ICMP_ECHO_REQUEST 8
+#define ICMP_DEST_UNREACHABLE 3
+#define ICMP_PROTOCOL_UNREACHABLE 2
+#define ICMP_PORT_UNREACHABLE 3
+#define ICMP_ERROR_INTERVAL_MS 100
 #define TCP_SOCKETS_MAX 8
 #define TCP_RECEIVE_BYTES 8192
 #define TCP_FIN 0x01
@@ -56,6 +60,8 @@ static struct {
     uint8_t conflict;
 } probe;
 static uint16_t next_identifier = 1;
+static uint64_t last_icmp_error;
+static uint8_t icmp_error_sent;
 typedef struct udp_datagram {
     udp_peer_t source;
     uint16_t length;
@@ -553,23 +559,28 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     return result;
 }
 
-static void receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
+/* -1: malformed or unsupported size; 0: delivered or socket queue full;
+ * 1: valid datagram for an unopened port. A full queue is not an unopened
+ * port and must not cause an ICMP Port Unreachable response. */
+static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
 {
     const uint8_t *udp = ip + header_bytes;
     size_t available = total - header_bytes;
-    if (available < 8) return;
+    if (available < 8) return -1;
     size_t length = be16(udp + 4);
-    if (length < 8 || length > available || length - 8 > UDP_PAYLOAD_MAX ||
-        !be16(udp + 2)) return;
+    if (length < 8 || length > available || length - 8 > UDP_PAYLOAD_MAX)
+        return -1;
     uint32_t source_ip = be32(ip + 12);
     if (be16(udp + 6) &&
         udp_checksum(source_ip, be32(ip + 16), udp, length))
-        return;
+        return -1;
 
+    int result = 1;
     spin_lock(&udp_lock);
     for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
         udp_socket_t *sock = udp_sockets[i];
         if (!sock || sock->port != be16(udp + 2)) continue;
+        result = 0;
         if (sock->count < UDP_QUEUE_DEPTH) {
             udp_datagram_t *packet = &sock->queue[(sock->head + sock->count) % UDP_QUEUE_DEPTH];
             packet->source.ip = source_ip;
@@ -582,6 +593,7 @@ static void receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
         break;
     }
     spin_unlock(&udp_lock);
+    return result;
 }
 
 /* Build a segment from a control-block snapshot while tcp_lock is held.
@@ -836,6 +848,50 @@ tcp_received:
         active_device->send(active_device->context, reply, reply_bytes);
 }
 
+static void send_icmp_unreachable(const uint8_t *frame, size_t ip_header,
+                                  size_t ip_bytes, uint8_t code,
+                                  const net_ipv4_config_t *config,
+                                  uint32_t generation)
+{
+    const uint8_t *incoming_ip = frame + 14;
+    /* Never send an ICMP error about a link-layer broadcast or multicast. */
+    if (!config->address || (frame[0] & 1)) return;
+    uint64_t now = hpet_counter_now();
+    spin_lock(&state_lock);
+    bool allowed = config_generation == generation &&
+        (!icmp_error_sent ||
+         hpet_elapsed_ms(last_icmp_error, now) >= ICMP_ERROR_INTERVAL_MS);
+    if (allowed) {
+        last_icmp_error = now;
+        icmp_error_sent = 1;
+    }
+    spin_unlock(&state_lock);
+    if (!allowed) return;
+
+    /* RFC 792 quotes the offending IP header and its first eight data
+     * bytes, so a transport can identify the original destination port. */
+    size_t quote = ip_bytes - ip_header;
+    if (quote > 8) quote = 8;
+    quote += ip_header;
+    uint8_t reply[14 + 20 + 8 + 60 + 8] = {0};
+    ethernet_header(reply, frame + 6, ETH_IPV4);
+    uint8_t *ip = reply + 14;
+    ip[0] = 0x45;
+    put16(ip + 2, 20 + 8 + quote);
+    put16(ip + 6, 0x4000);
+    ip[8] = 64;
+    ip[9] = IP_ICMP;
+    put32(ip + 12, config->address);
+    put32(ip + 16, be32(incoming_ip + 12));
+    put16(ip + 10, checksum(ip, 20));
+    uint8_t *icmp = ip + 20;
+    icmp[0] = ICMP_DEST_UNREACHABLE;
+    icmp[1] = code;
+    memcpy(icmp + 8, incoming_ip, quote);
+    put16(icmp + 2, checksum(icmp, 8 + quote));
+    active_device->send(active_device->context, reply, 14 + 20 + 8 + quote);
+}
+
 static void receive_ipv4(const uint8_t *frame, size_t length)
 {
     if (length < 14 + 20)
@@ -850,7 +906,8 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     uint32_t destination = be32(ip + 16);
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
-    if (total < header_bytes || total > length - 14 ||
+    if (total < header_bytes || total > length - 14 || !ip[8] ||
+        (be16(ip + 6) & 0x8000) ||
         (be16(ip + 6) & 0x3fff) != 0 ||
         !unicast_ip(source))
         return;
@@ -864,14 +921,23 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
             return;
     }
     if (ip[9] == IP_UDP) {
-        receive_udp(ip, header_bytes, total);
+        if (receive_udp(ip, header_bytes, total) == 1 &&
+            destination == config.address)
+            send_icmp_unreachable(frame, header_bytes, total,
+                                  ICMP_PORT_UNREACHABLE,
+                                  &config, generation);
         return;
     }
     if (ip[9] == IP_TCP) {
         receive_tcp(ip, header_bytes, total, generation);
         return;
     }
-    if (ip[9] != IP_ICMP) return;
+    if (ip[9] != IP_ICMP) {
+        send_icmp_unreachable(frame, header_bytes, total,
+                              ICMP_PROTOCOL_UNREACHABLE,
+                              &config, generation);
+        return;
+    }
     const uint8_t *icmp = ip + header_bytes;
     size_t icmp_bytes = total - header_bytes;
     if (icmp_bytes < 8 || icmp[1] != 0 || checksum(icmp, icmp_bytes) != 0)
