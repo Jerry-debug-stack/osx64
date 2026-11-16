@@ -49,9 +49,9 @@ typedef struct net_interface_info {
 #define UDP_PAYLOAD_MAX UDP_SEND_MAX
 #define UDP_RECV_MAX 65507
 
-/* TCP advertises an Ethernet-sized MSS and sends at most eight segments
- * before waiting for their cumulative ACK. TCP_SEND_MAX is the size of one
- * user write, not the size of one wire segment. */
+/* TCP advertises an Ethernet-sized MSS. A write may keep multiple segments
+ * in flight within the congestion and peer receive windows. TCP_SEND_MAX is
+ * the size of one user write, not the size of one wire segment. */
 #define TCP_MSS_MAX 1460
 #define TCP_SEND_MAX 16384
 #define TCP_RECV_MAX 4096
