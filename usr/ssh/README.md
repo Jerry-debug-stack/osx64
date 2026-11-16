@@ -10,9 +10,19 @@ files are explicit osx64 build configuration, rather than host-generated
 feature probes. Upstream files remain unmodified so that port changes are
 visible in this directory.
 
-The server is still under development. The default image currently includes
-only `ssh-keygen`, which generates a host key on the target's persistent disk.
-The target design is one root account, Ed25519 public-key authentication,
-one SSH session, and a persistent host key. No password authentication is
-planned. Local processes all run with the OS's existing privilege model;
-this port does not pretend to provide Unix UID isolation.
+The default image includes `ssh-keygen`, which generates a host key on the
+target's persistent disk, and `sshd` as an opt-in service. It is not in the
+boot service list. After networking is configured, run `ssh-keygen` once,
+place the client's OpenSSH-format Ed25519 public key in
+`/root/etc/ssh/authorized_keys`, then run `svc start system:sshd`. From the
+client, connect with `ssh -tt root@<target-ip>`. The host key is retained on
+the target disk; do not regenerate it during an ordinary update.
+
+The server supports one root account, Ed25519 public-key authentication and
+one active PTY-backed interactive shell. A second simultaneous connection is
+closed; after the first session exits, another can log in. It does not offer
+passwords, remote commands, SFTP, forwarding or rekey. The PTY reports a
+fixed 80x25 size. A session is closed after one hour; the initial handshake
+has a one-minute deadline.
+Local processes all run with the OS's privilege model; this port does not
+pretend to provide Unix UID isolation.

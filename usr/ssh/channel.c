@@ -1,0 +1,271 @@
+/* osx64 PTY-backed subset of TinySSH's session channel.  Only an
+ * authenticated interactive root shell is supported in this stage. */
+#include "sysapi.h"
+#include "uconst.h"
+#include "ustring.h"
+#include "vendor/tinyssh/channel.h"
+#include "vendor/tinyssh/global.h"
+#include "vendor/tinyssh/purge.h"
+
+#define SSH_MASTER "/dev/pty_m9"
+#define SSH_SLAVE "/dev/pty_s9"
+#define SSH_SHELL "/root/os/bash"
+#define SSH_FD_LIMIT 64
+
+struct channel channel;
+static int child_done;
+static int child_status;
+
+static void check_child(void)
+{
+    if (channel.pid <= 0 || child_done) return;
+    int status = 0;
+    int result = waitpid_nonblock((int)channel.pid, &status);
+    if (result > 0 || result < 0) {
+        child_done = 1;
+        child_status = result > 0 ? status : 1;
+    }
+}
+
+void channel_init(void)
+{
+    purge(&channel, sizeof channel);
+    channel.fd0 = channel.fd1 = channel.fd2 = -1;
+    channel.master = channel.slave = -1;
+    child_done = child_status = 0;
+}
+
+void channel_purge(void)
+{
+    purge(&channel, sizeof channel);
+    child_done = child_status = 0;
+}
+
+int channel_open(const char *user, crypto_uint32 id, crypto_uint32 remote_window,
+                 crypto_uint32 maxpacket, crypto_uint32 *local_window)
+{
+    if (!user || strcmp(user, "root") || !local_window || !maxpacket ||
+        channel.maxpacket || channel.pid) return 0;
+    channel.id = id;
+    channel.maxpacket = maxpacket;
+    channel.remotewindow = remote_window;
+    channel.localwindow = CHANNEL_BUFSIZE;
+    *local_window = channel.localwindow;
+    strcpy(channel.user, "root");
+    return 1;
+}
+
+int channel_openterminal(const char *term, crypto_uint32 columns,
+                         crypto_uint32 rows, crypto_uint32 pixels_x,
+                         crypto_uint32 pixels_y)
+{
+    (void)term;
+    if (!channel.maxpacket || channel.pid || channel.flagterminal) return 0;
+    int master = open(SSH_MASTER, O_RDWR | O_NOCTTY, 0);
+    if (master < 0) return 0;
+    int slave = open(SSH_SLAVE, O_RDWR | O_NOCTTY, 0);
+    if (slave < 0) { close(master); return 0; }
+    channel.master = master;
+    channel.slave = slave;
+    channel.flagterminal = 1;
+    channel.a = columns;
+    channel.b = rows;
+    channel.x = pixels_x;
+    channel.y = pixels_y;
+    return 1;
+}
+
+void channel_ptyresize(crypto_uint32 columns, crypto_uint32 rows,
+                       crypto_uint32 pixels_x, crypto_uint32 pixels_y)
+{
+    /* The current PTY reports a fixed 80x25 size; retain the requested
+     * dimensions for a later tty_setsize syscall without lying to apps. */
+    channel.a = columns;
+    channel.b = rows;
+    channel.x = pixels_x;
+    channel.y = pixels_y;
+}
+
+int channel_env(const char *name, const char *value)
+{
+    (void)name;
+    (void)value;
+    return 0;
+}
+
+int channel_exec(const char *command)
+{
+    if (!channel.flagterminal || command || channel.pid || channel.slave < 0)
+        return 0;
+    int pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        close(channel.master);
+        if (dup2(channel.slave, 0) != 0 ||
+            dup2(channel.slave, 1) != 1 ||
+            dup2(channel.slave, 2) != 2) exit(111);
+        if (channel.slave > 2) close(channel.slave);
+        for (int fd = 3; fd < SSH_FD_LIMIT; fd++) close(fd);
+        chdir("/root");
+        char *argv[] = {0}; /* osx64 argv excludes the executable name */
+        execv(SSH_SHELL, argv);
+        exit(111);
+    }
+    close(channel.slave);
+    channel.slave = -1;
+    channel.pid = pid;
+    channel.fd0 = channel.fd1 = channel.master;
+    channel.fd2 = -1;
+    if (channel.remoteeof) channel_puteof();
+    return 1;
+}
+
+void channel_put(unsigned char *data, long long length)
+{
+    if (!channel.maxpacket || length < 0 ||
+        (crypto_uint32)length > channel.localwindow ||
+        (length && !data)) global_die(111);
+    channel.localwindow -= (crypto_uint32)length;
+    if (channel.pid <= 0 || channel.fd0 < 0 || channel.remoteeof) return;
+    if (channel.len0 + length > CHANNEL_BUFSIZE) global_die(111);
+    memcpy(channel.buf0 + channel.len0, data, (size_t)length);
+    channel.len0 += length;
+}
+
+void channel_putextended(long long length)
+{
+    if (length < 0 || (crypto_uint32)length > channel.localwindow)
+        global_die(111);
+    channel.localwindow -= (crypto_uint32)length;
+}
+
+void channel_puteof(void)
+{
+    channel.remoteeof = 1;
+}
+
+void channel_close(void)
+{
+    channel.flagclosed = 1;
+    channel_puteof();
+}
+
+int channel_putisready(void)
+{
+    return channel.maxpacket && channel.pid > 0 && channel.fd0 >= 0 &&
+           !channel.remoteeof && channel.len0 < CHANNEL_BUFSIZE;
+}
+
+long long channel_read(unsigned char *buffer, long long length)
+{
+    if (!buffer || length <= 0 || channel.fd1 < 0 ||
+        !channel.remotewindow) return 0;
+    if ((crypto_uint32)length > channel.remotewindow)
+        length = channel.remotewindow;
+    if (length > 4096) length = 4096;
+    ssize_t n = read(channel.fd1, (char *)buffer, (size_t)length);
+    if (n > 0) {
+        channel.remotewindow -= (crypto_uint32)n;
+        return n;
+    }
+    check_child();
+    if (child_done && channel.fd1 >= 0) {
+        close(channel.fd1);
+        channel.fd0 = channel.fd1 = channel.master = -1;
+    }
+    return 0;
+}
+
+long long channel_extendedread(unsigned char *buffer, long long length)
+{
+    (void)buffer;
+    (void)length;
+    return 0;
+}
+
+int channel_readisready(void)
+{
+    return channel.maxpacket && channel.pid > 0 && channel.fd1 >= 0 &&
+           channel.remotewindow > 0;
+}
+
+int channel_extendedreadisready(void) { return 0; }
+
+void channel_writehangup(void)
+{
+    channel.fd0 = -1;
+    channel.len0 = 0;
+}
+
+int channel_write(void)
+{
+    if (channel.fd0 < 0) return 0;
+    if (!channel.len0) return 1;
+    ssize_t n = write(channel.fd0, (const char *)channel.buf0,
+                      (size_t)channel.len0);
+    if (n <= 0) { channel_writehangup(); return 0; }
+    memmove(channel.buf0, channel.buf0 + n, (size_t)(channel.len0 - n));
+    channel.len0 -= n;
+    return 1;
+}
+
+int channel_writeisready(void)
+{
+    return channel.maxpacket && channel.pid > 0 && channel.fd0 >= 0 &&
+           channel.len0 > 0;
+}
+
+int channel_iseof(void)
+{
+    check_child();
+    return channel.maxpacket && child_done && channel.fd1 < 0;
+}
+
+int channel_waitnohang(int *signal, int *code)
+{
+    if (!signal || !code) return 0;
+    check_child();
+    if (!child_done) return 0;
+    *signal = 0;
+    *code = child_status;
+    channel.pid = -1;
+    return 1;
+}
+
+int channel_getfd0(void) { return channel.fd0; }
+int channel_getfd1(void) { return channel.fd1; }
+int channel_getfd2(void) { return channel.fd2; }
+long long channel_getlen0(void) { return channel.len0; }
+crypto_uint32 channel_getid(void) { return channel.id; }
+crypto_uint32 channel_getlocalwindow(void) { return channel.localwindow; }
+
+void channel_incrementremotewindow(crypto_uint32 amount)
+{
+    if (amount > UINT32_MAX - channel.remotewindow) global_die(111);
+    channel.remotewindow += amount;
+}
+
+void channel_incrementlocalwindow(crypto_uint32 amount)
+{
+    if (amount > UINT32_MAX - channel.localwindow) global_die(111);
+    channel.localwindow += amount;
+}
+
+int ssh_channel_cleanup(void)
+{
+    if (channel.master >= 0) close(channel.master);
+    if (channel.slave >= 0) close(channel.slave);
+    channel.master = channel.slave = channel.fd0 = channel.fd1 = -1;
+    if (channel.pid > 0 && !child_done) {
+        terminate_child((int)channel.pid);
+        for (int n = 0; n < 50; n++) {
+            check_child();
+            if (child_done) break;
+            sleep_ms(20);
+        }
+        /* Never hand PTY 9 to a new login while an old shell can still run. */
+        if (!child_done) return -1;
+    }
+    channel_init();
+    return 0;
+}

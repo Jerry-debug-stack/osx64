@@ -2,6 +2,7 @@
  * UID/permission model: every local program is trusted with /root.  SSH
  * authentication still requires an exact, signed Ed25519 public key. */
 #include "sysapi.h"
+#include "uconst.h"
 #include "ustring.h"
 #include "vendor/tinyssh/subprocess.h"
 
@@ -27,8 +28,13 @@ int subprocess_auth(const char *account, const char *algorithm, const char *key)
         strcmp(algorithm, "ssh-ed25519") != 0)
         return -1;
 
-    int fd = open(SSH_AUTH_KEYS, 0, 0);
+    int fd = open(SSH_AUTH_KEYS, O_RDONLY | O_NOFOLLOW, 0);
     if (fd < 0) return -1;
+    stat_t st;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.mode)) {
+        close(fd);
+        return -1;
+    }
     char line[SSH_KEY_LINE_MAX];
     size_t used = 0;
     int overlong = 0;
