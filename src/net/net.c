@@ -137,6 +137,7 @@ typedef struct tcp_socket {
     uint32_t srtt_ms, rttvar_ms, rto_ms, rtt_seq;
     uint32_t cwnd, ssthresh, ca_acked;
     uint64_t rtt_sent_at;
+    uint64_t last_data_activity_at;
     tcp_state_t state;
     uint8_t sending, fin_acked, peer_fin, reset, error_valid, icmp_hard;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
@@ -1252,6 +1253,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         }
         sock->snd_una = ack;
         if (ack != previous) {
+            if (sock->sending)
+                sock->last_data_activity_at = hpet_counter_now();
             sock->duplicate_acks = 0;
             if (sock->fast_recovery) {
                 /* Reno leaves recovery on the first new cumulative ACK.
@@ -2386,6 +2389,14 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
         }
         if (sock->remote_mss && sock->remote_window &&
             sock->snd_una == sock->snd_nxt) {
+            uint64_t now = hpet_counter_now();
+            /* Do not carry a large ACK-clocked window across idle time. */
+            if (sock->last_data_activity_at &&
+                hpet_elapsed_ms(sock->last_data_activity_at, now) >=
+                    (sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS)) {
+                uint32_t restart = tcp_initial_cwnd(sock->remote_mss);
+                if (sock->cwnd > restart) sock->cwnd = restart;
+            }
             burst = length - offset;
             size_t limit = (size_t)sock->remote_mss * TCP_BURST_SEGMENTS;
             if (burst > limit) burst = limit;
@@ -2397,8 +2408,9 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             sock->rtt_seq = first +
                 (burst < sock->remote_mss ? (uint32_t)burst :
                                             sock->remote_mss);
-            sock->rtt_sent_at = hpet_counter_now();
+            sock->rtt_sent_at = now;
             sock->rtt_pending = 1;
+            sock->last_data_activity_at = now;
             started_any = true;
         }
         spin_unlock(&tcp_lock);
