@@ -47,6 +47,8 @@ int net_tcp_listen(uint16_t port);
 /* Per-connection data failure deadline. Zero disables the deadline; the
  * holder can still abort with close. Default is 120000 ms. */
 int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms);
+/* Disable or enable Nagle on one established connection. */
+int net_tcp_set_nodelay(int fd, int enabled);
 int net_tcp_get_status(int fd, net_tcp_status_t *status);
 /* -3: timed out; -2: a pending peer disappeared or socket capacity was
  * exhausted; -1: invalid listener, link, or configuration. */

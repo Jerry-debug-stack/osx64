@@ -89,13 +89,14 @@ int tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
  * 0 disables the deadline; nonzero values must be at least 1000 ms.
  * The default is 120000 ms. Returns 0 or -1. */
 int tcp_set_failure_timeout(int fd, uint32_t timeout_ms);
+/* enabled=1 sends short writes without waiting for earlier data's ACK. */
+int tcp_set_nodelay(int fd, int enabled);
 /* Query current RTO retries, accepted write backlog and close reason.
  * This is a snapshot; calls blocked on a TCP fd already wake on changes. */
 int tcp_get_status(int fd, net_tcp_status_t *status);
 /* A positive result is bytes accepted into TCP, not bytes ACKed by the peer.
- * On timeout after acceptance, TCP keeps sending them in the background.
- * A new send waits for the previous buffer; -3 means this call accepted
- * nothing. */
+ * The network thread sends and retransmits accepted bytes. Later writes can
+ * join the 16 KiB per-connection buffer; -3 means this call accepted nothing. */
 int tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 int tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
 /* Send FIN while keeping the fd open for reads. On -3, retry or close(fd)

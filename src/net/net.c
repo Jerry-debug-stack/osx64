@@ -162,11 +162,10 @@ typedef struct tcp_socket {
     uint64_t last_data_activity_at;
     uint64_t rcv_update_pending_at;
     tcp_state_t state;
-    /* sending: 1 while the syscall drives tx, 2 after it returns with
-     * accepted bytes and the network thread takes over. */
+    /* sending: 2 while the network thread owns accepted bytes. */
     uint8_t sending, tx_busy, releasing;
     uint8_t fin_acked, peer_fin, active_closer, graceful_close;
-    uint8_t orphaned, reset, error_valid, icmp_hard, failure_reason;
+    uint8_t orphaned, reset, error_valid, icmp_hard, failure_reason, no_delay;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
     uint8_t duplicate_acks, limited_transmit, fast_recovery;
     uint8_t fast_retransmit_pending;
@@ -2571,6 +2570,21 @@ int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms)
     return 0;
 }
 
+int net_tcp_set_nodelay(int fd, int enabled)
+{
+    tcp_socket_t *sock = tcp_fd_socket(fd);
+    if (!sock || (enabled != 0 && enabled != 1)) return -1;
+    spin_lock(&tcp_lock);
+    if (sock->state != TCP_ESTABLISHED && sock->state != TCP_CLOSE_WAIT) {
+        spin_unlock(&tcp_lock);
+        return -1;
+    }
+    sock->no_delay = enabled;
+    spin_unlock(&tcp_lock);
+    net_irq_notify();
+    return 0;
+}
+
 int net_tcp_get_status(int fd, net_tcp_status_t *user_status)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
@@ -2797,10 +2811,9 @@ static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
     return 0;
 }
 
-/* One bounded send action. The syscall and the network thread are exclusive
- * owners of tx, while TCP packet reception may advance the ACK/window under
- * tcp_lock. Return 2 when all accepted bytes are acknowledged, 1 after an
- * outbound segment, 0 when waiting, and -1 if the connection failed. */
+/* One bounded network-thread send action. TCP packet reception may advance
+ * the ACK/window under tcp_lock. Return 2 when all accepted bytes are
+ * acknowledged, 1 after a segment, 0 while waiting, -1 on failure. */
 static int tcp_tx_step(tcp_socket_t *sock)
 {
     tcp_tx_state_t *tx = &sock->tx;
@@ -2933,10 +2946,16 @@ static int tcp_tx_step(tcp_socket_t *sock)
                 piece = tx->length - tx->sent;
                 if (piece > sock->remote_mss) piece = sock->remote_mss;
                 if (piece > limit - flight) piece = limit - flight;
+                /* Nagle: while older data is in flight, hold a short
+                 * segment until it can be joined with subsequent writes.
+                 * Full MSS segments and TCP_NODELAY bypass this gate. */
+                if (!sock->no_delay && flight &&
+                    piece < sock->remote_mss)
+                    piece = 0;
                 /* Sender SWS avoidance: a short segment is useful when it
                  * finishes a pushed write, opens a substantial fraction of
                  * the peer's largest window, or has waited 200 ms. */
-                if (piece < sock->remote_mss &&
+                if (piece && piece < sock->remote_mss &&
                     !(flight == 0 && piece == tx->length - tx->sent) &&
                     !(flight == 0 && piece >= (sock->max_window + 1U) / 2) &&
                     !(tx->sws_started &&
@@ -2963,7 +2982,9 @@ static int tcp_tx_step(tcp_socket_t *sock)
             if (tcp_send_range(sock, tx->data, first,
                                first + (uint32_t)piece, tx->sent))
                 return -1;
+            spin_lock(&tcp_lock);
             tx->sent += piece;
+            spin_unlock(&tcp_lock);
             if (!tx->timer_started) tx->timer_started = hpet_counter_now();
             return 1;
         }
@@ -2982,16 +3003,16 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
     uint8_t *data = kmalloc(length);
     if (!data) return -1;
     memcpy(data, user_data, length);
+    uint8_t *buffer = NULL;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     for (;;) {
         spin_lock(&tcp_lock);
         bool dead = sock->state != TCP_ESTABLISHED &&
                     sock->state != TCP_CLOSE_WAIT;
-        uint8_t sending = sock->sending;
-        bool flight = sock->snd_una != sock->snd_nxt;
-        if (!dead && !sending && !flight) {
-            sock->tx.data = data;
+        if (!dead && !sock->sending && !sock->tx_busy && buffer) {
+            memcpy(buffer, data, length);
+            sock->tx.data = buffer;
             sock->tx.length = length;
             sock->tx.sent = 0;
             sock->tx.base = sock->snd_nxt;
@@ -3002,60 +3023,38 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             sock->tx.probe_interval = TCP_RTO_MIN_MS;
             sock->tx.last_progress_at = hpet_counter_now();
             sock->tx.last_reply_at = sock->tx.last_progress_at;
-            sock->sending = 1;
-            spin_unlock(&tcp_lock);
-            break;
-        }
-        spin_unlock(&tcp_lock);
-        if (dead || sending == 1 || !sending) {
-            kfree(data);
-            return -1;
-        }
-        /* A previous accepted write is still being drained by the network
-         * thread. This call has not accepted its own bytes yet. */
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms) {
-            kfree(data);
-            return -3;
-        }
-        tcp_wait_for_change(&seen);
-    }
-
-    for (;;) {
-        int step = tcp_tx_step(sock);
-        if (step == 2) {
-            spin_lock(&tcp_lock);
-            sock->sending = 0;
-            sock->tx.data = NULL;
-            spin_unlock(&tcp_lock);
-            if (tcp_event_ready) irq_event_signal(&tcp_event);
-            kfree(data);
-            return (int)length;
-        }
-        if (step < 0) {
-            spin_lock(&tcp_lock);
-            if (!sock->reset && !sock->icmp_hard &&
-                !sock->failure_reason)
-                sock->failure_reason = NET_TCP_FAIL_LOCAL;
-            sock->state = TCP_CLOSED;
-            sock->sending = 0;
-            sock->tx.data = NULL;
-            spin_unlock(&tcp_lock);
-            if (tcp_event_ready) irq_event_signal(&tcp_event);
-            kfree(data);
-            return -1;
-        }
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms) {
-            /* From here the network thread owns data and retransmits it
-             * until ACKed or the connection is closed. All bytes were
-             * accepted into this bounded per-socket buffer. */
-            spin_lock(&tcp_lock);
             sock->sending = 2;
+            buffer = NULL;
             spin_unlock(&tcp_lock);
+            kfree(data);
             net_irq_notify();
             return (int)length;
         }
-        if (!step) tcp_wait_for_change(&seen);
+        if (!dead && sock->sending == 2 && !sock->tx_busy &&
+            sock->tx.length + length <= TCP_SEND_MAX) {
+            memcpy(sock->tx.data + sock->tx.length, data, length);
+            sock->tx.length += length;
+            spin_unlock(&tcp_lock);
+            kfree(data);
+            if (buffer) kfree(buffer);
+            net_irq_notify();
+            return (int)length;
+        }
+        bool need_buffer = !dead && !sock->sending && !buffer;
+        spin_unlock(&tcp_lock);
+        if (dead) break;
+        if (need_buffer) {
+            buffer = kmalloc(TCP_SEND_MAX);
+            if (!buffer) break;
+            continue;
+        }
+        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms) break;
+        tcp_wait_for_change(&seen);
     }
+    kfree(data);
+    if (buffer) kfree(buffer);
+    return hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms ?
+           -3 : -1;
 }
 
 int net_tcp_recv(int fd, void *user_data, size_t capacity,
