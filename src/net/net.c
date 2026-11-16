@@ -2981,6 +2981,17 @@ int net_tcp_listen(uint16_t port)
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
     if (fd < 0) return -1;
+    /* A listener reserves sixteen full receive buffers. Reject the common
+     * duplicate-port/full-table cases before allocating about 2.4 MiB.
+     * The registration check below still resolves concurrent listeners. */
+    spin_lock(&tcp_lock);
+    bool available = false, already_bound = false;
+    for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
+        if (!tcp_sockets[i]) available = true;
+        else if (tcp_sockets[i]->local_port == port) already_bound = true;
+    }
+    spin_unlock(&tcp_lock);
+    if (!available || already_bound) return -1;
     file_t *file = kmalloc(sizeof(*file));
     tcp_socket_t *listener = kmalloc(sizeof(*listener));
     if (!file || !listener) {
