@@ -50,6 +50,7 @@
 #define TCP_CWND_MAX 65535U /* No TCP window scaling yet. */
 #define TCP_RTO_MIN_MS 1000
 #define TCP_RTO_MAX_MS 60000
+#define TCP_SWS_OVERRIDE_MS 200
 
 static net_device_t *active_device;
 static irq_event_t net_event;
@@ -133,12 +134,12 @@ typedef struct tcp_tx_state {
     uint8_t *data;
     size_t length, sent;
     uint32_t base, observed_una, probe_interval;
-    uint64_t timer_started, zero_window_started;
+    uint64_t timer_started, zero_window_started, sws_started;
 } tcp_tx_state_t;
 
 typedef struct tcp_socket {
     uint32_t local_ip, remote_ip, generation;
-    uint16_t local_port, remote_port, remote_window, remote_mss;
+    uint16_t local_port, remote_port, remote_window, max_window, remote_mss;
     uint8_t remote_mac[6];
     uint32_t snd_una, snd_nxt, rcv_nxt;
     uint32_t recover_seq;
@@ -1175,6 +1176,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->generation = generation;
             memcpy(pending->remote_mac, ip - 8, 6);
             pending->remote_window = be16(tcp + 14);
+            pending->max_window = pending->remote_window;
             pending->remote_mss = tcp_peer_mss(tcp, tcp_header);
             pending->rto_ms = TCP_RTO_MIN_MS;
             pending->cwnd = tcp_initial_cwnd(pending->remote_mss);
@@ -1225,6 +1227,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             goto tcp_received;
         sock->snd_una = ack;
         sock->remote_window = be16(tcp + 14);
+        if (sock->max_window < sock->remote_window)
+            sock->max_window = sock->remote_window;
         sock->snd_wl1 = seq;
         sock->snd_wl2 = ack;
         if (sock->syn_retransmitted)
@@ -1250,6 +1254,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                 tcp_rto_sample(sock, hpet_counter_now());
             sock->rcv_nxt = seq + 1;
             sock->remote_window = be16(tcp + 14);
+            if (sock->max_window < sock->remote_window)
+                sock->max_window = sock->remote_window;
             sock->snd_wl1 = seq;
             sock->snd_wl2 = ack;
             sock->remote_mss = tcp_peer_mss(tcp, tcp_header);
@@ -1379,6 +1385,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             (seq == sock->snd_wl1 &&
              (int32_t)(ack - sock->snd_wl2) >= 0)) {
             sock->remote_window = be16(tcp + 14);
+            if (sock->max_window < sock->remote_window)
+                sock->max_window = sock->remote_window;
             sock->snd_wl1 = seq;
             sock->snd_wl2 = ack;
         }
@@ -2499,6 +2507,7 @@ static int tcp_tx_step(tcp_socket_t *sock)
         tx->zero_window_started = now;
         tx->probe_interval = rto;
     }
+    if (!window) tx->sws_started = 0;
     if (fast_retransmit && unacked != next && window) {
         uint32_t piece = mss < next - unacked ? mss : next - unacked;
         if (tcp_send_range(sock, tx->data, unacked, unacked + piece,
@@ -2571,14 +2580,29 @@ static int tcp_tx_step(tcp_socket_t *sock)
                 piece = tx->length - tx->sent;
                 if (piece > sock->remote_mss) piece = sock->remote_mss;
                 if (piece > limit - flight) piece = limit - flight;
-                first = sock->snd_nxt;
-                sock->snd_nxt += (uint32_t)piece;
-                if (!sock->rtt_pending) {
-                    sock->rtt_seq = sock->snd_nxt;
-                    sock->rtt_sent_at = hpet_counter_now();
-                    sock->rtt_pending = 1;
+                /* Sender SWS avoidance: a short segment is useful when it
+                 * finishes a pushed write, opens a substantial fraction of
+                 * the peer's largest window, or has waited 200 ms. */
+                if (piece < sock->remote_mss &&
+                    !(flight == 0 && piece == tx->length - tx->sent) &&
+                    !(flight == 0 && piece >= (sock->max_window + 1U) / 2) &&
+                    !(tx->sws_started &&
+                      hpet_elapsed_ms(tx->sws_started, now) >=
+                          TCP_SWS_OVERRIDE_MS)) {
+                    if (!tx->sws_started) tx->sws_started = now;
+                    piece = 0;
                 }
-                sock->last_data_activity_at = hpet_counter_now();
+                if (piece) {
+                    tx->sws_started = 0;
+                    first = sock->snd_nxt;
+                    sock->snd_nxt += (uint32_t)piece;
+                    if (!sock->rtt_pending) {
+                        sock->rtt_seq = sock->snd_nxt;
+                        sock->rtt_sent_at = hpet_counter_now();
+                        sock->rtt_pending = 1;
+                    }
+                    sock->last_data_activity_at = hpet_counter_now();
+                }
             }
         }
         spin_unlock(&tcp_lock);
@@ -2621,6 +2645,7 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             sock->tx.observed_una = sock->snd_nxt;
             sock->tx.timer_started = 0;
             sock->tx.zero_window_started = 0;
+            sock->tx.sws_started = 0;
             sock->tx.probe_interval = TCP_RTO_MIN_MS;
             sock->sending = 1;
             spin_unlock(&tcp_lock);
