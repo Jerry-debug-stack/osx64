@@ -814,6 +814,19 @@ static uint16_t tcp_peer_mss(const uint8_t *tcp, size_t header_bytes)
     return mss < TCP_MSS_MAX ? mss : TCP_MSS_MAX;
 }
 
+/* RFC 9293's receive-window test uses sequence-space length, including FIN.
+ * An out-of-window ACK must not change SND.WND or deliver its payload. */
+static bool tcp_sequence_acceptable(const tcp_socket_t *sock,
+                                    uint32_t sequence, size_t segment_bytes)
+{
+    uint32_t window = TCP_RECEIVE_BYTES - sock->rx_count;
+    if (!window) return !segment_bytes && sequence == sock->rcv_nxt;
+    if (!segment_bytes)
+        return (uint32_t)(sequence - sock->rcv_nxt) < window;
+    return (uint32_t)(sequence - sock->rcv_nxt) < window ||
+           (uint32_t)(sequence + segment_bytes - 1 - sock->rcv_nxt) < window;
+}
+
 /* RFC 1191 describes lower MTU plateaus for routers that send the older
  * Fragmentation Needed error with a zero Next-Hop MTU field. */
 static uint16_t tcp_older_pmtu_step(uint16_t quoted_bytes)
@@ -993,6 +1006,12 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
         ack == sock->snd_una && seq + 1 == sock->rcv_nxt) {
         /* Our final handshake ACK may have been lost. */
+        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
+                                TCP_ACK, NULL, 0);
+        goto tcp_received;
+    }
+    size_t segment_bytes = bytes - tcp_header + ((flags & TCP_FIN) != 0);
+    if (!tcp_sequence_acceptable(sock, seq, segment_bytes)) {
         reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
                                 TCP_ACK, NULL, 0);
         goto tcp_received;
