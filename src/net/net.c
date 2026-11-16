@@ -134,6 +134,7 @@ typedef struct tcp_socket {
     uint16_t local_port, remote_port, remote_window, remote_mss;
     uint8_t remote_mac[6];
     uint32_t snd_una, snd_nxt, rcv_nxt;
+    uint32_t recover_seq;
     uint32_t snd_wl1, snd_wl2;
     uint32_t srtt_ms, rttvar_ms, rto_ms, rtt_seq;
     uint32_t cwnd, ssthresh, ca_acked;
@@ -270,6 +271,7 @@ static void tcp_rto_sample(tcp_socket_t *sock, uint64_t now)
 static void tcp_rto_backoff(tcp_socket_t *sock)
 {
     sock->rtt_pending = 0;
+    sock->recover_seq = sock->snd_nxt;
     sock->duplicate_acks = 0;
     sock->fast_recovery = 0;
     sock->fast_retransmit_pending = 0;
@@ -1168,6 +1170,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->ssthresh = TCP_CWND_MAX;
             pending->snd_una = (uint32_t)hpet_counter_now() ^
                                source_ip ^ ((uint32_t)source_port << 16);
+            pending->recover_seq = pending->snd_una;
             pending->snd_nxt = pending->snd_una + 1;
             pending->rcv_nxt = seq + 1;
             pending->handshake_started = hpet_counter_now();
@@ -1302,14 +1305,17 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             advertised_window == sock->remote_window;
         if (duplicate && sock->remote_mss) {
             if (sock->duplicate_acks < 255) sock->duplicate_acks++;
-            if (sock->duplicate_acks == 3 && !sock->fast_recovery) {
+            if (sock->duplicate_acks == 3 && !sock->fast_recovery &&
+                (int32_t)(previous - sock->recover_seq) > 0) {
                 uint32_t flight = sock->snd_nxt - previous;
                 uint32_t minimum = 2U * sock->remote_mss;
                 sock->ssthresh = flight / 2 > minimum ?
                                   flight / 2 : minimum;
+                sock->recover_seq = sock->snd_nxt;
                 sock->cwnd = sock->ssthresh + 3U * sock->remote_mss;
                 if (sock->cwnd > TCP_CWND_MAX)
                     sock->cwnd = TCP_CWND_MAX;
+                sock->ca_acked = 0;
                 sock->fast_recovery = 1;
                 sock->fast_retransmit_pending = 1;
                 sock->rtt_pending = 0; /* Karn: no sample across retries. */
@@ -1328,12 +1334,28 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                 sock->last_data_activity_at = hpet_counter_now();
             sock->duplicate_acks = 0;
             if (sock->fast_recovery) {
-                /* Reno leaves recovery on the first new cumulative ACK.
-                 * Another loss in the same burst falls back to the RTO. */
-                sock->cwnd = sock->ssthresh;
-                sock->fast_recovery = 0;
-                sock->fast_retransmit_pending = 0;
-                sock->ca_acked = 0;
+                if ((int32_t)(ack - sock->recover_seq) >= 0) {
+                    /* NewReno leaves recovery only after the flight that
+                     * entered fast retransmit is cumulatively confirmed. */
+                    uint32_t flight = sock->snd_nxt - ack;
+                    uint32_t minimum = flight > sock->remote_mss ?
+                                       flight : sock->remote_mss;
+                    minimum += sock->remote_mss;
+                    sock->cwnd = sock->ssthresh < minimum ?
+                                 sock->ssthresh : minimum;
+                    sock->fast_recovery = 0;
+                    sock->fast_retransmit_pending = 0;
+                    sock->ca_acked = 0;
+                } else {
+                    uint32_t newly_acked = ack - previous;
+                    uint32_t reduced = sock->cwnd > newly_acked ?
+                                       sock->cwnd - newly_acked : 0;
+                    if (newly_acked >= sock->remote_mss)
+                        reduced += sock->remote_mss;
+                    sock->cwnd = reduced > sock->remote_mss ?
+                                 reduced : sock->remote_mss;
+                    sock->fast_retransmit_pending = 1;
+                }
             } else {
                 tcp_cwnd_acked(sock, ack - previous);
             }
@@ -2267,6 +2289,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     memcpy(sock->remote_mac, mac, 6);
     sock->snd_una = (uint32_t)hpet_counter_now() ^
                     peer.ip ^ (config.address << 7);
+    sock->recover_seq = sock->snd_una;
     sock->snd_nxt = sock->snd_una + 1;
     sock->state = TCP_SYN_SENT;
     sock->rto_ms = TCP_RTO_MIN_MS;
