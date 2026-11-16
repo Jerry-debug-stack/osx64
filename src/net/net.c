@@ -3088,7 +3088,7 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
     }
 }
 
-int net_tcp_close(int fd, uint32_t timeout_ms)
+int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
     if (!sock || timeout_ms > 10000) return -1;
@@ -3101,23 +3101,17 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
         spin_unlock(&tcp_lock);
         if (!sending) break;
         if (dead || sending == 1) return -1;
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms) {
-            /* The caller explicitly asked to close. Preserve the existing
-             * bounded close behavior and abort this undrained connection. */
-            return sys_close(fd) ? -1 : -3;
-        }
+        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+            return -3;
         tcp_wait_for_change(&seen);
     }
     uint8_t frame[14 + 20 + 20];
     size_t bytes = 0;
-    bool finished = false;
-    bool already_closed;
     spin_lock(&tcp_lock);
     if (sock->sending) {
         spin_unlock(&tcp_lock);
         return -1;
     }
-    already_closed = sock->state == TCP_CLOSED;
     if (sock->state == TCP_ESTABLISHED || sock->state == TCP_CLOSE_WAIT) {
         sock->active_closer = sock->state == TCP_ESTABLISHED;
         bytes = tcp_frame(frame, sock, sock->snd_nxt,
@@ -3127,10 +3121,20 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
         sock->rtt_sent_at = hpet_counter_now();
         sock->rtt_pending = 1;
         sock->state = TCP_FIN_WAIT;
+    } else if (sock->state == TCP_FIN_WAIT && !sock->fin_acked) {
+        /* A previous call may have timed out after sending FIN. Retrying
+         * the shutdown must reuse its sequence number, not consume another. */
+        bytes = tcp_frame(frame, sock, sock->snd_nxt - 1,
+                          TCP_FIN | TCP_ACK, NULL, 0);
+    } else if (sock->state == TCP_FIN_WAIT && sock->fin_acked) {
+        sock->graceful_close = 1;
+    } else {
+        spin_unlock(&tcp_lock);
+        return -1;
     }
     spin_unlock(&tcp_lock);
     if (bytes) {
-        if (send_data_frame(frame, bytes, sock->generation)) goto close_fd;
+        if (send_data_frame(frame, bytes, sock->generation)) return -1;
         uint64_t timer_started = hpet_counter_now();
         for (;;) {
             spin_lock(&tcp_lock);
@@ -3139,10 +3143,10 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
             if (acked && !dead) sock->graceful_close = 1;
             uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
             spin_unlock(&tcp_lock);
-            if (acked && !dead) { finished = true; break; }
-            if (dead) break;
+            if (acked && !dead) return 0;
+            if (dead) return -1;
             uint64_t now = hpet_counter_now();
-            if (hpet_elapsed_ms(started, now) >= timeout_ms) break;
+            if (hpet_elapsed_ms(started, now) >= timeout_ms) return -3;
             if (!acked && hpet_elapsed_ms(timer_started, now) >= rto) {
                 spin_lock(&tcp_lock);
                 acked = sock->fin_acked;
@@ -3150,17 +3154,22 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
                 spin_unlock(&tcp_lock);
                 if (!acked && send_data_frame(frame, bytes,
                                               sock->generation))
-                    break;
+                    return -1;
                 timer_started = hpet_counter_now();
                 continue;
             }
             tcp_wait_for_change(&seen);
         }
     }
-close_fd:
+    return 0;
+}
+
+int net_tcp_close(int fd, uint32_t timeout_ms)
+{
+    if (!tcp_fd_socket(fd)) return -1;
+    int result = net_tcp_shutdown_write(fd, timeout_ms);
     if (sys_close(fd)) return -1;
-    if (already_closed) return -1;
-    return bytes && !finished ? -3 : 0;
+    return result;
 }
 
 void net_receive(const uint8_t *frame, size_t length)

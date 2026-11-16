@@ -53,6 +53,9 @@ int net_tcp_get_status(int fd, net_tcp_status_t *status);
 int net_tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
 int net_tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 int net_tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
+/* Send FIN without releasing the fd. The caller can still receive until
+ * peer EOF, then close. -3 leaves the fd valid for a retry. */
+int net_tcp_shutdown_write(int fd, uint32_t timeout_ms);
 /* A successful active close can retain an fd-less FIN-WAIT-2 control block
  * until the peer FIN arrives or the 60-second orphan bound expires. */
 int net_tcp_close(int fd, uint32_t timeout_ms);

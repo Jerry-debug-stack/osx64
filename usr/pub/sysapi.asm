@@ -50,6 +50,7 @@ global tcp_recv
 global tcp_close
 global tcp_set_failure_timeout
 global tcp_get_status
+global tcp_shutdown_write
 global tcp_listen
 global tcp_accept
 global net_get_error
@@ -328,5 +329,10 @@ section .text
 
     tcp_get_status:
         mov rax,55
+        int 0x80
+        ret
+
+    tcp_shutdown_write:
+        mov rax,56
         int 0x80
         ret
