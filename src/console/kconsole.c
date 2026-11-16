@@ -76,7 +76,11 @@ void display_server(UNUSED void *arg)
                 }
 
                 // 普通 ASCII 字符（无修饰标志）
-                if (key < 0x80 && !(code >> 8)) {
+                if ((mod & MOD_CTRL) && !(mod & MOD_ALT) &&
+                    (key == 'c' || key == 'C' ||
+                     key == 'd' || key == 'D')) {
+                    io_buf[j++] = (key == 'c' || key == 'C') ? 3 : 4;
+                } else if (key < 0x80 && !(code >> 8)) {
                     io_buf[j++] = (char)key;
                 } else if (!(mod & (MOD_CTRL | MOD_ALT | MOD_SHIFT)) &&
                            (key == KEY_UP || key == KEY_DOWN ||

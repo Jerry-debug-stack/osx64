@@ -2955,6 +2955,8 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
             return received;
         }
         if (icmp_error) return NET_ERR_ICMP;
+        if (signal_pending_unblocked(get_current()))
+            return NET_ERR_INTERRUPTED;
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
@@ -3168,6 +3170,8 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
+        if (signal_pending_unblocked(get_current()))
+            return NET_ERR_INTERRUPTED;
         tcp_wait_for_change(&seen);
     }
     file_t *file = kmalloc(sizeof(*file));
@@ -3397,6 +3401,10 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             if (icmp_failed) failure = NET_ERR_ICMP;
             goto failed;
         }
+        if (signal_pending_unblocked(task)) {
+            failure = NET_ERR_INTERRUPTED;
+            goto failed;
+        }
         uint64_t elapsed = hpet_elapsed_ms(started, hpet_counter_now());
         if ((timeout_ms != NET_TIMEOUT_INFINITE && elapsed >= timeout_ms) ||
             elapsed >= TCP_SYN_FAILURE_MS)
@@ -3420,6 +3428,10 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             }
             if (state == TCP_CLOSED) {
                 if (icmp_failed) failure = NET_ERR_ICMP;
+                goto failed;
+            }
+            if (signal_pending_unblocked(task)) {
+                failure = NET_ERR_INTERRUPTED;
                 goto failed;
             }
             uint64_t now = hpet_counter_now();
@@ -3791,6 +3803,7 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
     uint8_t *buffer = NULL;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
+    bool interrupted = false;
     for (;;) {
         spin_lock(&tcp_lock);
         bool dead = sock->state != TCP_ESTABLISHED &&
@@ -3852,12 +3865,17 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
                    2U * TCP_TX_BITMAP_BYTES);
             continue;
         }
+        if (signal_pending_unblocked(get_current())) {
+            interrupted = true;
+            break;
+        }
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms) break;
         tcp_wait_for_change(&seen);
     }
     kfree(data);
     if (buffer) kfree(buffer);
+    if (interrupted) return NET_ERR_INTERRUPTED;
     return timeout_ms != NET_TIMEOUT_INFINITE &&
            hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms ?
            NET_ERR_TIMEOUT : NET_ERR_FAILURE;
@@ -3924,6 +3942,8 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
+        if (signal_pending_unblocked(get_current()))
+            return NET_ERR_INTERRUPTED;
         tcp_wait_for_change(&seen);
     }
 }
@@ -3944,6 +3964,8 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
+        if (signal_pending_unblocked(get_current()))
+            return NET_ERR_INTERRUPTED;
         tcp_wait_for_change(&seen);
     }
     uint8_t frame[14 + 20 + 20];
@@ -4009,6 +4031,8 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
                 timer_started = hpet_counter_now();
                 continue;
             }
+            if (signal_pending_unblocked(get_current()))
+                return NET_ERR_INTERRUPTED;
             tcp_wait_for_change(&seen);
         }
     }

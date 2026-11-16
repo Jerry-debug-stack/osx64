@@ -30,6 +30,8 @@ extern syscall_table
 extern fork_enter
 extern task_switch_complete_exit
 extern task_check_termination
+extern signal_dispatch_on_return
+extern sys_signal_return
 extern irq_exit_resched
 extern apic_resched_ipi
 
@@ -203,6 +205,8 @@ section .text64high
     %endmacro
     %macro go_out 0
         cli
+        mov rdi,rsp
+        call signal_dispatch_on_return
         pop rbx
         mov ds,rbx
         pop rbx
@@ -575,6 +579,8 @@ section .text64high
         ;处理特殊
         cmp rax,24
         je .fork
+        cmp rax,63
+        je .sigreturn
 
         shl rax, 3
         mov rbx, syscall_table          ; 64位绝对地址加载
@@ -589,7 +595,11 @@ section .text64high
         call task_check_termination
         mov rax,r12
     .out:
+        mov [rsp + 128],rax
+    .out_saved:
         cli
+        mov rdi,rsp
+        call signal_dispatch_on_return
         pop rbx
         mov ds,rbx
         pop rbx
@@ -608,7 +618,7 @@ section .text64high
         pop rdx
         pop rcx
         pop rbx
-        add rsp,8
+        pop rax
         iretq
     .bad:
         mov rax,-1
@@ -622,6 +632,17 @@ section .text64high
         call task_check_termination
         mov rax,r12
         jmp .out
+
+    .sigreturn:
+        mov rdi,rsp
+        sti
+        call sys_signal_return
+        test eax,eax
+        jz .sigreturn_ok
+        mov qword [rsp + 128],-1
+    .sigreturn_ok:
+        call task_check_termination
+        jmp .out_saved
 
     asm_fork_child_back:
         sti

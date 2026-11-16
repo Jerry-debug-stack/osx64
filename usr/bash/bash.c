@@ -10,6 +10,7 @@
 #include "shell_readline.h"
 #include "uenv.h"
 #include "uio.h"
+#include "usignal.h"
 
 typedef struct shell_function {
     char* name;
@@ -47,6 +48,10 @@ static int run_pipeline(shell_command_t *commands, int count, int background);
 char* non_argv[] = { 0 };
 char name[64];
 static shell_path_t command_path;
+static int shell_interactive;
+static int shell_pgid;
+
+static void shell_sigint(UNUSED int signum) {}
 
 #define SHELL_MAX_JOBS 16
 typedef struct shell_job {
@@ -131,6 +136,15 @@ int main(char* argv[])
     }
     int interactive = script_fd < 0 &&
                       (input_stat.mode & S_IFMT) == S_IFCHR;
+    shell_interactive = interactive;
+    if (interactive) {
+        if (setpgid(0, 0) != 0 || (shell_pgid = getpgrp()) <= 0 ||
+            tcsetpgrp(input_fd, shell_pgid) != 0 ||
+            signal(SIGINT, shell_sigint) == (signal_handler_t)-1) {
+            printf("bash: terminal signal setup failed\n");
+            exit(1);
+        }
+    }
     char* buffer = malloc(SHELL_INPUT_MAX);
     char* path = interactive ? malloc(256) : NULL;
     char* prompt = interactive ? malloc(512) : NULL;
@@ -170,6 +184,11 @@ int main(char* argv[])
                   input_line_next(&reader, buffer, SHELL_INPUT_MAX);
         if (ret == INPUT_LINE_EOF)
             break;
+        if (ret == INPUT_LINE_INTERRUPTED) {
+            printf("\n");
+            last_status = 128 + SIGINT;
+            continue;
+        }
         if (ret == INPUT_LINE_ERROR) {
             printf("bash: input read failed\n");
             last_status = 1;
@@ -332,6 +351,8 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
         }
         int pid = fork();
         if (pid == 0) {
+            signal(SIGINT, SIG_DFL);
+            setpgid(0, i == 0 ? 0 : pids[0]);
             if (background && i == 0 && !commands[i].input) {
                 int empty = open("/dev/null", O_RDONLY, 0);
                 if (empty < 0 || dup2(empty, 0) < 0) exit(1);
@@ -371,6 +392,9 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
             break;
         }
         pids[started++] = pid;
+        setpgid(pid, pids[0]);
+        if (i == 0 && !background && shell_interactive)
+            tcsetpgrp(0, pids[0]);
     }
     if (previous_read >= 0) close(previous_read);
     if (background && started == count && !result) {
@@ -387,6 +411,8 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
         else if (i == started - 1 && !result)
             result = status;
     }
+    if (!background && shell_interactive)
+        tcsetpgrp(0, shell_pgid);
     return result;
 }
 
@@ -574,16 +600,12 @@ static int bash_kill(char* argv[], int length)
             printf("kill: job %d already done\n", id);
             return 1;
         }
-        int failed = 0;
-        for (int n = 0; n < job->count; n++)
-            if (!job->done[n] && terminate_child(job->pids[n]) < 0)
-                failed = 1;
-        if (failed) {
+        if (kill(-job->pids[0], SIGTERM) < 0) {
             reap_jobs();
             printf("kill: job %d changed state; check jobs\n", id);
             return 1;
         }
-        printf("kill: requested stop for job %d (blocked calls may delay it)\n", id);
+        printf("kill: sent SIGTERM to job %d\n", id);
         return 0;
     }
     printf("kill: no such job: %d\n", id);

@@ -58,9 +58,56 @@ global tcp_send_urgent
 global tcp_listen
 global tcp_accept
 global net_get_error
+global signal
+global kill
+global getpid
+global getpgrp
+global setpgid
+global tcgetpgrp
+global tcsetpgrp
 
 section .text
     bits 64
+    signal:
+        lea rdx,[rel .signal_trampoline]
+        mov eax,61
+        int 0x80
+        ret
+    .signal_trampoline:
+        mov eax,63
+        int 0x80
+        ud2
+
+    kill:
+        mov eax,62
+        int 0x80
+        ret
+
+    getpid:
+        mov eax,64
+        int 0x80
+        ret
+
+    getpgrp:
+        mov eax,65
+        int 0x80
+        ret
+
+    setpgid:
+        mov eax,66
+        int 0x80
+        ret
+
+    tcgetpgrp:
+        mov eax,67
+        int 0x80
+        ret
+
+    tcsetpgrp:
+        mov eax,68
+        int 0x80
+        ret
+
     time:
         mov rax,0
         int 0x80

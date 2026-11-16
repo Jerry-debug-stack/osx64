@@ -1,5 +1,6 @@
 #include "shell_readline.h"
 #include "sysapi.h"
+#include "uconst.h"
 #include "uinput.h"
 #include "uio.h"
 #include "uprintf.h"
@@ -124,7 +125,9 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
         unsigned char c;
         ssize_t count = read(fd, (char *)&c, 1);
         if (count != 1) {
-            result = count == 0 ? INPUT_LINE_EOF : INPUT_LINE_ERROR;
+            result = count == 0 ? INPUT_LINE_EOF :
+                     count == USER_ERR_INTERRUPTED ? INPUT_LINE_INTERRUPTED :
+                     INPUT_LINE_ERROR;
             break;
         }
         if (escape == 1) {
@@ -178,9 +181,18 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
             }
             break;
         }
-        if (c == 4 && !length) {
-            result = INPUT_LINE_EOF;
-            break;
+        if (c == saved.c_cc[VEOF] && c) {
+            if (!length) {
+                result = send_string("\n") ? INPUT_LINE_ERROR : INPUT_LINE_EOF;
+                break;
+            }
+            if (cursor < length) {
+                memmove(buffer + cursor, buffer + cursor + 1,
+                        length - cursor);
+                length--;
+                browsing = -1;
+            }
+            goto refresh;
         }
         if (c == 0x7f || c == '\b') {
             if (cursor) {

@@ -4,6 +4,8 @@
 #include "task.h"
 #include "lib/io.h"
 
+extern task_manager_t task_manager;
+
 void init_wait_queue(wait_queue_t *wq){
     spin_lock_init(&wq->lock);
     INIT_LIST_HEAD(&wq->list);
@@ -30,12 +32,43 @@ void sleep_on_locked(wait_queue_t *wq)
     io_set_intr(intr);
 }
 
+bool sleep_on_interruptible_locked(wait_queue_t *wq)
+{
+    uint32_t intr = io_cli();
+    pcb_t *current = get_current();
+    spin_lock(&task_manager.all_list.lock);
+    if (signal_pending_unblocked(current)) {
+        spin_unlock(&task_manager.all_list.lock);
+        spin_unlock(&wq->lock);
+        io_set_intr(intr);
+        return true;
+    }
+    current->interrupt_wait_queue = wq;
+    spin_unlock(&task_manager.all_list.lock);
+    list_add_tail(&current->wait_list_item, &wq->list);
+    current->state = TASK_STATE_SLEEP_INTERRUPTABLE;
+    __schedule_other_locked(&wq->lock);
+    spin_lock(&task_manager.all_list.lock);
+    current->interrupt_wait_queue = NULL;
+    spin_unlock(&task_manager.all_list.lock);
+    io_set_intr(intr);
+    return signal_pending_unblocked(current);
+}
+
 static void wake_up_all_kind(wait_queue_t *wq, bool io_completion)
 {
     list_head_t pending;
     INIT_LIST_HEAD(&pending);
     spin_lock(&wq->lock);
     list_splice_init(&wq->list, &pending);
+    /* A signal IRQ may inspect this task after we release wq->lock but
+     * before we publish it on a ready list. Claim every waiter now so it
+     * cannot be selected for a second wakeup in that interval. */
+    list_head_t *item;
+    list_for_each(item, &pending) {
+        pcb_t *task = container_of(item, pcb_t, wait_list_item);
+        task->state = TASK_STATE_READY;
+    }
     spin_unlock(&wq->lock);
     // 发布可运行任务后，它可能立刻释放自己的等待队列。
     while (!list_empty(&pending)) {
@@ -66,6 +99,8 @@ void wake_up_first(wait_queue_t *wq){
         list_head_t *pos = wq->list.next;
         list_del_init(pos);
         task = container_of(pos, pcb_t, wait_list_item);
+        /* Claim it before the signal IRQ can observe the released lock. */
+        task->state = TASK_STATE_READY;
     }
     spin_unlock(&wq->lock);
     if (task)

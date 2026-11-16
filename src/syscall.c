@@ -45,6 +45,8 @@ int sys_uuid_config(char *path, char uuid[37], bool read);
 int sys_tty_getattr(int fd, termios_t *settings);
 int sys_tty_setattr(int fd, const termios_t *settings);
 int sys_tty_getsize(int fd, tty_size_t *size);
+int sys_tty_getpgrp(int fd);
+int sys_tty_setpgrp(int fd, int pgid);
 
 static int user_tty_getattr(int fd, termios_t *user)
 {
@@ -327,4 +329,12 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     net_tcp_send_urgent,
     net_udp_open_ex,
     net_udp_path_mtu,
+    sys_signal_action,
+    sys_kill,
+    NULL, /* sigreturn: assembly needs the saved user register frame */
+    sys_getpid,
+    sys_getpgrp,
+    sys_setpgid,
+    sys_tty_getpgrp,
+    sys_tty_setpgrp,
 };

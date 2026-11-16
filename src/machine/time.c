@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "const.h"
+#include "uconst.h"
 #include "lib/timer.h"
 #include "lib/wait_queue.h"
 #include "lib/irq_event.h"
@@ -21,6 +22,7 @@ typedef struct timed_sleep {
     list_head_t item;
     wait_queue_t wait;
     uint64_t deadline;
+    uint32_t refs; /* sleeper and timer can finish in either order */
 } timed_sleep_t;
 
 static spinlock_t sleep_lock;
@@ -91,6 +93,7 @@ void timer_intr_soft(void){
         irq_event_dispatch(atomic_64_read(&ticks));
     /* step 1 处理本地时钟 */ 
     UNUSED uint32_t signal = local_timer_timeout(cpu);
+    signal_wake_sleepers();
     if (id == 0) {
         list_head_t ready;
         INIT_LIST_HEAD(&ready);
@@ -108,6 +111,8 @@ void timer_intr_soft(void){
             timed_sleep_t *item = container_of(ready.next, timed_sleep_t, item);
             list_del_init(&item->item);
             wake_up_all(&item->wait);
+            if (__atomic_sub_fetch(&item->refs, 1, __ATOMIC_ACQ_REL) == 0)
+                kfree(item);
         }
     }
     /* step 2 分析负载均衡 */
@@ -380,22 +385,26 @@ int sys_clock_gettime(void *addr){
 int sys_sleep_ms(uint32_t milliseconds)
 {
     if (!milliseconds) return 0;
-    timed_sleep_t item;
-    INIT_LIST_HEAD(&item.item);
-    wait_queue_init(&item.wait);
+    timed_sleep_t *item = kmalloc(sizeof(*item));
+    if (!item) return -1;
+    INIT_LIST_HEAD(&item->item);
+    wait_queue_init(&item->wait);
+    item->refs = 2;
     uint64_t delta = ((uint64_t)milliseconds * CLOCK_FREQ + 999) / 1000;
-    item.deadline = atomic_64_read(&ticks) + delta;
+    item->deadline = atomic_64_read(&ticks) + delta;
 
     /* Hold the wait lock until the task is asleep. A timer firing between
-     * publishing this stack record and sleeping must wait for that lock. */
+     * publishing the timer record and sleeping must wait for that lock. */
     uint8_t intr = io_cli();
-    spin_lock(&item.wait.lock);
+    spin_lock(&item->wait.lock);
     spin_lock(&sleep_lock);
-    list_add_tail(&item.item, &sleepers);
+    list_add_tail(&item->item, &sleepers);
     spin_unlock(&sleep_lock);
-    sleep_on_locked(&item.wait);
+    bool interrupted = sleep_on_interruptible_locked(&item->wait);
     io_set_intr(intr);
-    return 0;
+    if (__atomic_sub_fetch(&item->refs, 1, __ATOMIC_ACQ_REL) == 0)
+        kfree(item);
+    return interrupted ? USER_ERR_INTERRUPTED : 0;
 }
 
 void mdelay(uint64_t ms){

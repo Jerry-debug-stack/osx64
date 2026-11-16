@@ -11,12 +11,14 @@
 #include "task.h"
 
 pty_pair_t *pty_pairs;
+static struct file_operations pty_slave_fops;
 
 static void ldisc_default_settings(struct line_discipline *ld)
 {
     ld->termios.c_lflag = ECHO | ICANON | ISIG;
-    ld->termios.c_cc[VINTR] = 0;
+    ld->termios.c_cc[VINTR] = 3; /* Ctrl+C / ETX */
     ld->termios.c_cc[VERASE] = 0x7f;
+    ld->termios.c_cc[VEOF] = 4; /* Ctrl+D / EOT */
 }
 
 static void ldisc_init(struct line_discipline *ld)
@@ -37,6 +39,7 @@ static size_t ldisc_flush_input(pty_pair_t *pair,
         if (line)
             retired[count++] = line;
         ld->completed_lines[ld->completed_tail] = NULL;
+        ld->completed_eof[ld->completed_tail] = false;
         ld->completed_lengths[ld->completed_tail] = 0;
         ld->completed_offsets[ld->completed_tail] = 0;
         ld->completed_tail = (ld->completed_tail + 1) % LINE_QUEUE_SIZE;
@@ -57,6 +60,7 @@ static size_t pty_release_if_unused(pty_pair_t *pair,
         return 0;
     size_t count = ldisc_flush_input(pair, retired);
     pair->allocated = false;
+    __atomic_store_n(&pair->foreground_pgid, 0, __ATOMIC_RELEASE);
     return count;
 }
 
@@ -78,9 +82,21 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
     struct line_discipline *ld = &pair->ldisc;
     spin_lock(&ld->lock);
     bool new_lines = false;
+    int interrupt_group = 0;
 
     for (size_t i = 0; i < len; i++) {
         char c = data[i];
+        if ((ld->termios.c_lflag & ISIG) && ld->termios.c_cc[VINTR] &&
+            (unsigned char)c == ld->termios.c_cc[VINTR]) {
+            ld->line_pos = 0;
+            ld->line_overflow = false;
+            pair->m2s_head = pair->m2s_tail = 0;
+            interrupt_group = __atomic_load_n(&pair->foreground_pgid,
+                                               __ATOMIC_ACQUIRE);
+            if (ld->termios.c_lflag & ECHO) ldisc_echo(pair, "^C\n", 3);
+            new_lines = true;
+            continue;
+        }
         if (!(ld->termios.c_lflag & ICANON)) {
             uint32_t next = (pair->m2s_head + 1) % PTY_BUFSIZE;
             if (next != pair->m2s_tail) {
@@ -93,7 +109,9 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             /* The bounded raw queue drops input after it fills. */
             continue;
         }
-        if (c == '\n') {
+        bool eof = ld->termios.c_cc[VEOF] &&
+                   (unsigned char)c == ld->termios.c_cc[VEOF];
+        if (c == '\n' || eof) {
             /* VFS serializes master writes through i_data_lock.  A slave
              * reader may drain queued lines while we drop this lock, but
              * cannot change the line currently being edited. */
@@ -101,7 +119,9 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             bool overflow = ld->line_overflow;
             ld->line_pos = 0;
             ld->line_overflow = false;
-            if (ld->termios.c_lflag & ECHO){
+            /* VEOF is not delivered as data, but leave the next output on
+             * a new display line after the current input. */
+            if (ld->termios.c_lflag & ECHO) {
                 ldisc_echo(pair, "\n", 1);
             }
             int next = (ld->completed_head + 1) % LINE_QUEUE_SIZE;
@@ -110,6 +130,15 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
                     /* A NULL entry reports an overflow at this line's place
                      * in the input stream; no command prefix is delivered. */
                     ld->completed_lines[ld->completed_head] = NULL;
+                    ld->completed_eof[ld->completed_head] = false;
+                    ld->completed_lengths[ld->completed_head] = 0;
+                    ld->completed_offsets[ld->completed_head] = 0;
+                    ld->completed_head = next;
+                    new_lines = true;
+                } else if (eof && line_len == 0) {
+                    /* EOF after an empty canonical line is one zero-byte read. */
+                    ld->completed_lines[ld->completed_head] = NULL;
+                    ld->completed_eof[ld->completed_head] = true;
                     ld->completed_lengths[ld->completed_head] = 0;
                     ld->completed_offsets[ld->completed_head] = 0;
                     ld->completed_head = next;
@@ -119,11 +148,11 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
                     memcpy(completed, ld->line_buf, line_len);
                     uint32_t epoch = ld->input_epoch;
                     spin_unlock(&ld->lock);
-                    char *line = kmalloc(line_len + 1);
+                    char *line = kmalloc(line_len + !eof);
                     if (line) {
                         memcpy(line, completed, line_len);
-                        /* The newline is part of the canonical input stream. */
-                        line[line_len] = '\n';
+                        if (!eof)
+                            line[line_len] = '\n';
                     }
                     spin_lock(&ld->lock);
                     if (epoch != ld->input_epoch) {
@@ -137,7 +166,8 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
                         /* The live master file prevents final release.  Only
                          * the slave can alter this queue, by making more room. */
                         ld->completed_lines[ld->completed_head] = line;
-                        ld->completed_lengths[ld->completed_head] = line_len + 1;
+                        ld->completed_eof[ld->completed_head] = false;
+                        ld->completed_lengths[ld->completed_head] = line_len + !eof;
                         ld->completed_offsets[ld->completed_head] = 0;
                         ld->completed_head = (ld->completed_head + 1) % LINE_QUEUE_SIZE;
                         new_lines = true;
@@ -165,14 +195,28 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             } else
                 ld->line_overflow = true;
         }
-        if ((ld->termios.c_lflag & ISIG) && c == ld->termios.c_cc[VINTR]) {
-            
-        }
     }
     if (new_lines){
         wake_up_all(&pair->wq_s_r);
     }
     spin_unlock(&ld->lock);
+    if (interrupt_group > 0) sys_kill(-interrupt_group, SIGINT);
+}
+
+int pty_get_foreground(struct file *file)
+{
+    if (!file || file->file_ops != &pty_slave_fops) return -1;
+    pty_pair_t *pair = file->private_data;
+    return __atomic_load_n(&pair->foreground_pgid, __ATOMIC_ACQUIRE);
+}
+
+int pty_set_foreground(struct file *file, int pgid)
+{
+    if (!file || file->file_ops != &pty_slave_fops || pgid <= 0)
+        return -1;
+    pty_pair_t *pair = file->private_data;
+    __atomic_store_n(&pair->foreground_pgid, pgid, __ATOMIC_RELEASE);
+    return 0;
 }
 
 static int pty_master_open(struct inode *inode, struct file *file)
@@ -321,6 +365,10 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
 
     while(1){
         spin_lock(&ld->lock);
+        if (signal_pending_unblocked(get_current())) {
+            spin_unlock(&ld->lock);
+            return USER_ERR_INTERRUPTED;
+        }
         if (!(ld->termios.c_lflag & ICANON) &&
             pair->m2s_head != pair->m2s_tail) {
             while (count < len && count < sizeof(staged) &&
@@ -342,13 +390,23 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
             }
             spin_lock(&pair->wq_s_r.lock);
             spin_unlock(&ld->lock);
-            sleep_on_locked(&pair->wq_s_r);
+            bool interrupted = sleep_on_interruptible_locked(&pair->wq_s_r);
+            if (interrupted) return USER_ERR_INTERRUPTED;
             continue;
         }
         break;
     }
 
     int tail = ld->completed_tail;
+    if (ld->completed_eof[tail]) {
+        ld->completed_eof[tail] = false;
+        ld->completed_lines[tail] = NULL;
+        ld->completed_lengths[tail] = 0;
+        ld->completed_offsets[tail] = 0;
+        ld->completed_tail = (tail + 1) % LINE_QUEUE_SIZE;
+        spin_unlock(&ld->lock);
+        return 0;
+    }
     char *line = ld->completed_lines[tail];
     if (!line) {
         ld->completed_tail = (tail + 1) % LINE_QUEUE_SIZE;
