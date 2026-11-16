@@ -10,8 +10,8 @@
 struct file;
 struct pcb;
 
-// 0-7 为图形终端，8 为独立的 COM1 终端。
-#define PTY_COUNT       9
+/* 0-7: display, 8: COM1, 9: one remote SSH session. */
+#define PTY_COUNT       10
 #define PTY_BUFSIZE     4096
 
 #define LINE_MAX        TTY_CANONICAL_LINE_MAX

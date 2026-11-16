@@ -570,7 +570,7 @@ int pty_getsize(struct file *file, tty_size_t *size)
     int idx = (int)(uintptr_t)file->inode->private_data;
     if (idx < 0 || idx >= PTY_COUNT)
         return -1;
-    if (idx == PTY_COUNT - 1) {
+    if (idx >= MAX_TTYS) {
         size->columns = 80;
         size->rows = 25;
     } else {
