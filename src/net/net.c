@@ -3302,12 +3302,20 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
             uint64_t now = hpet_counter_now();
             if (hpet_elapsed_ms(started, now) >= timeout_ms) return -3;
             if (!acked && hpet_elapsed_ms(timer_started, now) >= rto) {
+                size_t retry_bytes = 0;
+                uint32_t generation = 0;
                 spin_lock(&tcp_lock);
-                acked = sock->fin_acked;
-                if (!acked) tcp_rto_backoff(sock);
+                if (!sock->fin_acked && sock->state == TCP_FIN_WAIT) {
+                    tcp_rto_backoff(sock);
+                    /* Reuse the FIN sequence, but acknowledge any data or
+                     * FIN received since the previous transmission. */
+                    retry_bytes = tcp_frame(frame, sock, sock->snd_nxt - 1,
+                                            TCP_FIN | TCP_ACK, NULL, 0);
+                    generation = sock->generation;
+                }
                 spin_unlock(&tcp_lock);
-                if (!acked && send_data_frame(frame, bytes,
-                                              sock->generation))
+                if (retry_bytes && send_data_frame(frame, retry_bytes,
+                                                   generation))
                     return -1;
                 timer_started = hpet_counter_now();
                 continue;
