@@ -2,6 +2,8 @@
 #include "uconst.h"
 #include "uprintf.h"
 #include "ustring.h"
+#include "uenv.h"
+#include "usignal.h"
 
 #define DHCP_CLIENT_PORT 68
 #define DHCP_SERVER_PORT 67
@@ -411,10 +413,28 @@ done:
     close(socket_fd);
 }
 
+static int publish_ready(void)
+{
+    const char *path = getenv("SERVICE_READY_FILE");
+    if (!path || !*path) return 0;
+    char temporary[256];
+    if (u_format(temporary, sizeof(temporary), "%s.tmp.%d", path, getpid()) >=
+        sizeof(temporary)) return -1;
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return -1;
+    if (close(fd) != 0 || rename(temporary, path) != 0) {
+        unlink(temporary);
+        return -1;
+    }
+    return 0;
+}
+
 int main(char *argv[])
 {
-    if (argv && argv[0]) {
-        printf("usage: dhcp\n");
+    int foreground = argv && argv[0] && !strcmp(argv[0], "--foreground") &&
+                     !argv[1];
+    if (argv && argv[0] && !foreground) {
+        printf("usage: dhcp [--foreground]\n");
         exit(1);
     }
     net_interface_info_t info;
@@ -443,6 +463,15 @@ int main(char *argv[])
         exit(1);
     }
     print_lease(&lease, "address");
+    if (foreground) {
+        if (publish_ready() != 0) {
+            printf("dhcp: could not publish service readiness\n");
+            close(socket_fd);
+            exit(1);
+        }
+        manage_lease(socket_fd, info.mac, xid, lease);
+        exit(0);
+    }
     if (lease.config.lease_seconds == UINT32_MAX) {
         close(socket_fd);
         exit(0);

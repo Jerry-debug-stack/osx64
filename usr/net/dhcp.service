@@ -1,0 +1,6 @@
+Exec=dhcp
+Arg=--foreground
+Type=notify
+Restart=on-failure
+StartTimeoutMs=12000
+StopTimeoutMs=3000

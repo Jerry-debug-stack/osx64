@@ -4,6 +4,11 @@ $(eval $(call user_program,dhcp,usr/net/dhcp.c,os/dhcp,net))
 $(eval $(call user_program,netctl,usr/net/netctl.c,os/netctl,net))
 $(eval $(call user_program,resolve,usr/net/resolve.c usr/pub/dns.c,os/resolve,net))
 $(eval $(call user_program,httpget,usr/net/httpget.c usr/net/http_response.c usr/pub/dns.c,os/httpget,net))
+$(eval $(call package_file,usr/net/dhcp.service,os/etc/services/system/dhcp.service,net))
+SERVICE_UNITS += dhcp
+ifeq ($(NET_DHCP_AUTOSTART),1)
+BOOT_SERVICES += dhcp
+endif
 $(eval $(call user_program,netecho,usr/net/netecho.c,os/netecho,net))
 $(eval $(call user_program,httpserve,usr/net/httpserve.c,os/httpserve,net))
 $(eval $(call user_program,udpecho,usr/net/udpecho.c,os/udpecho,net))
