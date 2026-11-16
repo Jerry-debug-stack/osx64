@@ -171,7 +171,7 @@ typedef struct tcp_socket {
     net_icmp_error_t last_error;
     /* Preallocated so packet reception never allocates under tcp_lock. */
     struct tcp_socket *pending[TCP_LISTEN_BACKLOG];
-    uint64_t handshake_started;
+    uint64_t handshake_started, syn_last_sent_at;
     uint16_t rx_head, rx_count;
     uint8_t rx_pending[TCP_RECEIVE_BYTES / 8];
     uint32_t rx_fin_seq;
@@ -1290,6 +1290,10 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             listener = candidate;
             for (unsigned j = 0; j < TCP_LISTEN_BACKLOG; j++) {
                 tcp_socket_t *pending = candidate->pending[j];
+                if (pending && pending->state == TCP_SYN_RECEIVED &&
+                    hpet_elapsed_ms(pending->handshake_started,
+                                    hpet_counter_now()) >= TCP_SYN_FAILURE_MS)
+                    pending->state = TCP_CLOSED;
                 if (pending && pending->state != TCP_CLOSED &&
                     pending->remote_ip == source_ip &&
                     pending->remote_port == source_port) {
@@ -1322,10 +1326,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         if (listener) {
             for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++) {
                 tcp_socket_t *candidate = listener->pending[i];
-                bool expired = candidate->state == TCP_SYN_RECEIVED &&
-                    hpet_elapsed_ms(candidate->handshake_started,
-                                    hpet_counter_now()) >= 5000;
-                if (candidate->state == TCP_CLOSED || expired) {
+                if (candidate->state == TCP_CLOSED) {
                     pending = candidate;
                     break;
                 }
@@ -1360,6 +1361,10 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->rcv_nxt = seq + 1;
             pending->rcv_adv_right = pending->rcv_nxt + TCP_RECEIVE_BYTES;
             pending->handshake_started = hpet_counter_now();
+            pending->syn_last_sent_at = pending->handshake_started;
+            pending->rtt_sent_at = pending->handshake_started;
+            pending->rtt_seq = pending->snd_nxt;
+            pending->rtt_pending = 1;
             pending->state = TCP_SYN_RECEIVED;
             reply_bytes = tcp_frame(reply, pending, pending->snd_una,
                                     TCP_SYN | TCP_ACK, NULL, 0);
@@ -1380,6 +1385,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         if ((flags & TCP_SYN) && !(flags & TCP_ACK) &&
             seq + 1 == sock->rcv_nxt) {
             sock->syn_retransmitted = 1;
+            sock->rtt_pending = 0;
+            sock->syn_last_sent_at = hpet_counter_now();
             reply_bytes = tcp_frame(reply, sock, sock->snd_una,
                                     TCP_SYN | TCP_ACK, NULL, 0);
             goto tcp_received;
@@ -1399,6 +1406,9 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             ack != sock->snd_nxt || seq != sock->rcv_nxt)
             goto tcp_received;
         sock->snd_una = ack;
+        if (sock->rtt_pending)
+            tcp_rto_sample(sock, hpet_counter_now());
+        sock->rto_retries = 0;
         sock->remote_window = be16(tcp + 14);
         if (sock->max_window < sock->remote_window)
             sock->max_window = sock->remote_window;
@@ -3195,6 +3205,49 @@ static void tcp_flush_receive_windows(void)
     }
 }
 
+/* Passive opens have no syscall waiting on their SYN/ACK. Drive their RTO
+ * from the network worker, and release unanswered preallocated queue slots
+ * when the SYN failure deadline is reached. */
+static void tcp_retransmit_passive_syns(void)
+{
+    for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
+        for (unsigned j = 0; j < TCP_LISTEN_BACKLOG; j++) {
+            uint8_t frame[14 + 20 + 24];
+            size_t bytes = 0;
+            uint32_t generation = 0, destination = 0;
+            bool advise = false;
+            spin_lock(&tcp_lock);
+            tcp_socket_t *listener = tcp_sockets[i];
+            tcp_socket_t *pending = listener &&
+                listener->state == TCP_LISTEN ? listener->pending[j] : NULL;
+            if (pending && pending->state == TCP_SYN_RECEIVED) {
+                uint64_t now = hpet_counter_now();
+                if (hpet_elapsed_ms(pending->handshake_started, now) >=
+                    TCP_SYN_FAILURE_MS) {
+                    pending->state = TCP_CLOSED;
+                } else if (hpet_elapsed_ms(pending->syn_last_sent_at, now) >=
+                           pending->rto_ms) {
+                    tcp_rto_backoff(pending);
+                    if (pending->rto_retries != UINT32_MAX)
+                        pending->rto_retries++;
+                    advise = pending->rto_retries == 3;
+                    if (advise && pending->r1_warnings != UINT32_MAX)
+                        pending->r1_warnings++;
+                    pending->syn_retransmitted = 1;
+                    pending->syn_last_sent_at = now;
+                    generation = pending->generation;
+                    destination = pending->remote_ip;
+                    bytes = tcp_frame(frame, pending, pending->snd_una,
+                                      TCP_SYN | TCP_ACK, NULL, 0);
+                }
+            }
+            spin_unlock(&tcp_lock);
+            if (advise) route_negative_advice(destination, generation);
+            if (bytes) send_control_frame(frame, bytes, generation);
+        }
+    }
+}
+
 void net_poll_thread(void)
 {
     uint64_t last_traffic = 0;
@@ -3209,6 +3262,7 @@ void net_poll_thread(void)
         if (active_device) drain_control_frames();
         tcp_drain_accepted();
         tcp_flush_receive_windows();
+        tcp_retransmit_passive_syns();
         int link = active_device ?
             active_device->link_up(active_device->context) : 0;
         if (previous_link >= 0 && link != previous_link) {
