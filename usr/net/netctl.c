@@ -56,23 +56,23 @@ static int show(void)
 
 int main(char *argv[])
 {
-    if (!argv || !argv[0] ||
-        (!strcmp(argv[0], "show") && !argv[1]))
+    int argc = 0;
+    while (argv && argv[argc]) argc++;
+    if (argc == 0 || (argc == 1 && !strcmp(argv[0], "show")))
         exit(show() ? 1 : 0);
     net_ipv4_config_t config = {0};
-    if (!strcmp(argv[0], "clear") && !argv[1]) {
+    if (argc == 1 && !strcmp(argv[0], "clear")) {
         if (net_set_config(&config)) {
             printf("netctl: could not clear network configuration\n");
             exit(1);
         }
         exit(show() ? 1 : 0);
     }
-    if (!strcmp(argv[0], "static") && argv[1] && argv[2] &&
-        (!argv[4] || !argv[5]) &&
+    if (argc >= 3 && argc <= 5 && !strcmp(argv[0], "static") &&
         !parse_ip(argv[1], &config.address) &&
         !parse_ip(argv[2], &config.netmask) &&
-        (!argv[3] || !parse_ip(argv[3], &config.gateway)) &&
-        (!argv[4] || !parse_ip(argv[4], &config.dns))) {
+        (argc < 4 || !parse_ip(argv[3], &config.gateway)) &&
+        (argc < 5 || !parse_ip(argv[4], &config.dns))) {
         int conflict = net_probe_address(config.address, config.netmask);
         if (conflict) {
             printf(conflict > 0 ? "netctl: address already in use\n" :
