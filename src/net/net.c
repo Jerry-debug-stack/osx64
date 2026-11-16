@@ -20,6 +20,8 @@
 #define ARP_CACHE_ENTRIES 8
 #define ARP_CACHE_LIFETIME_MS 60000
 #define ARP_REQUEST_INTERVAL_MS 1000
+#define NET_CONTROL_QUEUE_DEPTH 32
+#define NET_CONTROL_QUEUE_LIFETIME_MS 100
 #define ICMP_ECHO_REPLY 0
 #define ICMP_ECHO_REQUEST 8
 #define ICMP_DEST_UNREACHABLE 3
@@ -38,6 +40,15 @@
 static net_device_t *active_device;
 static irq_event_t net_event;
 static uint8_t net_event_ready;
+typedef struct net_control_frame {
+    uint8_t bytes[NET_ETH_FRAME_MAX];
+    uint16_t length;
+    uint32_t generation;
+    uint64_t queued_at;
+} net_control_frame_t;
+static net_control_frame_t control_queue[NET_CONTROL_QUEUE_DEPTH];
+static spinlock_t control_lock;
+static uint8_t control_head, control_count;
 static spinlock_t state_lock;
 /* Updated together under state_lock. Packet paths take a short snapshot. */
 static net_ipv4_config_t ipv4;
@@ -332,6 +343,7 @@ int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
     spin_lock_init(&state_lock);
     spin_lock_init(&udp_lock);
     spin_lock_init(&tcp_lock);
+    spin_lock_init(&control_lock);
     ipv4 = (net_ipv4_config_t){
         .address = ip, .netmask = mask, .gateway = gateway
     };
@@ -443,9 +455,68 @@ static void ethernet_header(uint8_t *frame, const uint8_t *destination,
     put16(frame + 12, type);
 }
 
+/* Control frames are generated from both the RX worker and user syscalls.
+ * Keep a bounded copy until the NIC accepts it; the worker is the sole
+ * consumer, so temporary TX-ring contention does not lose an ACK or RST. */
+static int send_control_frame(const uint8_t *frame, size_t length,
+                              uint32_t generation)
+{
+    if (!net_event_ready || length > NET_ETH_FRAME_MAX) return -1;
+    spin_lock(&control_lock);
+    if (control_count == NET_CONTROL_QUEUE_DEPTH) {
+        spin_unlock(&control_lock);
+        return -1;
+    }
+    net_control_frame_t *item = &control_queue[
+        (control_head + control_count) % NET_CONTROL_QUEUE_DEPTH];
+    memcpy(item->bytes, frame, length);
+    item->length = length;
+    item->generation = generation;
+    item->queued_at = hpet_counter_now();
+    control_count++;
+    spin_unlock(&control_lock);
+    irq_event_signal(&net_event);
+    return 0;
+}
+
+static void drain_control_frames(void)
+{
+    for (unsigned done = 0; done < NET_CONTROL_QUEUE_DEPTH; done++) {
+        uint8_t frame[NET_ETH_FRAME_MAX];
+        size_t length;
+        uint32_t generation;
+        uint64_t queued_at;
+        spin_lock(&control_lock);
+        if (!control_count) {
+            spin_unlock(&control_lock);
+            return;
+        }
+        net_control_frame_t *item = &control_queue[control_head];
+        length = item->length;
+        generation = item->generation;
+        queued_at = item->queued_at;
+        memcpy(frame, item->bytes, length);
+        spin_unlock(&control_lock);
+
+        uint32_t current_generation;
+        (void)config_snapshot(&current_generation);
+        bool stale = generation != current_generation ||
+            !active_device->link_up(active_device->context) ||
+            hpet_elapsed_ms(queued_at, hpet_counter_now()) >=
+                NET_CONTROL_QUEUE_LIFETIME_MS;
+        if (!stale && active_device->send(active_device->context,
+                                          frame, length))
+            return;
+        spin_lock(&control_lock);
+        control_head = (control_head + 1) % NET_CONTROL_QUEUE_DEPTH;
+        control_count--;
+        spin_unlock(&control_lock);
+    }
+}
+
 static int send_arp(uint16_t operation, const uint8_t *destination,
                     uint32_t target_ip, const uint8_t *target_mac,
-                    const net_ipv4_config_t *config)
+                    const net_ipv4_config_t *config, uint32_t generation)
 {
     uint8_t frame[60] = {0};
     ethernet_header(frame, destination, ETH_ARP);
@@ -460,6 +531,8 @@ static int send_arp(uint16_t operation, const uint8_t *destination,
     if (target_mac)
         memcpy(arp + 18, target_mac, 6);
     put32(arp + 24, target_ip);
+    if (operation == 2)
+        return send_control_frame(frame, sizeof(frame), generation);
     return active_device->send(active_device->context, frame, sizeof(frame));
 }
 
@@ -503,7 +576,7 @@ static void receive_arp(const uint8_t *frame, size_t length)
     spin_unlock(&state_lock);
     if (operation == 1 && target == config.address &&
         config_snapshot(NULL).address == config.address)
-        send_arp(2, arp + 8, sender, arp + 8, &config);
+        send_arp(2, arp + 8, sender, arp + 8, &config, generation);
 }
 
 static int wait_probe(uint32_t wait_ms, uint32_t generation)
@@ -544,7 +617,7 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     const net_ipv4_config_t zero = {0};
     int result = wait_probe(hpet_counter_now() % 1000, generation);
     for (unsigned n = 0; n < 3 && result == 0; n++) {
-        if (send_arp(1, broadcast, address, NULL, &zero)) {
+        if (send_arp(1, broadcast, address, NULL, &zero, generation)) {
             result = -1;
             break;
         }
@@ -845,7 +918,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
 tcp_received:
     spin_unlock(&tcp_lock);
     if (reply_bytes)
-        active_device->send(active_device->context, reply, reply_bytes);
+        send_control_frame(reply, reply_bytes, generation);
 }
 
 static void send_icmp_unreachable(const uint8_t *frame, size_t ip_header,
@@ -889,7 +962,7 @@ static void send_icmp_unreachable(const uint8_t *frame, size_t ip_header,
     icmp[1] = code;
     memcpy(icmp + 8, incoming_ip, quote);
     put16(icmp + 2, checksum(icmp, 8 + quote));
-    active_device->send(active_device->context, reply, 14 + 20 + 8 + quote);
+    send_control_frame(reply, 14 + 20 + 8 + quote, generation);
 }
 
 static void receive_ipv4(const uint8_t *frame, size_t length)
@@ -978,7 +1051,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     uint32_t now_generation;
     (void)config_snapshot(&now_generation);
     if (now_generation == generation)
-        active_device->send(active_device->context, reply, reply_bytes);
+        send_control_frame(reply, reply_bytes, generation);
 }
 
 static int udp_release(inode_t *inode, file_t *file)
@@ -1073,7 +1146,8 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
         spin_unlock(&state_lock);
         if (changed) return -1;
         if (found) return 0;
-        if (request && send_arp(1, broadcast, destination, NULL, config))
+        if (request && send_arp(1, broadcast, destination, NULL, config,
+                                generation))
             return -1;
         uint64_t started = hpet_counter_now();
         while (hpet_elapsed_ms(started, hpet_counter_now()) <
@@ -1223,7 +1297,7 @@ static int tcp_release(inode_t *inode, file_t *file)
         bytes = tcp_frame(frame, sock, sock->snd_nxt,
                           TCP_RST | TCP_ACK, NULL, 0);
     spin_unlock(&tcp_lock);
-    if (bytes) active_device->send(active_device->context, frame, bytes);
+    if (bytes) send_control_frame(frame, bytes, current_generation);
     if (pending) kfree(pending);
     kfree(sock);
     return 0;
@@ -1351,7 +1425,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
                                  TCP_RST | TCP_ACK, NULL, 0);
         accepted->state = TCP_CLOSED;
         spin_unlock(&tcp_lock);
-        if (bytes) active_device->send(active_device->context, frame, bytes);
+        if (bytes) send_control_frame(frame, bytes, accepted->generation);
         kfree(file);
         kfree(replacement);
         return -2;
@@ -1634,7 +1708,8 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         }
         bool eof = sock->peer_fin, dead = sock->state == TCP_CLOSED;
         spin_unlock(&tcp_lock);
-        if (ack_bytes) active_device->send(active_device->context, ack, ack_bytes);
+        if (ack_bytes)
+            send_control_frame(ack, ack_bytes, sock->generation);
         if (count) { memcpy(user_data, data, count); return count; }
         if (eof) return 0;
         if (dead) return -1;
@@ -1714,6 +1789,7 @@ void net_poll_thread(void)
     for (;;) {
         unsigned received = active_device ?
             active_device->poll(active_device->context) : 0;
+        if (active_device) drain_control_frames();
         int link = active_device ?
             active_device->link_up(active_device->context) : 0;
         if (previous_link >= 0 && link != previous_link) {
@@ -1777,7 +1853,8 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
         spin_lock(&state_lock);
         bool request = arp_request_due(hop, hpet_counter_now());
         spin_unlock(&state_lock);
-        if (request && send_arp(1, broadcast, hop, NULL, &config))
+        if (request && send_arp(1, broadcast, hop, NULL, &config,
+                                generation))
             break;
         uint64_t retry = hpet_counter_now();
         while (hpet_elapsed_ms(retry, hpet_counter_now()) < 333 &&
