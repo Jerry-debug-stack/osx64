@@ -15,6 +15,15 @@
 #define DHCP_RETRY_MS 3000
 #define DHCP_CHECK_MS 10000
 
+/* Internal exchange results. Keep these separate from the UDP syscall ABI:
+ * -2 means a DHCP NAK here, but an oversized datagram to udp_recvfrom. */
+enum dhcp_exchange_result {
+    DHCP_EXCHANGE_ERROR = -1,
+    DHCP_EXCHANGE_NAK = -2,
+    DHCP_EXCHANGE_TIMEOUT = -3,
+    DHCP_EXCHANGE_OK = 0,
+};
+
 typedef struct dhcp_reply {
     uint32_t address;
     uint32_t server;
@@ -178,25 +187,25 @@ static int wait_reply(int socket_fd, uint32_t xid, const uint8_t mac[6],
 {
     uint8_t packet[UDP_SINGLE_FRAME_PAYLOAD_MAX];
     uint64_t started, now;
-    if (uptime_ms(&started)) return -1;
+    if (uptime_ms(&started)) return DHCP_EXCHANGE_ERROR;
     for (;;) {
-        if (uptime_ms(&now)) return -1;
-        if (now - started >= timeout_ms) return -3;
+        if (uptime_ms(&now)) return DHCP_EXCHANGE_ERROR;
+        if (now - started >= timeout_ms) return DHCP_EXCHANGE_TIMEOUT;
         udp_peer_t source;
         int size = udp_recvfrom(socket_fd, &source, packet, sizeof(packet),
                                 timeout_ms - (uint32_t)(now - started));
-        if (size == NET_ERR_TIMEOUT) return -3;
-        if (size < 0) return -1;
+        if (size == NET_ERR_TIMEOUT) return DHCP_EXCHANGE_TIMEOUT;
+        if (size < 0) return DHCP_EXCHANGE_ERROR;
         dhcp_reply_t reply;
         if (source.port != DHCP_SERVER_PORT ||
             parse_reply(packet, size, xid, mac, &reply)) continue;
         if (reply.type == DHCP_NAK && wanted == DHCP_ACK &&
             reply.has_server && (!server_id || reply.server == server_id))
-            return -2;
+            return DHCP_EXCHANGE_NAK;
         if (reply.type != wanted || !reply.has_server ||
             (server_id && reply.server != server_id)) continue;
         *result = reply;
-        return 0;
+        return DHCP_EXCHANGE_OK;
     }
 }
 
@@ -212,15 +221,16 @@ static int exchange(int socket_fd, uint8_t type, uint32_t xid,
     };
     make_request(packet, type, xid, mac, address, server_id, 0);
     for (unsigned attempt = 0; attempt < 3; attempt++) {
-        if (request_sent_ms && uptime_ms(request_sent_ms)) return -1;
+        if (request_sent_ms && uptime_ms(request_sent_ms))
+            return DHCP_EXCHANGE_ERROR;
         if (udp_sendto(socket_fd, &broadcast, packet, sizeof(packet)) !=
-            sizeof(packet)) return -1;
+            sizeof(packet)) return DHCP_EXCHANGE_ERROR;
         int result = wait_reply(socket_fd, xid, mac,
                                 type == DHCP_DISCOVER ? DHCP_OFFER : DHCP_ACK,
                                 server_id, 1000U << attempt, reply);
-        if (result != -3) return result;
+        if (result != DHCP_EXCHANGE_TIMEOUT) return result;
     }
-    return -3;
+    return DHCP_EXCHANGE_TIMEOUT;
 }
 
 static void print_ip(uint32_t address)
@@ -285,7 +295,7 @@ static int acquire(int socket_fd, const uint8_t mac[6], uint32_t *xid,
         uint64_t sent_ms;
         result = exchange(socket_fd, DHCP_REQUEST, *xid, mac,
                           offer.address, offer.server, &ack, &sent_ms);
-        if (result == -2) continue;
+        if (result == DHCP_EXCHANGE_NAK) continue;
         if (result || ack.address != offer.address) return -1;
         int conflict = net_probe_address(ack.address, ack.mask);
         if (conflict > 0) {
@@ -383,7 +393,7 @@ static void manage_lease(int socket_fd, const uint8_t mac[6],
             print_lease(&lease, "renewed");
             continue;
         }
-        if (result == -2) {
+        if (result == DHCP_EXCHANGE_NAK) {
             net_ipv4_config_t empty = {0};
             net_set_config(&empty);
             lease.expiry_ms = 0;

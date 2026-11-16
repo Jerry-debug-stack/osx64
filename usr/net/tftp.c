@@ -14,6 +14,14 @@
 #define TFTP_ACK 4
 #define TFTP_ERROR 5
 
+/* A server ERROR is printed at receipt and is distinct from a timeout.
+ * The timeout value matches the UDP syscall result passed through here. */
+enum tftp_receive_result {
+    TFTP_RECEIVE_ERROR = NET_ERR_FAILURE,
+    TFTP_RECEIVE_TIMEOUT = NET_ERR_TIMEOUT,
+    TFTP_RECEIVE_SERVER_ERROR = -4,
+};
+
 static uint16_t number(const unsigned char *p)
 {
     return ((uint16_t)p[0] << 8) | p[1];
@@ -75,10 +83,10 @@ static int receive_packet(int fd, udp_peer_t *server, int *tid_known,
                           uint16_t initial_opcode, uint16_t initial_block)
 {
     uint64_t started, now;
-    if (uptime_ms(&started)) return -1;
+    if (uptime_ms(&started)) return TFTP_RECEIVE_ERROR;
     for (;;) {
-        if (uptime_ms(&now)) return -1;
-        if (now - started >= TFTP_RETRY_MS) return -3;
+        if (uptime_ms(&now)) return TFTP_RECEIVE_ERROR;
+        if (now - started >= TFTP_RETRY_MS) return TFTP_RECEIVE_TIMEOUT;
         udp_peer_t source;
         int size = udp_recvfrom(fd, &source, packet, capacity,
                                 TFTP_RETRY_MS - (uint32_t)(now - started));
@@ -104,7 +112,7 @@ static int receive_packet(int fd, udp_peer_t *server, int *tid_known,
             packet[size < (int)capacity ? size : (int)capacity - 1] = 0;
             printf("tftp: server error %u: %s\n", number(packet + 2),
                    (char *)(packet + 4));
-            return -4;
+            return TFTP_RECEIVE_SERVER_ERROR;
         }
         return size;
     }
@@ -119,10 +127,11 @@ static int receive_with_retries(int fd, udp_peer_t *server, int *tid_known,
     for (int retry = 0; retry < TFTP_RETRIES; retry++) {
         int size = receive_packet(fd, server, tid_known, incoming, capacity,
                                   initial_opcode, initial_block);
-        if (size != NET_ERR_TIMEOUT) return size;
-        if (send_packet(fd, last_peer, last, last_size)) return -1;
+        if (size != TFTP_RECEIVE_TIMEOUT) return size;
+        if (send_packet(fd, last_peer, last, last_size))
+            return TFTP_RECEIVE_ERROR;
     }
-    return -3;
+    return TFTP_RECEIVE_TIMEOUT;
 }
 
 static int get_file(int sock, udp_peer_t server, const char *remote,
