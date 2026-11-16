@@ -28,6 +28,16 @@ PHYSIC_AREA_ITEM pais[DEFAULT_PAI_NUMBER];
 
 MM_MANAGER mm;
 
+uint64_t mm_free_pages_snapshot(void)
+{
+    uint64_t pages = 0;
+    spin_lock(&mm.lock);
+    for (uint32_t i = 0; i < mm.npai; i++)
+        pages += pais[i].fpp;
+    spin_unlock(&mm.lock);
+    return pages;
+}
+
 static void flush_tlb(void);
 static void invlpg_tlb(uint64_t addr);
 

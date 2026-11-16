@@ -1475,6 +1475,8 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
                                                 max_packet_size) != 0) {
         goto err;
     }
+    dev->vendor_id = (uint16_t)buf[8] | ((uint16_t)buf[9] << 8);
+    dev->product_id = (uint16_t)buf[10] | ((uint16_t)buf[11] << 8);
     if (buf[4] == 9) {
         hub_protocol = usb_high_speed_hub_protocol(buf, 18);
         if (hub_protocol < 0) {
@@ -1717,8 +1719,20 @@ static int ehci_register_block_device(struct ehci_device *dev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
     if (!bdev) return -1;
+    memset(bdev, 0, sizeof(real_device_t));
     bdev->total_blocks = dev->block_count;
     bdev->block_size = dev->block_size;
+    bdev->bus = BLOCK_BUS_USB;
+    bdev->pci_address = ((uint32_t)dev->hc->bus << 16) |
+                        ((uint32_t)dev->hc->dev << 11) |
+                        ((uint32_t)dev->hc->func << 8);
+    struct ehci_device *root = dev;
+    while (root->parent) root = root->parent;
+    bdev->controller_port = root->port + 1;
+    bdev->vendor_id = dev->vendor_id;
+    bdev->product_id = dev->product_id;
+    bdev->usb_speed_kbps = dev->speed == EHCI_SPEED_HIGH ? 480000 :
+                           dev->speed == EHCI_SPEED_FULL ? 12000 : 1500;
     bdev->private_data = dev;
     bdev->type = BLOCK_DISK;
     bdev->removable_usb = 1;

@@ -390,6 +390,7 @@ typedef struct ahci_request {
 typedef struct {
     hba_mem_t* hba;
     hba_port_t* port;
+    uint32_t pci_address;
     uint8_t port_no;
     uint8_t failed;                 // Port could not be restarted after an error
     uint8_t dma_supported;          // IDENTIFY word 49 bit 8

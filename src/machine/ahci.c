@@ -169,7 +169,8 @@ static int ahci_restart_port(hba_port_t *port)
     return 0;
 }
 
-static void ahci_register_device(hba_mem_t *hba, int port_no)
+static void ahci_register_device(hba_mem_t *hba, int port_no,
+                                 uint32_t pci_address)
 {
     if (ahci_mgr.count >= AHCI_MAX_DEVICES)
         return;
@@ -178,6 +179,7 @@ static void ahci_register_device(hba_mem_t *hba, int port_no)
     d->hba = hba;
     d->port = &hba->ports[port_no];
     d->port_no = port_no;
+    d->pci_address = pci_address;
     spin_lock_init(&d->lock);
     INIT_LIST_HEAD(&d->req_queue);
     INIT_LIST_HEAD(&d->completed);
@@ -234,7 +236,7 @@ void *init_ahci_disk(int pcie_addr)
             if (dt == AHCI_DEV_SATA)
             {
                 wb_printf("[ AHCI  ] SATA drive found at port %d\n", i);
-                ahci_register_device(hbamem, i);
+                ahci_register_device(hbamem, i, pcie_addr);
             }
             else if (dt == AHCI_DEV_SATAPI)
                 wb_printf("[ AHCI  ] SATAPI drive found at port %d\n", i);
@@ -884,18 +886,18 @@ static uint32_t ahci_identify_logical_sector_bytes(const ahci_identify_t *id)
     return id->logical_sector_words == 2048 ? 4096 : 0;
 }
 
-static void ahci_identify_model(char model[41], const ahci_identify_t *id)
+static void ahci_identify_ascii(char *out, const uint8_t *raw,
+                                unsigned length)
 {
     /* ATA IDENTIFY stores each pair of ASCII bytes in reversed byte order. */
-    for (unsigned i = 0; i < 40; i += 2) {
-        uint8_t first = id->model_number[i + 1];
-        uint8_t second = id->model_number[i];
-        model[i] = first >= 32 && first <= 126 ? first : '?';
-        model[i + 1] = second >= 32 && second <= 126 ? second : '?';
+    for (unsigned i = 0; i < length; i += 2) {
+        uint8_t first = raw[i + 1];
+        uint8_t second = raw[i];
+        out[i] = first >= 32 && first <= 126 ? first : '?';
+        out[i + 1] = second >= 32 && second <= 126 ? second : '?';
     }
-    unsigned length = 40;
-    while (length && model[length - 1] == ' ') length--;
-    model[length] = 0;
+    while (length && out[length - 1] == ' ') length--;
+    out[length] = 0;
 }
 
 static int ahci_register_block_device(ahci_device_t *adev)
@@ -915,7 +917,12 @@ static int ahci_register_block_device(ahci_device_t *adev)
     bdev->total_blocks = adev->identify.lba_sectors_48;
     bdev->block_size = adev->logical_sector_bytes;
     bdev->bus = BLOCK_BUS_AHCI;
-    ahci_identify_model(bdev->model, &adev->identify);
+    bdev->pci_address = adev->pci_address;
+    bdev->controller_port = adev->port_no;
+    ahci_identify_ascii(bdev->model, adev->identify.model_number, 40);
+    ahci_identify_ascii(bdev->serial, adev->identify.serial_number, 20);
+    ahci_identify_ascii(bdev->firmware,
+                        adev->identify.firmware_revision, 8);
     unsigned speed = (adev->port->ssts >> 4) & 15;
     if (speed >= 1 && speed <= 3)
         bdev->link_kbps = 1500000U << (speed - 1);

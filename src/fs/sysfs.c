@@ -6,6 +6,7 @@
 #include "lib/string.h"
 #include "view/view.h"
 #include "lib/timer.h"
+#include "lib/io.h"
 #include "uconst.h"
 
 extern GLOBAL_CPU *cpus;
@@ -16,11 +17,14 @@ typedef struct sysfs_attr {
     block_device_t *state_device;
     uint8_t cpu_irq_stats;
     uint8_t cpu_id;
+    uint8_t memory_free;
 } sysfs_attr_t;
 
 static super_block_t *sysfs_sb;
 static dentry_t *sysfs_block_dir;
 static dentry_t *sysfs_pci_dir;
+static dentry_t *sysfs_usb_controllers_dir;
+static dentry_t *sysfs_usb_disks_dir;
 static uint64_t next_ino = 1;
 
 static int deny_create(UNUSED inode_t *dir, UNUSED dentry_t *dentry,
@@ -73,6 +77,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     uint64_t pos = (uint64_t)*ppos;
     char state_text[2];
     char irq_text[768];
+    char memory_text[32];
     const char *text = attr->text;
     size_t text_size = file->inode->size;
     if (attr->state_device) {
@@ -85,6 +90,10 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
         state_text[0] = '0' + state;
         state_text[1] = '\n';
         text = state_text;
+    } else if (attr->memory_free) {
+        text_size = sprintf(memory_text, "%lu\n", sizeof(memory_text),
+                            mm_free_pages_snapshot() * 4096);
+        text = memory_text;
     } else if (attr->cpu_irq_stats) {
         if (attr->cpu_id >= cpus->total_num)
             return -1;
@@ -270,6 +279,57 @@ static dentry_t *sysfs_add_cpu_irq_locked(dentry_t *parent, uint8_t cpu_id)
                             attr, 768);
 }
 
+static dentry_t *sysfs_add_memory_free_locked(dentry_t *parent)
+{
+    sysfs_attr_t *attr = kmalloc(sizeof(*attr));
+    if (!attr) return NULL;
+    memset(attr, 0, sizeof(*attr));
+    attr->memory_free = 1;
+    /* Dynamic attributes have no stable fstat size; read computes EOF. */
+    return sysfs_add_locked(parent, "free_bytes", S_IFREG | 0444, attr, 0);
+}
+
+static void sysfs_cpu_identity(char vendor[16], char brand[52],
+                               uint32_t *family, uint32_t *model,
+                               uint32_t *stepping)
+{
+    uint64_t a, b, c, d;
+    cpuid(0, &a, &b, &c, &d);
+    uint32_t ebx = (uint32_t)b, edx = (uint32_t)d, ecx = (uint32_t)c;
+    memcpy(vendor, &ebx, 4);
+    memcpy(vendor + 4, &edx, 4);
+    memcpy(vendor + 8, &ecx, 4);
+    vendor[12] = 0;
+    cpuid(1, &a, &b, &c, &d);
+    uint32_t signature = (uint32_t)a;
+    uint32_t base_family = (signature >> 8) & 15;
+    uint32_t base_model = (signature >> 4) & 15;
+    *family = base_family == 15 ? base_family + ((signature >> 20) & 255)
+                                 : base_family;
+    *model = base_family == 6 || base_family == 15
+           ? base_model + (((signature >> 16) & 15) << 4) : base_model;
+    *stepping = signature & 15;
+    brand[0] = 0;
+    cpuid(0x80000000, &a, &b, &c, &d);
+    if ((uint32_t)a < 0x80000004) return;
+    for (uint32_t leaf = 0x80000002; leaf <= 0x80000004; leaf++) {
+        cpuid(leaf, &a, &b, &c, &d);
+        uint32_t words[4] = {(uint32_t)a, (uint32_t)b,
+                             (uint32_t)c, (uint32_t)d};
+        memcpy(brand + (leaf - 0x80000002) * 16, words, 16);
+    }
+    brand[48] = 0;
+    unsigned start = 0, end = 0;
+    while (end < 48 && brand[end]) end++;
+    while (start < end && brand[start] == ' ') start++;
+    while (end > start && brand[end - 1] == ' ') end--;
+    for (unsigned i = 0; i < end - start; i++) {
+        char ch = brand[start + i];
+        brand[i] = ch >= 32 && ch <= 126 ? ch : '?';
+    }
+    brand[end - start] = 0;
+}
+
 static dentry_t *sysfs_find_child_locked(dentry_t *parent, const char *name)
 {
     dentry_t *child;
@@ -346,24 +406,48 @@ int sysfs_populate_boot_info(void)
     dentry_t *memory = sysfs_add_dir_locked(sysfs_sb->root, "memory");
     dentry_t *block = sysfs_add_dir_locked(sysfs_sb->root, "block");
     dentry_t *pci = sysfs_add_dir_locked(sysfs_sb->root, "pci");
+    dentry_t *usb = sysfs_add_dir_locked(sysfs_sb->root, "usb");
     int result = -1;
-    if (!cpu || !memory || !block || !pci)
+    if (!cpu || !memory || !block || !pci || !usb)
         goto out;
     sysfs_block_dir = block;
     sysfs_pci_dir = pci;
+    sysfs_usb_controllers_dir = sysfs_add_dir_locked(usb, "controllers");
+    sysfs_usb_disks_dir = sysfs_add_dir_locked(usb, "disks");
+    if (!sysfs_usb_controllers_dir || !sysfs_usb_disks_dir)
+        goto out;
     sysfs_decimal(number, cpus->total_num);
     if (!sysfs_add_text_locked(cpu, "logical_count", number))
         goto out;
+    char vendor[16], brand[52], line[64];
+    uint32_t family, model, stepping;
+    sysfs_cpu_identity(vendor, brand, &family, &model, &stepping);
+    sprintf(line, "%s\n", sizeof(line), vendor);
+    if (!sysfs_add_text_locked(cpu, "vendor", line)) goto out;
+    if (brand[0]) {
+        sprintf(line, "%s\n", sizeof(line), brand);
+        if (!sysfs_add_text_locked(cpu, "model_name", line)) goto out;
+    }
+    sysfs_decimal(number, family);
+    if (!sysfs_add_text_locked(cpu, "family", number)) goto out;
+    sysfs_decimal(number, model);
+    if (!sysfs_add_text_locked(cpu, "model", number)) goto out;
+    sysfs_decimal(number, stepping);
+    if (!sysfs_add_text_locked(cpu, "stepping", number)) goto out;
     for (uint32_t i = 0; i < cpus->total_num; i++) {
         sysfs_decimal(number, i);
         number[strlen(number) - 1] = '\0';
         dentry_t *cpu_dir = sysfs_add_dir_locked(cpu, number);
         if (!cpu_dir || !sysfs_add_cpu_irq_locked(cpu_dir, i))
             goto out;
+        sysfs_decimal(number, cpus->physic_apic_id[i]);
+        if (!sysfs_add_text_locked(cpu_dir, "apic_id", number)) goto out;
     }
     sysfs_decimal(number, mm.boot_usable_pages * 4096);
     if (!sysfs_add_text_locked(memory, "boot_usable_bytes", number))
         goto out;
+    if (!sysfs_add_text_locked(memory, "total_bytes", number) ||
+        !sysfs_add_memory_free_locked(memory)) goto out;
     result = 0;
 out:
     write_unlock(&vfs_mgr.namespace_lock);
@@ -380,14 +464,27 @@ int sysfs_block_register_locked(block_device_t *dev)
     if (!dir)
         return -1;
     char number[32];
+    char controller[9];
     sysfs_decimal(number, dev->block_size);
     if (!sysfs_add_text_locked(dir, "logical_block_bytes", number))
         goto rollback;
     sysfs_decimal(number, dev->total_blocks);
     if (!sysfs_add_text_locked(dir, "blocks", number))
         goto rollback;
-    if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_AHCI) {
-        if (!sysfs_add_text_locked(dir, "bus", "ahci\n"))
+    if (dev->type == BLOCK_DISK && dev->bus != BLOCK_BUS_UNKNOWN) {
+        if (!sysfs_add_text_locked(dir, "bus",
+                                   dev->bus == BLOCK_BUS_AHCI ? "ahci\n" :
+                                   "usb\n"))
+            goto rollback;
+        sysfs_pci_name(controller, dev->pci_address >> 16,
+                       (dev->pci_address >> 11) & 31,
+                       (dev->pci_address >> 8) & 7);
+        controller[7] = '\n';
+        controller[8] = 0;
+        if (!sysfs_add_text_locked(dir, "controller", controller))
+            goto rollback;
+        sysfs_decimal(number, dev->controller_port);
+        if (!sysfs_add_text_locked(dir, "port", number))
             goto rollback;
         if (dev->model[0]) {
             char model[sizeof(dev->model) + 2];
@@ -403,10 +500,54 @@ int sysfs_block_register_locked(block_device_t *dev)
             if (!sysfs_add_text_locked(dir, "link_kbps", number))
                 goto rollback;
         }
+        if (dev->serial[0]) {
+            char serial[sizeof(dev->serial) + 2];
+            sprintf(serial, "%s\n", sizeof(serial), dev->serial);
+            if (!sysfs_add_text_locked(dir, "serial", serial)) goto rollback;
+        }
+        if (dev->firmware[0]) {
+            char firmware[sizeof(dev->firmware) + 2];
+            sprintf(firmware, "%s\n", sizeof(firmware), dev->firmware);
+            if (!sysfs_add_text_locked(dir, "firmware", firmware)) goto rollback;
+        }
+        if (dev->bus == BLOCK_BUS_USB) {
+            sysfs_hex(number, dev->vendor_id, 4);
+            if (!sysfs_add_text_locked(dir, "vendor_id", number)) goto rollback;
+            sysfs_hex(number, dev->product_id, 4);
+            if (!sysfs_add_text_locked(dir, "product_id", number)) goto rollback;
+            if (dev->usb_speed_kbps) {
+                sysfs_decimal(number, dev->usb_speed_kbps);
+                if (!sysfs_add_text_locked(dir, "speed_kbps", number))
+                    goto rollback;
+            }
+        }
     }
     if (!sysfs_add_state_locked(dir, dev))
         goto rollback;
+    if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_USB) {
+        if (!sysfs_usb_disks_dir ||
+            sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name))
+            goto rollback;
+        dentry_t *usb = sysfs_add_dir_locked(sysfs_usb_disks_dir, dev->name);
+        if (!usb) goto rollback;
+        sysfs_hex(number, dev->vendor_id, 4);
+        if (!sysfs_add_text_locked(usb, "vendor_id", number)) goto usb_rollback;
+        sysfs_hex(number, dev->product_id, 4);
+        if (!sysfs_add_text_locked(usb, "product_id", number)) goto usb_rollback;
+        sysfs_decimal(number, dev->usb_speed_kbps);
+        if (!sysfs_add_text_locked(usb, "speed_kbps", number)) goto usb_rollback;
+        if (!sysfs_add_text_locked(usb, "type", "storage\n"))
+            goto usb_rollback;
+        if (!sysfs_add_text_locked(usb, "controller", controller))
+            goto usb_rollback;
+        sysfs_decimal(number, dev->controller_port);
+        if (!sysfs_add_text_locked(usb, "root_port", number))
+            goto usb_rollback;
+    }
     return 0;
+usb_rollback:
+    sysfs_remove_dir_locked(sysfs_find_child_locked(sysfs_usb_disks_dir,
+                                                   dev->name));
 rollback:
     sysfs_remove_dir_locked(dir);
     return -1;
@@ -419,12 +560,20 @@ int sysfs_block_unregister_locked(block_device_t *dev)
     dentry_t *dir = sysfs_find_child_locked(sysfs_block_dir, dev->name);
     if (!dir)
         return -1;
+    if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_USB &&
+        sysfs_usb_disks_dir) {
+        dentry_t *usb = sysfs_find_child_locked(sysfs_usb_disks_dir,
+                                               dev->name);
+        if (usb) sysfs_remove_dir_locked(usb);
+    }
     sysfs_remove_dir_locked(dir);
     return 0;
 }
 
 int sysfs_pci_register(uint8_t bus, uint8_t slot, uint8_t function,
-                       uint16_t vendor, uint16_t device, uint32_t class_code)
+                       uint16_t vendor, uint16_t device, uint32_t class_code,
+                       uint8_t revision, uint16_t subsystem_vendor,
+                       uint16_t subsystem_device, bool has_subsystem)
 {
     if (!sysfs_pci_dir || slot >= 32 || function >= 8)
         return -1;
@@ -448,6 +597,34 @@ int sysfs_pci_register(uint8_t bus, uint8_t slot, uint8_t function,
     sysfs_hex(value, class_code & 0xffffff, 6);
     if (!sysfs_add_text_locked(dir, "class", value))
         goto rollback;
+    sysfs_hex(value, revision, 2);
+    if (!sysfs_add_text_locked(dir, "revision", value))
+        goto rollback;
+    if (has_subsystem) {
+        sysfs_hex(value, subsystem_vendor, 4);
+        if (!sysfs_add_text_locked(dir, "subsystem_vendor", value))
+            goto rollback;
+        sysfs_hex(value, subsystem_device, 4);
+        if (!sysfs_add_text_locked(dir, "subsystem_device", value))
+            goto rollback;
+    }
+    if ((class_code >> 16) == 0x0c &&
+        ((class_code >> 8) & 0xff) == 0x03 &&
+        sysfs_usb_controllers_dir) {
+        dentry_t *usb = sysfs_add_dir_locked(sysfs_usb_controllers_dir, name);
+        if (!usb) goto rollback;
+        const char *interface = "unknown\n";
+        switch (class_code & 0xff) {
+        case 0x00: interface = "uhci\n"; break;
+        case 0x10: interface = "ohci\n"; break;
+        case 0x20: interface = "ehci\n"; break;
+        case 0x30: interface = "xhci\n"; break;
+        }
+        if (!sysfs_add_text_locked(usb, "interface", interface)) {
+            sysfs_remove_dir_locked(usb);
+            goto rollback;
+        }
+    }
     result = 0;
     goto out;
 rollback:

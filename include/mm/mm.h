@@ -25,6 +25,8 @@ uint64_t alloc_n_pages_4k(uint32_t n);
 /* Contiguous physical pages whose entire range is addressable by 32-bit DMA. */
 uint64_t alloc_n_pages_4k_dma32(uint32_t n);
 void free_n_pages_4k(uint32_t n, uint64_t addr);
+/* Free physical 4 KiB pages at one instant; excludes slab reclaimability. */
+uint64_t mm_free_pages_snapshot(void);
 
 /* The single boot payload is retained until init has mounted its RAMFS. */
 int boot_module_first(uint32_t *start, uint32_t *end);

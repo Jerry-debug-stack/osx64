@@ -511,6 +511,8 @@ static struct usb_device *uhci_enumerate_device(struct uhci_controller *hc,
                   ret, buf[4]);
         goto failed;
     }
+    dev->vendor_id = (uint16_t)buf[8] | ((uint16_t)buf[9] << 8);
+    dev->product_id = (uint16_t)buf[10] | ((uint16_t)buf[11] << 8);
     int is_hub = buf[4] == 9;
     if (is_hub && (buf[5] != 0 || buf[6] != 0)) {
         wb_printf("[ UHCI  ] unsupported hub subclass/protocol %d/%d\n",
@@ -736,8 +738,19 @@ static int uhci_register_block_device(struct usb_device *udev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
     if (!bdev) return -1;
+    memset(bdev, 0, sizeof(real_device_t));
     bdev->total_blocks = udev->block_count;
     bdev->block_size = udev->block_size;
+    bdev->bus = BLOCK_BUS_USB;
+    bdev->pci_address = ((uint32_t)udev->hc->bus << 16) |
+                        ((uint32_t)udev->hc->dev << 11) |
+                        ((uint32_t)udev->hc->func << 8);
+    struct usb_device *root = udev;
+    while (root->parent) root = root->parent;
+    bdev->controller_port = root->port + 1;
+    bdev->vendor_id = udev->vendor_id;
+    bdev->product_id = udev->product_id;
+    bdev->usb_speed_kbps = udev->speed ? 1500 : 12000;
     bdev->private_data = udev;
     bdev->type = BLOCK_DISK;
     bdev->removable_usb = 1;

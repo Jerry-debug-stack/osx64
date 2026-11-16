@@ -42,6 +42,8 @@ struct xhci_port_attachment {
     uint8_t downstream_port;
     uint8_t failed;
     uint8_t hub_active; /* A retained Hub has no block node. */
+    uint16_t vendor_id;
+    uint16_t product_id;
     usb_bot_interface_t bot;
     usb_hub_interface_t hub_interface;
     usb_hub_descriptor_t hub;
@@ -1776,6 +1778,17 @@ static int xhci_register_disk(xhci_port_attachment_t *attached)
     memset(disk, 0, sizeof(real_device_t));
     disk->type = BLOCK_DISK;
     disk->removable_usb = 1;
+    disk->bus = BLOCK_BUS_USB;
+    disk->pci_address = attached->controller->pci_address;
+    disk->controller_port = attached->port;
+    disk->vendor_id = attached->vendor_id;
+    disk->product_id = attached->product_id;
+    switch (attached->device.speed_id) {
+    case 1: disk->usb_speed_kbps = 1500; break;
+    case 2: disk->usb_speed_kbps = 12000; break;
+    case 3: disk->usb_speed_kbps = 480000; break;
+    case 4: disk->usb_speed_kbps = 5000000; break;
+    }
     disk->private_data = attached;
     disk->block_size = attached->block_size;
     disk->total_blocks = attached->block_count;
@@ -2236,6 +2249,8 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
         }
     }
     if (ready) {
+        child->vendor_id = vendor;
+        child->product_id = product;
         child->bot = bot;
         child->next_tag = 0x10000;
         child->cache_policy = usb_scsi_probe_cache(xhci_cache_command, child);
@@ -2311,6 +2326,8 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
             result = 1;
         } else {
             attached->slot = probe.slot;
+            attached->vendor_id = probe.vendor;
+            attached->product_id = probe.product;
             if (result == 2) {
                 attached->hub_active = 1;
                 attached->hub_interface = probe.hub_interface;

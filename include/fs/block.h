@@ -24,6 +24,7 @@ enum block_device_state {
 enum block_bus {
     BLOCK_BUS_UNKNOWN = 0,
     BLOCK_BUS_AHCI,
+    BLOCK_BUS_USB,
 };
 
 typedef struct block_device {
@@ -36,8 +37,15 @@ typedef struct block_device {
     /* Identity is captured at enumeration, before the disk is published.
      * link_kbps is the negotiated signaling rate, not measured throughput. */
     enum block_bus bus;
+    uint32_t pci_address;       // PCI bus/device/function, in config address bit positions
+    uint8_t controller_port;    // AHCI: zero-based port; USB: one-based root port
     uint32_t link_kbps;
     char model[41];
+    char serial[21];
+    char firmware[9];
+    uint16_t vendor_id;
+    uint16_t product_id;
+    uint32_t usb_speed_kbps;
     uint32_t state;           // 仅通过原子操作访问；0 初始化即为 ONLINE
     uint32_t in_flight_io;    // I/O 门控内的请求数，含复查 state 前的请求
     uint64_t writes_completed; // 完成的整盘/分区写入尝试，含可能部分写入的失败请求

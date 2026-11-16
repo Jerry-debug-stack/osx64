@@ -6,6 +6,7 @@ endif
 $(eval $(call user_program,ls,usr/base/ls.c,os/ls,base))
 $(eval $(call user_program,lsblk,usr/base/lsblk.c usr/base/sysinfo.c,os/lsblk,base))
 $(eval $(call user_program,lspci,usr/base/lspci.c usr/base/sysinfo.c,os/lspci,base))
+$(eval $(call user_program,lsusb,usr/base/lsusb.c usr/base/sysinfo.c,os/lsusb,base))
 $(eval $(call user_program,cat,usr/base/cat.c,os/cat,base))
 $(eval $(call user_program,sleep,usr/base/sleep.c,os/sleep,base))
 $(eval $(call user_program,head,usr/base/head.c usr/base/textutil.c,os/head,base))
