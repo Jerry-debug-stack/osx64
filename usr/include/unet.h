@@ -29,7 +29,21 @@ typedef struct net_tcp_status {
     uint32_t failure_timeout_ms;
     uint32_t current_retries;
     uint32_t warning_count;
+    /* Observed at one instant under the TCP lock. Accepted bytes include
+     * sent-but-unacknowledged and not-yet-sent data in the current write. */
+    uint32_t accepted_pending_bytes;
+    uint32_t unsent_bytes;
+    uint8_t write_closed;
+    uint8_t peer_eof;
+    uint8_t connection_closed;
+    uint8_t failure_reason;
 } net_tcp_status_t;
+
+#define NET_TCP_FAIL_NONE 0
+#define NET_TCP_FAIL_RESET 1
+#define NET_TCP_FAIL_ICMP 2
+#define NET_TCP_FAIL_TIMEOUT 3
+#define NET_TCP_FAIL_LOCAL 4
 
 /* Only DHCP INIT broadcasts may request an unspecified IPv4 source. */
 #define UDP_SEND_SOURCE_ZERO 1

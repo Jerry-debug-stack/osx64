@@ -89,7 +89,8 @@ int tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
  * 0 disables the deadline; nonzero values must be at least 1000 ms.
  * The default is 120000 ms. Returns 0 or -1. */
 int tcp_set_failure_timeout(int fd, uint32_t timeout_ms);
-/* Query current RTO retry count and cumulative R1 delivery warnings. */
+/* Query current RTO retries, accepted write backlog and close reason.
+ * This is a snapshot; calls blocked on a TCP fd already wake on changes. */
 int tcp_get_status(int fd, net_tcp_status_t *status);
 /* A positive result is bytes accepted into TCP, not bytes ACKed by the peer.
  * On timeout after acceptance, TCP keeps sending them in the background.

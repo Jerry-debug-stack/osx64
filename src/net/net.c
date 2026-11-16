@@ -166,7 +166,7 @@ typedef struct tcp_socket {
      * accepted bytes and the network thread takes over. */
     uint8_t sending, tx_busy, releasing;
     uint8_t fin_acked, peer_fin, active_closer, graceful_close;
-    uint8_t orphaned, reset, error_valid, icmp_hard;
+    uint8_t orphaned, reset, error_valid, icmp_hard, failure_reason;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
     uint8_t duplicate_acks, limited_transmit, fast_recovery;
     uint8_t fast_retransmit_pending;
@@ -2585,7 +2585,19 @@ int net_tcp_get_status(int fd, net_tcp_status_t *user_status)
         .failure_timeout_ms = sock->data_failure_ms,
         .current_retries = sock->rto_retries,
         .warning_count = sock->r1_warnings,
+        .write_closed = sock->state == TCP_FIN_WAIT,
+        .peer_eof = sock->peer_fin,
+        .connection_closed = sock->state == TCP_CLOSED,
+        .failure_reason = sock->icmp_hard ? NET_TCP_FAIL_ICMP :
+                          sock->reset ? NET_TCP_FAIL_RESET :
+                          sock->failure_reason,
     };
+    if (sock->sending) {
+        uint32_t acked = sock->snd_una - sock->tx.base;
+        if (acked > sock->tx.length) acked = sock->tx.length;
+        status.accepted_pending_bytes = sock->tx.length - acked;
+        status.unsent_bytes = sock->tx.length - sock->tx.sent;
+    }
     spin_unlock(&tcp_lock);
     *user_status = status;
     return 0;
@@ -2830,8 +2842,13 @@ static int tcp_tx_step(tcp_socket_t *sock)
      * bounded retained send buffer and report a failed connection. */
     if (failure_ms &&
         hpet_elapsed_ms(window ? tx->last_progress_at : last_reply_at,
-                        now) >= failure_ms)
+                        now) >= failure_ms) {
+        spin_lock(&tcp_lock);
+        if (sock->state != TCP_CLOSED)
+            sock->failure_reason = NET_TCP_FAIL_TIMEOUT;
+        spin_unlock(&tcp_lock);
         return -1;
+    }
     if (!window) tx->sws_started = 0;
     if (fast_retransmit && unacked != next && window) {
         uint32_t piece = mss < next - unacked ? mss : next - unacked;
@@ -3016,6 +3033,9 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
         }
         if (step < 0) {
             spin_lock(&tcp_lock);
+            if (!sock->reset && !sock->icmp_hard &&
+                !sock->failure_reason)
+                sock->failure_reason = NET_TCP_FAIL_LOCAL;
             sock->state = TCP_CLOSED;
             sock->sending = 0;
             sock->tx.data = NULL;
@@ -3208,7 +3228,12 @@ static void tcp_drain_accepted(void)
         spin_lock(&tcp_lock);
         bool notify = step == 2 || step < 0 || sock->releasing;
         if (notify) {
-            if (step < 0) sock->state = TCP_CLOSED;
+            if (step < 0) {
+                if (!sock->reset && !sock->icmp_hard &&
+                    !sock->failure_reason)
+                    sock->failure_reason = NET_TCP_FAIL_LOCAL;
+                sock->state = TCP_CLOSED;
+            }
             finished_data = sock->tx.data;
             sock->tx.data = NULL;
             sock->sending = 0;
