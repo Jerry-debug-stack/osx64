@@ -319,4 +319,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     sys_terminate_child,
     net_tcp_listen,
     net_tcp_accept,
+    net_get_error,
 };

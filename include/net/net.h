@@ -34,6 +34,8 @@ int net_udp_open(uint16_t port);
 int net_udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
 int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                      uint32_t timeout_ms);
+/* Returns 1 for the last matched ICMP error, 0 if none, -1 for bad fd/pointer. */
+int net_get_error(int fd, net_icmp_error_t *error);
 /* One in-flight write per connection. Listen binds the configured local IPv4
  * address and keeps one unaccepted handshake/connection. A SYN to an
  * unopened port or full listener receives RST rather than timing out. */

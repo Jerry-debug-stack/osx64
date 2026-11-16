@@ -288,6 +288,19 @@ int main(char *argv[])
     int result = !strcmp(argv[0], "get") ?
         get_file(sock, server, argv[2], argv[3]) :
         put_file(sock, server, argv[2], argv[3]);
+    if (result) {
+        net_icmp_error_t error;
+        if (net_get_error(sock, &error) == 1) {
+            printf("tftp: ICMP error type %u code %u for %u.%u.%u.%u:%u",
+                   error.type, error.code, error.peer.ip >> 24,
+                   (error.peer.ip >> 16) & 255,
+                   (error.peer.ip >> 8) & 255, error.peer.ip & 255,
+                   error.peer.port);
+            if (error.next_hop_mtu)
+                printf(" (next-hop MTU %u)", error.next_hop_mtu);
+            printf("\n");
+        }
+    }
     close(sock);
     if (result) printf("tftp: transfer failed (%d)\n", result);
     exit(result ? 1 : 0);

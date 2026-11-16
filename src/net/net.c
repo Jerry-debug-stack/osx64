@@ -27,6 +27,7 @@
 #define ICMP_ECHO_REQUEST 8
 #define ICMP_DEST_UNREACHABLE 3
 #define ICMP_TIME_EXCEEDED 11
+#define ICMP_PARAMETER_PROBLEM 12
 #define ICMP_PROTOCOL_UNREACHABLE 2
 #define ICMP_PORT_UNREACHABLE 3
 #define ICMP_REASSEMBLY_TIMEOUT 1
@@ -85,6 +86,10 @@ typedef struct udp_datagram {
 typedef struct udp_socket {
     uint16_t port;
     uint8_t head, count;
+    uint32_t last_destination, sent_generation;
+    uint16_t last_destination_port, last_ip_id;
+    uint8_t sent_valid, error_pending, error_valid;
+    net_icmp_error_t last_error;
     udp_datagram_t queue[UDP_QUEUE_DEPTH];
 } udp_socket_t;
 
@@ -120,6 +125,7 @@ static uint16_t next_tcp_port = 49152;
 static struct {
     uint8_t active;
     uint8_t answered;
+    uint8_t error;
     uint16_t identifier;
     uint32_t destination;
     uint32_t generation;
@@ -421,6 +427,9 @@ int net_set_config(const net_ipv4_config_t *user_config)
             if (udp_sockets[i]) {
                 udp_sockets[i]->head = 0;
                 udp_sockets[i]->count = 0;
+                udp_sockets[i]->sent_valid = 0;
+                udp_sockets[i]->error_pending = 0;
+                udp_sockets[i]->error_valid = 0;
             }
         }
         spin_unlock(&udp_lock);
@@ -990,6 +999,70 @@ static void send_icmp_error(const uint8_t *frame, size_t ip_header,
     send_control_frame(reply, 14 + 20 + 8 + quote, generation);
 }
 
+/* An ICMP error quotes the original IP header and at least eight payload
+ * bytes. Match those bytes to a current operation before reporting it; an
+ * unrelated or stale error must not interrupt another socket. */
+static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
+                               const net_ipv4_config_t *config,
+                               uint32_t generation)
+{
+    uint8_t type = icmp[0], code = icmp[1];
+    if ((type != ICMP_DEST_UNREACHABLE &&
+         type != ICMP_TIME_EXCEEDED &&
+         type != ICMP_PARAMETER_PROBLEM) ||
+        (type == ICMP_DEST_UNREACHABLE && code > 15) ||
+        (type == ICMP_TIME_EXCEEDED && code > 1) ||
+        (type == ICMP_PARAMETER_PROBLEM && code > 2) ||
+        icmp_bytes < 8 + 20 + 8)
+        return;
+    const uint8_t *original = icmp + 8;
+    size_t quoted = icmp_bytes - 8;
+    size_t header = (original[0] & 15U) * 4U;
+    if ((original[0] >> 4) != 4 || header < 20 ||
+        header + 8 > quoted || be16(original + 2) < header + 8 ||
+        (be16(original + 6) & 0x1fffU) ||
+        checksum(original, header) != 0 ||
+        be32(original + 12) != config->address)
+        return;
+    uint32_t destination = be32(original + 16);
+    const uint8_t *transport = original + header;
+    if (original[9] == IP_UDP) {
+        uint16_t source_port = be16(transport);
+        uint16_t destination_port = be16(transport + 2);
+        uint16_t id = be16(original + 4);
+        spin_lock(&udp_lock);
+        for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
+            udp_socket_t *sock = udp_sockets[i];
+            if (!sock || !sock->sent_valid || sock->port != source_port ||
+                sock->sent_generation != generation ||
+                sock->last_destination != destination ||
+                sock->last_destination_port != destination_port ||
+                sock->last_ip_id != id)
+                continue;
+            sock->last_error.type = type;
+            sock->last_error.code = code;
+            sock->last_error.next_hop_mtu =
+                type == ICMP_DEST_UNREACHABLE && code == 4 ?
+                be16(icmp + 6) : 0;
+            sock->last_error.peer.ip = destination;
+            sock->last_error.peer.port = destination_port;
+            sock->last_error.peer.reserved = 0;
+            sock->error_valid = sock->error_pending = 1;
+            break;
+        }
+        spin_unlock(&udp_lock);
+    } else if (original[9] == IP_ICMP &&
+               transport[0] == ICMP_ECHO_REQUEST &&
+               be16(transport + 6) == 1) {
+        spin_lock(&state_lock);
+        if (echo.active && echo.generation == generation &&
+            echo.destination == destination &&
+            echo.identifier == be16(transport + 4))
+            echo.error = 1;
+        spin_unlock(&state_lock);
+    }
+}
+
 static void report_fragment_timeout(const uint8_t *first_fragment,
                                      size_t quoted_ip_bytes,
                                      uint32_t generation)
@@ -1066,8 +1139,15 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     }
     const uint8_t *icmp = ip + header_bytes;
     size_t icmp_bytes = total - header_bytes;
-    if (icmp_bytes < 8 || icmp[1] != 0 || checksum(icmp, icmp_bytes) != 0)
+    if (icmp_bytes < 8 || checksum(icmp, icmp_bytes) != 0)
         return;
+    if (icmp[0] == ICMP_DEST_UNREACHABLE ||
+        icmp[0] == ICMP_TIME_EXCEEDED ||
+        icmp[0] == ICMP_PARAMETER_PROBLEM) {
+        receive_icmp_error(icmp, icmp_bytes, &config, generation);
+        return;
+    }
+    if (icmp[1] != 0) return;
     if (icmp[0] == ICMP_ECHO_REPLY) {
         spin_lock(&state_lock);
         if (echo.active && echo.generation == config_generation &&
@@ -1250,6 +1330,9 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     uint8_t frame[14 + 20 + 8 + UDP_PAYLOAD_MAX] = {0};
     uint8_t *ip = frame + 14;
     uint8_t *udp = ip + 20;
+    spin_lock(&state_lock);
+    uint16_t ip_id = next_identifier++;
+    spin_unlock(&state_lock);
     put16(udp, sock->port);
     put16(udp + 2, peer.port);
     put16(udp + 4, 8 + length);
@@ -1258,6 +1341,7 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     put16(udp + 6, check ? check : 0xffff);
     ip[0] = 0x45;
     put16(ip + 2, 20 + 8 + length);
+    put16(ip + 4, ip_id);
     put16(ip + 6, 0x4000);
     ip[8] = 64;
     ip[9] = IP_UDP;
@@ -1273,8 +1357,21 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     (void)config_snapshot(&now_generation);
     if (now_generation != generation) return -1;
     ethernet_header(frame, mac, ETH_IPV4);
-    if (send_data_frame(frame, 14 + 20 + 8 + length, generation))
+    spin_lock(&udp_lock);
+    sock->last_destination = peer.ip;
+    sock->last_destination_port = peer.port;
+    sock->last_ip_id = ip_id;
+    sock->sent_generation = generation;
+    sock->sent_valid = 1;
+    sock->error_pending = sock->error_valid = 0;
+    spin_unlock(&udp_lock);
+    if (send_data_frame(frame, 14 + 20 + 8 + length, generation)) {
+        spin_lock(&udp_lock);
+        if (sock->last_ip_id == ip_id && sock->sent_generation == generation)
+            sock->sent_valid = 0;
+        spin_unlock(&udp_lock);
         return -1;
+    }
     return (int)length;
 }
 
@@ -1292,12 +1389,16 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
     for (;;) {
         udp_datagram_t packet;
         bool received = false;
+        bool icmp_error = false;
         spin_lock(&udp_lock);
         if (sock->count) {
             memcpy(&packet, &sock->queue[sock->head], sizeof(packet));
             sock->head = (sock->head + 1) % UDP_QUEUE_DEPTH;
             sock->count--;
             received = true;
+        } else if (sock->error_pending) {
+            sock->error_pending = 0;
+            icmp_error = true;
         }
         spin_unlock(&udp_lock);
         if (received) {
@@ -1306,6 +1407,7 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
             *user_peer = packet.source;
             return packet.length;
         }
+        if (icmp_error) return NET_ERR_ICMP;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return -3;
         sys_yield();
@@ -1897,6 +1999,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     }
     echo.active = 1;
     echo.answered = 0;
+    echo.error = 0;
     echo.destination = destination;
     echo.generation = generation;
     echo.identifier = next_identifier++;
@@ -1961,9 +2064,11 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
                 if (echo.answered) {
                     result = (int)hpet_elapsed_ms(echo.sent_ticks,
                                                   echo.reply_ticks);
+                } else if (echo.error) {
+                    result = NET_ERR_ICMP;
                 }
                 spin_unlock(&state_lock);
-                if (result >= 0) break;
+                if (result >= 0 || result == NET_ERR_ICMP) break;
             }
         }
     }
@@ -1971,4 +2076,24 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     echo.active = 0;
     spin_unlock(&state_lock);
     return result;
+}
+
+int net_get_error(int fd, net_icmp_error_t *user_error)
+{
+    pcb_t *task = get_current();
+    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->files[fd] ||
+        !user_buffer_accessible(task->cr3, user_error,
+                                sizeof(*user_error), true))
+        return -1;
+    file_t *file = task->files[fd];
+    if (file->file_ops != &udp_file_ops) return -1;
+    udp_socket_t *sock = file->private_data;
+    net_icmp_error_t error;
+    spin_lock(&udp_lock);
+    bool valid = sock->error_valid;
+    if (valid) error = sock->last_error;
+    spin_unlock(&udp_lock);
+    if (!valid) return 0;
+    *user_error = error;
+    return 1;
 }

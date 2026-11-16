@@ -43,6 +43,13 @@ int main(char *argv[])
         char bytes[UDP_PAYLOAD_MAX];
         int size = udp_recvfrom(socket, &peer, bytes, sizeof(bytes), 10000);
         if (size == -3 || size == -2) continue;
+        if (size == NET_ERR_ICMP) {
+            net_icmp_error_t error;
+            if (net_get_error(socket, &error) == 1)
+                printf("udpecho: ICMP error type %u code %u for port %u\n",
+                       error.type, error.code, error.peer.port);
+            continue;
+        }
         if (size < 0) break;
         if (direct_peer(&peer) &&
             udp_sendto(socket, &peer, bytes, (size_t)size) != size)

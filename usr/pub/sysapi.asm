@@ -50,6 +50,7 @@ global tcp_recv
 global tcp_close
 global tcp_listen
 global tcp_accept
+global net_get_error
 
 section .text
     bits 64
@@ -310,5 +311,10 @@ section .text
 
     tcp_close:
         mov rax,48
+        int 0x80
+        ret
+
+    net_get_error:
+        mov rax,53
         int 0x80
         ret

@@ -11,6 +11,16 @@ typedef struct udp_peer {
     uint16_t reserved;
 } udp_peer_t;
 
+/* A receive call may return this after a sent datagram receives an ICMP
+ * error. net_get_error() supplies its type, code and quoted destination. */
+#define NET_ERR_ICMP -6
+typedef struct net_icmp_error {
+    uint8_t type;
+    uint8_t code;
+    uint16_t next_hop_mtu; /* Set for ICMP Destination Unreachable code 4. */
+    udp_peer_t peer;
+} net_icmp_error_t;
+
 /* Only DHCP INIT broadcasts may request an unspecified IPv4 source. */
 #define UDP_SEND_SOURCE_ZERO 1
 
