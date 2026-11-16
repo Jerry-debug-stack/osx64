@@ -39,6 +39,7 @@ global usb_unplug
 global tty_getattr
 global tty_setattr
 global tty_getsize
+global pty_getindex
 global net_ping
 global udp_open
 global udp_open_ex
@@ -323,6 +324,11 @@ section .text
 
     tty_getsize:
         mov rax,35
+        int 0x80
+        ret
+
+    pty_getindex:
+        mov rax,72
         int 0x80
         ret
 

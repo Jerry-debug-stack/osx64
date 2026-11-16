@@ -48,6 +48,7 @@ int sys_uuid_config(char *path, char uuid[37], bool read);
 int sys_tty_getattr(int fd, termios_t *settings);
 int sys_tty_setattr(int fd, const termios_t *settings);
 int sys_tty_getsize(int fd, tty_size_t *size);
+int sys_pty_getindex(int fd);
 int sys_tty_getpgrp(int fd);
 int sys_tty_setpgrp(int fd, int pgid);
 
@@ -343,4 +344,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     sys_clock_getmonotonic,
     sys_clock_settime,
     sys_getrandom,
+    sys_pty_getindex,
 };

@@ -10,8 +10,10 @@
 struct file;
 struct pcb;
 
-/* 0-7: display, 8: COM1, 9: one remote SSH session. */
-#define PTY_COUNT       10
+/* 0-7: display, 8: COM1. 9-31: dynamically claimed remote PTYs.
+ * The cap bounds memory use even if every PTY slot has been used once. */
+#define PTY_LOCAL_COUNT 9
+#define PTY_COUNT       32
 #define PTY_BUFSIZE     4096
 
 #define LINE_MAX        TTY_CANONICAL_LINE_MAX
@@ -33,6 +35,7 @@ struct line_discipline {
 };
 
 typedef struct pty_pair {
+    int index;
     bool allocated;                 // 是否已分配（主设备至少打开过一次）
     int master_ref;                  // 主设备打开计数
     int slave_ref;                   // 从设备打开计数
@@ -52,9 +55,8 @@ typedef struct pty_pair {
     wait_queue_t wq_s_w;
 } pty_pair_t;
 
-extern pty_pair_t *pty_pairs;
-
 int pty_init(void);
+int pty_getindex(struct file *file);
 int pty_getattr(struct file *file, termios_t *settings);
 int pty_setattr(struct file *file, const termios_t *settings);
 int pty_getsize(struct file *file, tty_size_t *size);

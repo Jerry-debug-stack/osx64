@@ -17,6 +17,8 @@ extern int current_tty;
 #define LOCAL_PTY_COUNT (MAX_TTYS + 1)
 _Static_assert(PTY_COUNT >= LOCAL_PTY_COUNT,
                "local displays and COM1 need dedicated PTYs");
+_Static_assert(PTY_LOCAL_COUNT == LOCAL_PTY_COUNT,
+               "dynamic PTYs must start after every local terminal");
 
 static void sh_runner(void *arg);
 

@@ -10,8 +10,38 @@
 #include "view/view.h"
 #include "task.h"
 
-pty_pair_t *pty_pairs;
+/* Pair storage is allocated on first use and retained as a bounded cache.
+ * tty_restore_pair can outlive a closed fd, so freeing pairs here would make
+ * task exit dereference stale memory. The slot itself is reusable when both
+ * master and slave references reach zero. */
+static pty_pair_t *pty_pairs[PTY_COUNT];
+static spinlock_t pty_slots_lock;
+static bool pty_initialized;
 static struct file_operations pty_slave_fops;
+static void ldisc_init(struct line_discipline *ld);
+
+static pty_pair_t *pty_pair_get(int index)
+{
+    pty_pair_t *pair = __atomic_load_n(&pty_pairs[index], __ATOMIC_ACQUIRE);
+    if (pair) return pair;
+    pty_pair_t *fresh = kmalloc(sizeof(*fresh));
+    if (!fresh) return NULL;
+    memset(fresh, 0, sizeof(*fresh));
+    fresh->index = index;
+    spin_lock_init(&fresh->lock);
+    ldisc_init(&fresh->ldisc);
+    wait_queue_init(&fresh->wq_s_r);
+    wait_queue_init(&fresh->wq_s_w);
+    spin_lock(&pty_slots_lock);
+    pair = pty_pairs[index];
+    if (!pair) {
+        __atomic_store_n(&pty_pairs[index], fresh, __ATOMIC_RELEASE);
+        pair = fresh;
+    }
+    spin_unlock(&pty_slots_lock);
+    if (pair != fresh) kfree(fresh);
+    return pair;
+}
 
 static void ldisc_default_settings(struct line_discipline *ld)
 {
@@ -219,16 +249,17 @@ int pty_set_foreground(struct file *file, int pgid)
     return 0;
 }
 
-static int pty_master_open(struct inode *inode, struct file *file)
+static int pty_master_acquire(pty_pair_t *pair, struct file *file)
 {
-    int idx = (int)(uintptr_t)inode->private_data;
-    if (idx < 0 || idx >= PTY_COUNT)
-        return -1;
-    pty_pair_t *pair = &pty_pairs[idx];
-
     spin_lock(&pair->lock);
+    /* Remote masters are exclusive. A slave from a previous session must
+     * also be gone before this slot can be reset and handed out again. */
+    if (pair->index >= PTY_LOCAL_COUNT &&
+        (pair->master_ref || pair->slave_ref)) {
+        spin_unlock(&pair->lock);
+        return -1;
+    }
     if (!pair->allocated) {
-        // 只有旧 master 和 slave 都关闭后，才能重置行与等待队列。
         pair->allocated = true;
         pair->m2s_head = pair->m2s_tail = 0;
         pair->s2m_head = pair->s2m_tail = 0;
@@ -239,9 +270,27 @@ static int pty_master_open(struct inode *inode, struct file *file)
     }
     pair->master_ref++;
     spin_unlock(&pair->lock);
-
     file->private_data = pair;
     return 0;
+}
+
+static int pty_master_open(struct inode *inode, struct file *file)
+{
+    int idx = (int)(uintptr_t)inode->private_data;
+    if (idx < 0 || idx >= PTY_COUNT)
+        return -1;
+    pty_pair_t *pair = pty_pair_get(idx);
+    return pair ? pty_master_acquire(pair, file) : -1;
+}
+
+static int pty_clone_open(UNUSED struct inode *inode, struct file *file)
+{
+    for (int idx = PTY_LOCAL_COUNT; idx < PTY_COUNT; idx++) {
+        pty_pair_t *pair = pty_pair_get(idx);
+        if (!pair) return -1;
+        if (pty_master_acquire(pair, file) == 0) return 0;
+    }
+    return -1;
 }
 
 static ssize_t pty_master_read(struct file *file, char *buf, size_t len, UNUSED loff_t *off)
@@ -335,12 +384,20 @@ static struct file_operations pty_master_fops = {
     .readdir = NULL
 };
 
+static struct file_operations pty_clone_fops = {
+    .open = pty_clone_open,
+    .read = pty_master_read,
+    .write = pty_master_write,
+    .release = pty_master_release,
+};
+
 static int pty_slave_open(struct inode *inode, struct file *file)
 {
     int idx = (int)(uintptr_t)inode->private_data;
     if (idx < 0 || idx >= PTY_COUNT)
         return -1;
-    pty_pair_t *pair = &pty_pairs[idx];
+    pty_pair_t *pair = __atomic_load_n(&pty_pairs[idx], __ATOMIC_ACQUIRE);
+    if (!pair) return -1;
 
     spin_lock(&pair->lock);
     if (!pair->allocated || pair->master_ref == 0) {
@@ -579,14 +636,20 @@ int pty_getsize(struct file *file, tty_size_t *size)
     return 0;
 }
 
+int pty_getindex(struct file *file)
+{
+    if (!file || (file->file_ops != &pty_master_fops &&
+                  file->file_ops != &pty_clone_fops) || !file->private_data)
+        return -1;
+    pty_pair_t *pair = file->private_data;
+    return pair->index;
+}
+
 int pty_init(void)
 {
-    if (pty_pairs)
+    if (pty_initialized)
         return -1;
-    pty_pairs = kmalloc(sizeof(pty_pair_t) * PTY_COUNT);
-    if (!pty_pairs)
-        return -1;
-    memset(pty_pairs,0,sizeof(pty_pair_t) * PTY_COUNT);
+    spin_lock_init(&pty_slots_lock);
 
     /* Publish the master/slave nodes as one batch. No opener can observe a
      * partial set, and rollback cannot remove a node opened by another task. */
@@ -607,8 +670,12 @@ int pty_init(void)
             goto rollback;
         registered++;
     }
+    if (devfs_chr_register("ptmx", 0666, &pty_clone_fops, NULL,
+                           DENTRY_CHARACTER_DEV, true) != 0)
+        goto rollback;
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
+    pty_initialized = true;
     return 0;
 
 rollback:
@@ -621,7 +688,5 @@ rollback:
     }
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
-    kfree(pty_pairs);
-    pty_pairs = NULL;
     return -1;
 }
