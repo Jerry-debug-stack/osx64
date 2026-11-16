@@ -1000,12 +1000,24 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         if (seq == sock->rcv_nxt) {
             sock->reset = 1;
             sock->state = TCP_CLOSED;
+        } else if (tcp_sequence_acceptable(sock, seq, 0)) {
+            /* RFC 5961: an in-window but non-exact reset needs a challenge
+             * ACK so a restarted peer can send an exact follow-up reset. */
+            reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
+                                    TCP_ACK, NULL, 0);
         }
         goto tcp_received;
     }
     if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
         ack == sock->snd_una && seq + 1 == sock->rcv_nxt) {
         /* Our final handshake ACK may have been lost. */
+        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
+                                TCP_ACK, NULL, 0);
+        goto tcp_received;
+    }
+    if (flags & TCP_SYN) {
+        /* A SYN on an established tuple may be a peer restart. Challenge it
+         * without destroying the old connection on one unauthenticated bit. */
         reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
                                 TCP_ACK, NULL, 0);
         goto tcp_received;
