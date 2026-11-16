@@ -20,6 +20,8 @@
 #define TCP_RECEIVE_BYTES 131072U
 #define TCP_FIN_WAIT2_SLOTS 128
 #define TCP_TIME_WAIT_SLOTS 512
-#define IPV4_FRAG_SLOTS 4
+/* Each reassembly slot is about 83 KiB. Eight concurrent datagrams use
+ * about 650 KiB of static memory; excess new datagrams are dropped. */
+#define IPV4_FRAG_SLOTS 8
 
 #endif

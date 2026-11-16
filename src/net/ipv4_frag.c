@@ -92,10 +92,11 @@ static fragment_slot_t *new_slot(uint32_t source, uint32_t destination,
     for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) {
         fragment_slot_t *candidate = &slots[i];
         if (!candidate->active) { slot = candidate; break; }
-        if (!slot || hpet_elapsed_ms(candidate->created_at, now) >
-                     hpet_elapsed_ms(slot->created_at, now))
-            slot = candidate;
     }
+    /* A new datagram must not evict one already being assembled. Otherwise
+     * a burst of more than IPV4_FRAG_SLOTS distinct IDs can destroy every
+     * in-progress datagram, even when all of their fragments arrive. */
+    if (!slot) return NULL;
     slot->source = source;
     slot->destination = destination;
     slot->generation = generation;
@@ -133,6 +134,7 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
     if (!slot)
         slot = new_slot(read32(ip + 12), read32(ip + 16),
                         read16(ip + 4), ip[9], generation, now);
+    if (!slot) return 0;
     if (slot->poisoned) return 0;
     if (!bytes || bytes > 0x7fffU || end > FRAG_PAYLOAD_MAX ||
         (more && (bytes & 7U)) ||
@@ -189,7 +191,8 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
         }
     }
     if (!slot->has_first || !slot->has_last) return 0;
-    for (unsigned block = 0; block < (slot->payload_end + 7) / 8; block++)
+    for (unsigned block = 0;
+         block < ((unsigned)slot->payload_end + 7U) / 8U; block++)
         if (!block_received(slot, block)) return 0;
 
     memmove(slot->frame + ETH_HEADER + slot->first_header_bytes,
