@@ -16,6 +16,8 @@
 #define IP_ICMP  1
 #define IP_TCP   6
 #define IP_UDP   17
+#define IP_OPTION_LSRR 131
+#define IP_OPTION_SSRR 137
 #define UDP_SOCKETS_MAX 16
 #define UDP_QUEUE_DEPTH 4
 #define UDP_SENT_HISTORY 8
@@ -1638,8 +1640,11 @@ static void report_fragment_timeout(const uint8_t *first_fragment,
 
 /* The generic IPv4 option format has one-byte EOL/NOP entries and otherwise
  * a length that includes its type and length bytes. Ignore unknown options,
- * but never pass a malformed option list to a transport or reassembly slot. */
-static bool valid_ipv4_options(const uint8_t *ip, size_t header_bytes)
+ * but never pass a malformed option list to a transport or reassembly slot.
+ * Source routes require forwarding or a reverse route in replies. Until that
+ * path exists, reject them instead of delivering to a transport as ordinary
+ * local traffic. */
+static bool accept_ipv4_options(const uint8_t *ip, size_t header_bytes)
 {
     for (size_t at = 20; at < header_bytes;) {
         uint8_t kind = ip[at];
@@ -1648,6 +1653,8 @@ static bool valid_ipv4_options(const uint8_t *ip, size_t header_bytes)
         if (header_bytes - at < 2) return false;
         uint8_t option_bytes = ip[at + 1];
         if (option_bytes < 2 || option_bytes > header_bytes - at)
+            return false;
+        if (kind == IP_OPTION_LSRR || kind == IP_OPTION_SSRR)
             return false;
         at += option_bytes;
     }
@@ -1662,7 +1669,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     uint8_t header_bytes = (ip[0] & 15) * 4;
     if ((ip[0] >> 4) != 4 || header_bytes < 20 ||
         length < 14U + header_bytes || checksum(ip, header_bytes) != 0 ||
-        !valid_ipv4_options(ip, header_bytes))
+        !accept_ipv4_options(ip, header_bytes))
         return;
     uint16_t total = be16(ip + 2);
     uint32_t source = be32(ip + 12);
