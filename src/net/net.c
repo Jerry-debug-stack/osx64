@@ -1421,6 +1421,13 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     uint32_t destination = be32(ip + 16);
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
+    /* A peer on our subnet cannot use its network/broadcast address or
+     * impersonate our own address as an IPv4 source. Reject before storing
+     * fragments or delivering anything to a transport socket. */
+    if (config.address &&
+        (source & config.netmask) == (config.address & config.netmask) &&
+        !on_link(&config, source))
+        return;
     uint16_t fragment = be16(ip + 6);
     if (total < header_bytes || total > length - 14 || !ip[8] ||
         (fragment & 0x8000) ||
