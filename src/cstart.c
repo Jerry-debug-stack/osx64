@@ -78,6 +78,7 @@ void ehci_topology_thread(void);
 void xhci_topology_thread(void);
 void usb_scan_init(void);
 void net_poll_thread(void);
+void service_runner(UNUSED void *arg);
 
 void init(void){
     wb_printf("[SYSTEM ] enter init progress!\n");
@@ -112,6 +113,8 @@ void init(void){
     kernel_thread_link_init("uhci-topology", uhci_topology_thread, NULL);
     kernel_thread_link_init("ehci-topology", ehci_topology_thread, NULL);
     kernel_thread_link_init("xhci-topology", xhci_topology_thread, NULL);
+
+    kernel_thread_link_init("service-runner", service_runner, NULL);
     
     kernel_thread_link_init("display",display_server,NULL);
 
