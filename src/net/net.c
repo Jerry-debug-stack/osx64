@@ -56,6 +56,7 @@
 #define TCP_DATA_FAILURE_MS 120000
 #define TCP_SYN_FAILURE_MS 180000
 #define TCP_CONNECT_CALL_MAX_MS 300000
+#define TCP_FIN_WAIT2_ORPHAN_MS 60000
 #define TCP_TIME_WAIT_MS 240000
 #define TCP_TIME_WAIT_SLOTS 512
 
@@ -164,14 +165,15 @@ typedef struct tcp_socket {
     /* sending: 1 while the syscall drives tx, 2 after it returns with
      * accepted bytes and the network thread takes over. */
     uint8_t sending, tx_busy, releasing;
-    uint8_t fin_acked, peer_fin, active_closer, reset, error_valid, icmp_hard;
+    uint8_t fin_acked, peer_fin, active_closer, graceful_close;
+    uint8_t orphaned, reset, error_valid, icmp_hard;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
     uint8_t duplicate_acks, limited_transmit, fast_recovery;
     uint8_t fast_retransmit_pending;
     net_icmp_error_t last_error;
     /* Preallocated so packet reception never allocates under tcp_lock. */
     struct tcp_socket *pending[TCP_LISTEN_BACKLOG];
-    uint64_t handshake_started, syn_last_sent_at;
+    uint64_t handshake_started, syn_last_sent_at, orphan_started_at;
     uint16_t rx_head, rx_count;
     uint8_t rx_pending[TCP_RECEIVE_BYTES / 8];
     uint32_t rx_fin_seq;
@@ -1076,6 +1078,14 @@ static bool tcp_rx_marked(const tcp_socket_t *sock, size_t index)
     return (sock->rx_pending[index / 8] & (1U << (index % 8))) != 0;
 }
 
+static bool tcp_unread_data(const tcp_socket_t *sock)
+{
+    if (sock->rx_count) return true;
+    for (size_t i = 0; i < sizeof(sock->rx_pending); i++)
+        if (sock->rx_pending[i]) return true;
+    return false;
+}
+
 static void tcp_rx_set(tcp_socket_t *sock, size_t index, bool present)
 {
     uint8_t mask = 1U << (index % 8);
@@ -1592,6 +1602,15 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             sock->fin_acked = 1;
     }
     size_t data_bytes = bytes - tcp_header;
+    if (sock->orphaned && data_bytes &&
+        (int32_t)(seq + (uint32_t)data_bytes - sock->rcv_nxt) > 0) {
+        /* No application can read new bytes after a half-duplex close.
+         * Reset instead of acknowledging data that would be discarded. */
+        sock->state = TCP_CLOSED;
+        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
+                                TCP_RST | TCP_ACK, NULL, 0);
+        goto tcp_received;
+    }
     if (data_bytes || (flags & TCP_FIN)) {
         tcp_receive_data(sock, seq, tcp + tcp_header, data_bytes,
                          (flags & TCP_FIN) != 0);
@@ -2315,9 +2334,21 @@ static int tcp_release(inode_t *inode, file_t *file)
     uint32_t current_generation;
     (void)config_snapshot(&current_generation);
     spin_lock(&tcp_lock);
+    bool unread = tcp_unread_data(sock);
+    if (sock->graceful_close && sock->active_closer && sock->fin_acked &&
+        !sock->peer_fin && !unread && sock->state == TCP_FIN_WAIT &&
+        current_generation == sock->generation) {
+        /* The application has released its fd, but FIN-WAIT-2 still needs
+         * to acknowledge a later peer FIN. The network worker owns this
+         * control block until that FIN arrives or its bound expires. */
+        sock->orphaned = 1;
+        sock->orphan_started_at = hpet_counter_now();
+        spin_unlock(&tcp_lock);
+        return 0;
+    }
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
         if (tcp_sockets[i] == sock) tcp_sockets[i] = NULL;
-    if (sock->active_closer && sock->fin_acked && sock->peer_fin &&
+    if (sock->active_closer && sock->fin_acked && sock->peer_fin && !unread &&
         current_generation == sock->generation)
         tcp_time_wait_store(sock);
     if (sock->state == TCP_LISTEN) {
@@ -2332,7 +2363,7 @@ static int tcp_release(inode_t *inode, file_t *file)
                     pending[i]->snd_nxt, TCP_RST | TCP_ACK, NULL, 0);
         }
     } else if (current_generation == sock->generation &&
-        !(sock->fin_acked && sock->peer_fin) &&
+        (unread || !(sock->fin_acked && sock->peer_fin)) &&
         (sock->state != TCP_CLOSED ||
          (sock->rcv_nxt && !sock->reset)))
         bytes = tcp_frame(frame, sock, sock->snd_nxt,
@@ -3104,10 +3135,12 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
         for (;;) {
             spin_lock(&tcp_lock);
             bool acked = sock->fin_acked;
-            bool done = acked && sock->peer_fin;
+            bool dead = sock->state == TCP_CLOSED;
+            if (acked && !dead) sock->graceful_close = 1;
             uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
             spin_unlock(&tcp_lock);
-            if (done) { finished = true; break; }
+            if (acked && !dead) { finished = true; break; }
+            if (dead) break;
             uint64_t now = hpet_counter_now();
             if (hpet_elapsed_ms(started, now) >= timeout_ms) break;
             if (!acked && hpet_elapsed_ms(timer_started, now) >= rto) {
@@ -3252,6 +3285,49 @@ static void tcp_retransmit_passive_syns(void)
     }
 }
 
+/* A successful active close can return before the peer sends its FIN.
+ * Retain the fd-less control block for that final exchange, then move its
+ * tuple into TIME-WAIT. Bound peers that never close so slots are reusable. */
+static void tcp_reap_fin_wait2_orphans(uint32_t current_generation)
+{
+    for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
+        uint8_t frame[14 + 20 + 20];
+        size_t bytes = 0;
+        uint32_t generation = 0;
+        spin_lock(&tcp_lock);
+        tcp_socket_t *sock = tcp_sockets[i];
+        if (!sock || !sock->orphaned) {
+            spin_unlock(&tcp_lock);
+            continue;
+        }
+        bool complete = sock->fin_acked && sock->peer_fin &&
+                        sock->state == TCP_FIN_WAIT &&
+                        sock->generation == current_generation;
+        bool expired = sock->state == TCP_CLOSED ||
+                       sock->generation != current_generation ||
+                       hpet_elapsed_ms(sock->orphan_started_at,
+                                       hpet_counter_now()) >=
+                           TCP_FIN_WAIT2_ORPHAN_MS;
+        if (!complete && !expired) {
+            spin_unlock(&tcp_lock);
+            continue;
+        }
+        if (complete)
+            tcp_time_wait_store(sock);
+        else if (sock->state != TCP_CLOSED &&
+                 sock->generation == current_generation) {
+            generation = sock->generation;
+            bytes = tcp_frame(frame, sock, sock->snd_nxt,
+                              TCP_RST | TCP_ACK, NULL, 0);
+        }
+        tcp_sockets[i] = NULL;
+        sock->state = TCP_CLOSED;
+        spin_unlock(&tcp_lock);
+        if (bytes) send_control_frame(frame, bytes, generation);
+        kfree(sock);
+    }
+}
+
 void net_poll_thread(void)
 {
     uint64_t last_traffic = 0;
@@ -3267,6 +3343,7 @@ void net_poll_thread(void)
         tcp_drain_accepted();
         tcp_flush_receive_windows();
         tcp_retransmit_passive_syns();
+        tcp_reap_fin_wait2_orphans(generation);
         int link = active_device ?
             active_device->link_up(active_device->context) : 0;
         if (previous_link >= 0 && link != previous_link) {

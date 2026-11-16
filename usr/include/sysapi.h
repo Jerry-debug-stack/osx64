@@ -94,9 +94,12 @@ int tcp_get_status(int fd, net_tcp_status_t *status);
 /* A positive result is bytes accepted into TCP, not bytes ACKed by the peer.
  * On timeout after acceptance, TCP keeps sending them in the background.
  * A new send waits for the previous buffer; -3 means this call accepted
- * nothing. tcp_close aborts and closes the fd if its own deadline expires. */
+ * nothing. */
 int tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 int tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
+/* Return 0 after our FIN is ACKed. The kernel keeps a bounded FIN-WAIT-2
+ * record if the peer has not closed yet. If our FIN is not ACKed by the
+ * deadline, -3 closes the fd and aborts the connection. */
 int tcp_close(int fd, uint32_t timeout_ms);
 
 #endif
