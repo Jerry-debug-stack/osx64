@@ -40,10 +40,13 @@ int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
 int net_get_error(int fd, net_icmp_error_t *error);
 /* One in-flight write per connection. A matched hard ICMP error during
  * connect returns NET_ERR_ICMP. Listen binds the configured local IPv4
- * address and keeps one unaccepted handshake/connection. A SYN to an
- * unopened port or full listener receives RST rather than timing out. */
+ * address and keeps four unaccepted handshakes/connections. A SYN to an
+ * unopened port receives RST; a full listener drops it for peer retry. */
 int net_tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
 int net_tcp_listen(uint16_t port);
+/* Per-connection data failure deadline. Zero disables the deadline; the
+ * holder can still abort with close. Default is 120000 ms. */
+int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms);
 /* -3: timed out; -2: a pending peer disappeared or socket capacity was
  * exhausted; -1: invalid listener, link, or configuration. */
 int net_tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);

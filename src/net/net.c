@@ -153,6 +153,7 @@ typedef struct tcp_socket {
     uint32_t snd_wl1, snd_wl2;
     uint32_t srtt_ms, rttvar_ms, rto_ms, rtt_seq;
     uint32_t cwnd, ssthresh, ca_acked;
+    uint32_t data_failure_ms;
     uint64_t rtt_sent_at;
     uint64_t last_data_activity_at;
     uint64_t rcv_update_pending_at;
@@ -1313,6 +1314,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->max_window = pending->remote_window;
             pending->remote_mss = tcp_peer_mss(tcp, tcp_header);
             pending->rto_ms = TCP_RTO_MIN_MS;
+            pending->data_failure_ms = TCP_DATA_FAILURE_MS;
             pending->cwnd = tcp_initial_cwnd(pending->remote_mss);
             pending->ssthresh = TCP_CWND_MAX;
             pending->snd_una = (uint32_t)hpet_counter_now() ^
@@ -2471,6 +2473,21 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
     return fd;
 }
 
+int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms)
+{
+    tcp_socket_t *sock = tcp_fd_socket(fd);
+    if (!sock || (timeout_ms && timeout_ms < TCP_RTO_MIN_MS)) return -1;
+    spin_lock(&tcp_lock);
+    if (sock->state != TCP_ESTABLISHED && sock->state != TCP_CLOSE_WAIT) {
+        spin_unlock(&tcp_lock);
+        return -1;
+    }
+    sock->data_failure_ms = timeout_ms;
+    spin_unlock(&tcp_lock);
+    if (tcp_event_ready) irq_event_signal(&tcp_event);
+    return 0;
+}
+
 int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
@@ -2509,6 +2526,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     sock->snd_nxt = sock->snd_una + 1;
     sock->state = TCP_SYN_SENT;
     sock->rto_ms = TCP_RTO_MIN_MS;
+    sock->data_failure_ms = TCP_DATA_FAILURE_MS;
     sock->rtt_seq = sock->snd_nxt;
     sock->rtt_sent_at = hpet_counter_now();
     sock->rtt_pending = 1;
@@ -2667,6 +2685,7 @@ static int tcp_tx_step(tcp_socket_t *sock)
     uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
     uint32_t mss = sock->remote_mss;
     uint16_t window = sock->remote_window;
+    uint32_t failure_ms = sock->data_failure_ms;
     uint64_t last_reply_at = tx->last_reply_at;
     bool fast_retransmit = sock->fast_retransmit_pending;
     sock->fast_retransmit_pending = 0;
@@ -2694,8 +2713,9 @@ static int tcp_tx_step(tcp_socket_t *sock)
     /* A responsive peer may hold its offered window closed indefinitely.
      * Without replies or cumulative progress, eventually release the
      * bounded retained send buffer and report a failed connection. */
-    if (hpet_elapsed_ms(window ? tx->last_progress_at : last_reply_at,
-                        now) >= TCP_DATA_FAILURE_MS)
+    if (failure_ms &&
+        hpet_elapsed_ms(window ? tx->last_progress_at : last_reply_at,
+                        now) >= failure_ms)
         return -1;
     if (!window) tx->sws_started = 0;
     if (fast_retransmit && unacked != next && window) {
