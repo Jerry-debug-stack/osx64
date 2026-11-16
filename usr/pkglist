@@ -13,3 +13,4 @@ osctl
 gzip
 lua
 net
+service
