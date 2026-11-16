@@ -541,6 +541,44 @@ static void ethernet_header(uint8_t *frame, const uint8_t *destination,
     put16(frame + 12, type);
 }
 
+static int send_arp(uint16_t operation, const uint8_t *destination,
+                    uint32_t target_ip, const uint8_t *target_mac,
+                    const net_ipv4_config_t *config, uint32_t generation,
+                    bool queued);
+
+/* The socket's MAC is a fallback while an updated route is unresolved.
+ * Recheck ARP at transmit time so route changes also affect control frames
+ * built earlier under tcp_lock. The RX worker must never wait for ARP. */
+static void refresh_frame_route(uint8_t *frame, size_t length,
+                                uint32_t generation)
+{
+    if (length < 14 + 20 || be16(frame + 12) != ETH_IPV4 ||
+        (frame[0] & 1))
+        return;
+    const uint8_t *ip = frame + 14;
+    if ((ip[0] >> 4) != 4 || (ip[0] & 15U) < 5 ||
+        length < 14U + (size_t)(ip[0] & 15U) * 4U)
+        return;
+    net_ipv4_config_t config = config_snapshot(NULL);
+    if (!config.address || be32(ip + 12) != config.address) return;
+    uint32_t hop;
+    if (next_hop(&config, generation, be32(ip + 16), &hop)) return;
+    uint8_t mac[6];
+    uint64_t now = hpet_counter_now();
+    spin_lock(&state_lock);
+    bool found = generation == config_generation &&
+                 arp_lookup(hop, mac, now);
+    bool request = !found && generation == config_generation &&
+                   arp_request_due(hop, now);
+    spin_unlock(&state_lock);
+    if (found) {
+        memcpy(frame, mac, sizeof(mac));
+    } else if (request) {
+        static const uint8_t broadcast[6] = {255,255,255,255,255,255};
+        send_arp(1, broadcast, hop, NULL, &config, generation, true);
+    }
+}
+
 /* Control frames are generated from both the RX worker and user syscalls.
  * Keep a bounded copy until the NIC accepts it; the worker is the sole
  * consumer, so temporary TX-ring contention does not lose an ACK or RST. */
@@ -590,6 +628,7 @@ static void drain_control_frames(void)
             !active_device->link_up(active_device->context) ||
             hpet_elapsed_ms(queued_at, hpet_counter_now()) >=
                 NET_CONTROL_QUEUE_LIFETIME_MS;
+        if (!stale) refresh_frame_route(frame, length, generation);
         if (!stale && active_device->send(active_device->context,
                                           frame, length))
             return;
@@ -604,7 +643,7 @@ static void drain_control_frames(void)
  * another sender holds the TX lock or all descriptors are in flight. Give a
  * task a short chance to retry instead of reporting a transient busy ring
  * as a network failure. Never use this from the RX thread or a hard IRQ. */
-static int send_data_frame(const uint8_t *frame, size_t length,
+static int send_data_frame(uint8_t *frame, size_t length,
                            uint32_t generation)
 {
     uint64_t started = hpet_counter_now();
@@ -614,6 +653,7 @@ static int send_data_frame(const uint8_t *frame, size_t length,
         if (!active_device || current_generation != generation ||
             !active_device->link_up(active_device->context))
             return -1;
+        refresh_frame_route(frame, length, generation);
         if (!active_device->send(active_device->context, frame, length))
             return 0;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= 20)
@@ -624,7 +664,8 @@ static int send_data_frame(const uint8_t *frame, size_t length,
 
 static int send_arp(uint16_t operation, const uint8_t *destination,
                     uint32_t target_ip, const uint8_t *target_mac,
-                    const net_ipv4_config_t *config, uint32_t generation)
+                    const net_ipv4_config_t *config, uint32_t generation,
+                    bool queued)
 {
     uint8_t frame[60] = {0};
     ethernet_header(frame, destination, ETH_ARP);
@@ -639,7 +680,7 @@ static int send_arp(uint16_t operation, const uint8_t *destination,
     if (target_mac)
         memcpy(arp + 18, target_mac, 6);
     put32(arp + 24, target_ip);
-    if (operation == 2)
+    if (queued || operation == 2)
         return send_control_frame(frame, sizeof(frame), generation);
     return send_data_frame(frame, sizeof(frame), generation);
 }
@@ -684,7 +725,7 @@ static void receive_arp(const uint8_t *frame, size_t length)
     spin_unlock(&state_lock);
     if (operation == 1 && target == config.address &&
         config_snapshot(NULL).address == config.address)
-        send_arp(2, arp + 8, sender, arp + 8, &config, generation);
+        send_arp(2, arp + 8, sender, arp + 8, &config, generation, true);
 }
 
 static int wait_probe(uint32_t wait_ms, uint32_t generation)
@@ -725,7 +766,8 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     const net_ipv4_config_t zero = {0};
     int result = wait_probe(hpet_counter_now() % 1000, generation);
     for (unsigned n = 0; n < 3 && result == 0; n++) {
-        if (send_arp(1, broadcast, address, NULL, &zero, generation)) {
+        if (send_arp(1, broadcast, address, NULL, &zero, generation,
+                     false)) {
             result = -1;
             break;
         }
@@ -1351,6 +1393,10 @@ static void receive_icmp_redirect(const uint8_t *icmp, size_t icmp_bytes,
         spin_unlock(&state_lock);
         return;
     }
+    uint8_t known_mac[6];
+    bool request_arp = gateway != first_hop &&
+                       !arp_lookup(gateway, known_mac, now) &&
+                       arp_request_due(gateway, now);
     if (!route) {
         route = &redirect_routes[0];
         for (unsigned i = 0; i < REDIRECT_ROUTES; i++) {
@@ -1372,6 +1418,10 @@ static void receive_icmp_redirect(const uint8_t *icmp, size_t icmp_bytes,
         .generation = generation, .learned_at = now
     };
     spin_unlock(&state_lock);
+    if (request_arp) {
+        static const uint8_t broadcast[6] = {255,255,255,255,255,255};
+        send_arp(1, broadcast, gateway, NULL, config, generation, true);
+    }
 }
 
 static void report_fragment_timeout(const uint8_t *first_fragment,
@@ -1632,7 +1682,7 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
         if (changed) return -1;
         if (found) return 0;
         if (request && send_arp(1, broadcast, destination, NULL, config,
-                                generation))
+                                generation, false))
             return -1;
         uint64_t started = hpet_counter_now();
         while (hpet_elapsed_ms(started, hpet_counter_now()) <
@@ -2113,18 +2163,7 @@ static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
             TCP_ACK | TCP_PSH, data + offset, piece) : 0;
         spin_unlock(&tcp_lock);
         if (!piece) break;
-        uint32_t generation;
-        (void)config_snapshot(&generation);
-        if (generation != sock->generation ||
-            !active_device->link_up(active_device->context)) return -1;
-        uint64_t queue_started = hpet_counter_now();
-        while (active_device->send(active_device->context, frame,
-                                   frame_bytes)) {
-            if (!active_device->link_up(active_device->context) ||
-                hpet_elapsed_ms(queue_started, hpet_counter_now()) >= 20)
-                return -1;
-            sys_yield();
-        }
+        if (send_data_frame(frame, frame_bytes, sock->generation)) return -1;
         first += (uint32_t)piece;
         offset += piece;
     }
@@ -2296,7 +2335,7 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
         uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
         uint32_t rto = 1000;
         do {
-            if (active_device->send(active_device->context, frame, bytes))
+            if (send_data_frame(frame, bytes, sock->generation))
                 break;
             uint64_t sent = hpet_counter_now();
             for (;;) {
@@ -2408,7 +2447,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
         bool request = arp_request_due(hop, hpet_counter_now());
         spin_unlock(&state_lock);
         if (request && send_arp(1, broadcast, hop, NULL, &config,
-                                generation))
+                                generation, false))
             break;
         uint64_t retry = hpet_counter_now();
         while (hpet_elapsed_ms(retry, hpet_counter_now()) < 333 &&
