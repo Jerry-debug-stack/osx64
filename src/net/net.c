@@ -17,6 +17,9 @@
 #define IP_UDP   17
 #define UDP_SOCKETS_MAX 16
 #define UDP_QUEUE_DEPTH 4
+#define ARP_CACHE_ENTRIES 8
+#define ARP_CACHE_LIFETIME_MS 60000
+#define ARP_REQUEST_INTERVAL_MS 1000
 #define ICMP_ECHO_REPLY 0
 #define ICMP_ECHO_REQUEST 8
 #define TCP_SOCKETS_MAX 8
@@ -36,9 +39,17 @@ static spinlock_t state_lock;
 static net_ipv4_config_t ipv4;
 static uint32_t config_generation = 1;
 static uint64_t lease_started;
-static uint32_t cached_ip;
-static uint8_t cached_mac[6];
-static uint8_t cache_valid;
+typedef struct arp_entry {
+    uint32_t ip;
+    uint8_t mac[6];
+    uint8_t valid;
+    uint64_t learned_at;
+    uint64_t requested_at;
+    uint8_t requested;
+} arp_entry_t;
+
+/* state_lock protects both address mappings and the request rate limit. */
+static arp_entry_t arp_cache[ARP_CACHE_ENTRIES];
 static struct {
     uint32_t address;
     uint8_t active;
@@ -176,6 +187,67 @@ static int mac_equal(const uint8_t *a, const uint8_t *b)
     return 1;
 }
 
+/* All ARP cache helpers require state_lock. An unresolved entry also keeps
+ * the last request time so concurrent callers do not flood one target. */
+static arp_entry_t *arp_find(uint32_t ip)
+{
+    for (unsigned i = 0; i < ARP_CACHE_ENTRIES; i++)
+        if (arp_cache[i].ip == ip) return &arp_cache[i];
+    return NULL;
+}
+
+static arp_entry_t *arp_slot(uint32_t ip, uint64_t now)
+{
+    arp_entry_t *entry = arp_find(ip);
+    if (entry) return entry;
+    entry = &arp_cache[0];
+    for (unsigned i = 0; i < ARP_CACHE_ENTRIES; i++) {
+        arp_entry_t *candidate = &arp_cache[i];
+        if (!candidate->ip) { entry = candidate; break; }
+        uint64_t used = candidate->valid ? candidate->learned_at :
+                                               candidate->requested_at;
+        uint64_t selected = entry->valid ? entry->learned_at :
+                                            entry->requested_at;
+        if (hpet_elapsed_ms(used, now) > hpet_elapsed_ms(selected, now))
+            entry = candidate;
+    }
+    memset(entry, 0, sizeof(*entry));
+    entry->ip = ip;
+    return entry;
+}
+
+static bool arp_lookup(uint32_t ip, uint8_t mac[6], uint64_t now)
+{
+    arp_entry_t *entry = arp_find(ip);
+    if (!entry || !entry->valid) return false;
+    if (hpet_elapsed_ms(entry->learned_at, now) >= ARP_CACHE_LIFETIME_MS) {
+        entry->valid = 0;
+        return false;
+    }
+    memcpy(mac, entry->mac, 6);
+    return true;
+}
+
+static bool arp_request_due(uint32_t ip, uint64_t now)
+{
+    arp_entry_t *entry = arp_slot(ip, now);
+    if (entry->requested &&
+        hpet_elapsed_ms(entry->requested_at, now) < ARP_REQUEST_INTERVAL_MS)
+        return false;
+    entry->requested = 1;
+    entry->requested_at = now;
+    return true;
+}
+
+static void arp_learn(uint32_t ip, const uint8_t mac[6], uint64_t now)
+{
+    arp_entry_t *entry = arp_slot(ip, now);
+    memcpy(entry->mac, mac, 6);
+    entry->learned_at = now;
+    entry->valid = 1;
+    entry->requested = 0;
+}
+
 static int unicast_ip(uint32_t ip)
 {
     uint8_t first = ip >> 24;
@@ -192,7 +264,7 @@ static net_ipv4_config_t config_snapshot(uint32_t *generation)
         /* A one-shot DHCP client must not keep an expired address alive. */
         ipv4 = (net_ipv4_config_t){0};
         config_generation++;
-        cache_valid = 0;
+        memset(arp_cache, 0, sizeof(arp_cache));
     }
     net_ipv4_config_t config = ipv4;
     if (generation) *generation = config_generation;
@@ -318,7 +390,7 @@ int net_set_config(const net_ipv4_config_t *user_config)
     /* A renewed lease or DNS change does not alter existing TCP tuples.
      * Invalidate them only when the address or route actually moves. */
     if (route_changed) config_generation++;
-    if (route_changed) cache_valid = 0;
+    if (route_changed) memset(arp_cache, 0, sizeof(arp_cache));
     spin_unlock(&state_lock);
     if (route_changed) {
         /* A queued datagram for the old address cannot be delivered after
@@ -396,8 +468,12 @@ static void receive_arp(const uint8_t *frame, size_t length)
     uint16_t operation = be16(arp + 6);
     uint32_t sender = be32(arp + 14);
     uint32_t target = be32(arp + 24);
+    static const uint8_t zero_mac[6] = {0};
     if ((operation != 1 && operation != 2) ||
-        !mac_equal(arp + 8, frame + 6)) return;
+        !mac_equal(arp + 8, frame + 6) || (arp[8] & 1) ||
+        mac_equal(arp + 8, zero_mac) ||
+        (operation == 2 && !mac_equal(arp + 18, active_device->mac)))
+        return;
     if (!mac_equal(arp + 8, active_device->mac)) {
         spin_lock(&state_lock);
         if (probe.active &&
@@ -408,16 +484,19 @@ static void receive_arp(const uint8_t *frame, size_t length)
     }
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
-    if (!on_link(&config, sender) || target != config.address)
+    if (!on_link(&config, sender))
         return;
     spin_lock(&state_lock);
-    if (config_generation == generation) {
-        cached_ip = sender;
-        memcpy(cached_mac, arp + 8, 6);
-        cache_valid = 1;
+    /* A peer's announcement can update an existing mapping even when its
+     * ARP target is itself. Do not populate new entries from unrelated
+     * unsolicited traffic. */
+    if (config_generation == generation &&
+        (target == config.address || arp_find(sender))) {
+        arp_learn(sender, arp + 8, hpet_counter_now());
     }
     spin_unlock(&state_lock);
-    if (operation == 1 && config_snapshot(NULL).address == config.address)
+    if (operation == 1 && target == config.address &&
+        config_snapshot(NULL).address == config.address)
         send_arp(2, arp + 8, sender, arp + 8, &config);
 }
 
@@ -918,23 +997,36 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
         !on_link(config, destination)) return -1;
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
     for (unsigned attempt = 0; attempt < 3; attempt++) {
+        uint64_t now = hpet_counter_now();
         spin_lock(&state_lock);
         bool found = config_generation == generation &&
-                     cache_valid && cached_ip == destination;
+                     arp_lookup(destination, mac, now);
         bool changed = config_generation != generation;
-        if (found) memcpy(mac, cached_mac, 6);
+        bool request = !found && !changed &&
+                       arp_request_due(destination, now);
         spin_unlock(&state_lock);
         if (changed) return -1;
         if (found) return 0;
-        send_arp(1, broadcast, destination, NULL, config);
+        if (request && send_arp(1, broadcast, destination, NULL, config))
+            return -1;
         uint64_t started = hpet_counter_now();
-        while (hpet_elapsed_ms(started, hpet_counter_now()) < 333)
+        while (hpet_elapsed_ms(started, hpet_counter_now()) <
+               ARP_REQUEST_INTERVAL_MS) {
+            uint64_t current = hpet_counter_now();
+            spin_lock(&state_lock);
+            found = config_generation == generation &&
+                    arp_lookup(destination, mac, current);
+            changed = config_generation != generation;
+            spin_unlock(&state_lock);
+            if (changed || !active_device->link_up(active_device->context))
+                return -1;
+            if (found) return 0;
             sys_yield();
+        }
     }
     spin_lock(&state_lock);
     bool found = config_generation == generation &&
-                 cache_valid && cached_ip == destination;
-    if (found) memcpy(mac, cached_mac, 6);
+                 arp_lookup(destination, mac, hpet_counter_now());
     spin_unlock(&state_lock);
     return found ? 0 : -1;
 }
@@ -1552,9 +1644,18 @@ void net_poll_thread(void)
 {
     uint64_t last_traffic = 0;
     uint64_t seen = net_event_ready ? irq_event_sequence(&net_event) : 0;
+    int previous_link = -1;
     for (;;) {
         unsigned received = active_device ?
             active_device->poll(active_device->context) : 0;
+        int link = active_device ?
+            active_device->link_up(active_device->context) : 0;
+        if (previous_link >= 0 && link != previous_link) {
+            spin_lock(&state_lock);
+            memset(arp_cache, 0, sizeof(arp_cache));
+            spin_unlock(&state_lock);
+        }
+        previous_link = link;
         if (received) last_traffic = hpet_counter_now();
         if (active_device && active_device->irq_driven) {
             irq_event_wait(&net_event, &seen);
@@ -1601,25 +1702,23 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     echo.destination = destination;
     echo.generation = generation;
     echo.identifier = next_identifier++;
-    if (cache_valid && cached_ip == hop) {
-        memcpy(mac, cached_mac, 6);
-        have_mac = 1;
-    }
+    have_mac = arp_lookup(hop, mac, hpet_counter_now());
     spin_unlock(&state_lock);
 
     uint64_t started = hpet_counter_now();
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
     for (unsigned attempt = 0; !have_mac && attempt < 3; attempt++) {
-        send_arp(1, broadcast, hop, NULL, &config);
+        spin_lock(&state_lock);
+        bool request = arp_request_due(hop, hpet_counter_now());
+        spin_unlock(&state_lock);
+        if (request && send_arp(1, broadcast, hop, NULL, &config))
+            break;
         uint64_t retry = hpet_counter_now();
         while (hpet_elapsed_ms(retry, hpet_counter_now()) < 333 &&
                hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
             sys_yield();
             spin_lock(&state_lock);
-            if (cache_valid && cached_ip == hop) {
-                memcpy(mac, cached_mac, 6);
-                have_mac = 1;
-            }
+            have_mac = arp_lookup(hop, mac, hpet_counter_now());
             spin_unlock(&state_lock);
             if (have_mac) break;
         }
