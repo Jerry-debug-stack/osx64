@@ -24,6 +24,8 @@
 #define ARP_CACHE_ENTRIES 8
 #define ARP_CACHE_LIFETIME_MS 60000
 #define ARP_REQUEST_INTERVAL_MS 1000
+#define REDIRECT_ROUTES 8
+#define REDIRECT_LIFETIME_MS 300000
 #define NET_CONTROL_QUEUE_DEPTH 32
 #define NET_CONTROL_QUEUE_LIFETIME_MS 100
 #define ICMP_ECHO_REPLY 0
@@ -31,6 +33,7 @@
 #define ICMP_DEST_UNREACHABLE 3
 #define ICMP_TIME_EXCEEDED 11
 #define ICMP_PARAMETER_PROBLEM 12
+#define ICMP_REDIRECT 5
 #define ICMP_PROTOCOL_UNREACHABLE 2
 #define ICMP_PORT_UNREACHABLE 3
 #define ICMP_REASSEMBLY_TIMEOUT 1
@@ -74,6 +77,12 @@ typedef struct arp_entry {
 
 /* state_lock protects both address mappings and the request rate limit. */
 static arp_entry_t arp_cache[ARP_CACHE_ENTRIES];
+typedef struct redirect_route {
+    uint32_t destination, gateway, generation;
+    uint64_t learned_at;
+} redirect_route_t;
+/* A Network Redirect also changes only the quoted host's route. */
+static redirect_route_t redirect_routes[REDIRECT_ROUTES];
 static struct {
     uint32_t address;
     uint8_t active;
@@ -306,6 +315,7 @@ static net_ipv4_config_t config_snapshot(uint32_t *generation)
         ipv4 = (net_ipv4_config_t){0};
         config_generation++;
         memset(arp_cache, 0, sizeof(arp_cache));
+        memset(redirect_routes, 0, sizeof(redirect_routes));
     }
     net_ipv4_config_t config = ipv4;
     if (generation) *generation = config_generation;
@@ -332,7 +342,25 @@ static bool local_broadcast(const net_ipv4_config_t *config,
     return destination == (config->address | ~config->netmask);
 }
 
-static int next_hop(const net_ipv4_config_t *config,
+/* Requires state_lock. Expired entries fall back to the configured gateway. */
+static redirect_route_t *redirect_find(uint32_t destination,
+                                       uint32_t generation, uint64_t now)
+{
+    for (unsigned i = 0; i < REDIRECT_ROUTES; i++) {
+        redirect_route_t *route = &redirect_routes[i];
+        if (route->destination != destination ||
+            route->generation != generation) continue;
+        if (hpet_elapsed_ms(route->learned_at, now) >=
+            REDIRECT_LIFETIME_MS) {
+            route->destination = 0;
+            return NULL;
+        }
+        return route;
+    }
+    return NULL;
+}
+
+static int next_hop(const net_ipv4_config_t *config, uint32_t generation,
                     uint32_t destination, uint32_t *hop)
 {
     if (!config->address || !unicast_ip(destination) ||
@@ -344,6 +372,13 @@ static int next_hop(const net_ipv4_config_t *config,
         *hop = destination;
     } else if (config->gateway) {
         *hop = config->gateway;
+        spin_lock(&state_lock);
+        if (generation == config_generation) {
+            redirect_route_t *route = redirect_find(destination, generation,
+                                                    hpet_counter_now());
+            if (route) *hop = route->gateway;
+        }
+        spin_unlock(&state_lock);
     } else {
         return -1;
     }
@@ -441,7 +476,10 @@ int net_set_config(const net_ipv4_config_t *user_config)
     /* A renewed lease or DNS change does not alter existing TCP tuples.
      * Invalidate them only when the address or route actually moves. */
     if (route_changed) config_generation++;
-    if (route_changed) memset(arp_cache, 0, sizeof(arp_cache));
+    if (route_changed) {
+        memset(arp_cache, 0, sizeof(arp_cache));
+        memset(redirect_routes, 0, sizeof(redirect_routes));
+    }
     spin_unlock(&state_lock);
     if (route_changed) {
         /* A queued datagram for the old address cannot be delivered after
@@ -1277,6 +1315,65 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
     }
 }
 
+static void receive_icmp_redirect(const uint8_t *icmp, size_t icmp_bytes,
+                                  uint32_t source,
+                                  const net_ipv4_config_t *config,
+                                  uint32_t generation)
+{
+    if (icmp[1] > 3 || icmp_bytes < 8 + 20 + 8 || !config->gateway)
+        return;
+    const uint8_t *original = icmp + 8;
+    size_t quoted = icmp_bytes - 8;
+    size_t header = (original[0] & 15U) * 4U;
+    if ((original[0] >> 4) != 4 || header < 20 ||
+        header + 8 > quoted || be16(original + 2) < header + 8 ||
+        (be16(original + 6) & 0x1fffU) ||
+        checksum(original, header) != 0 ||
+        be32(original + 12) != config->address)
+        return;
+    uint32_t destination = be32(original + 16);
+    uint32_t gateway = be32(icmp + 4);
+    if (!unicast_ip(destination) || destination == config->address ||
+        (destination & config->netmask) ==
+            (config->address & config->netmask) ||
+        !on_link(config, gateway))
+        return;
+
+    uint64_t now = hpet_counter_now();
+    spin_lock(&state_lock);
+    if (generation != config_generation) {
+        spin_unlock(&state_lock);
+        return;
+    }
+    redirect_route_t *route = redirect_find(destination, generation, now);
+    uint32_t first_hop = route ? route->gateway : config->gateway;
+    if (source != first_hop) {
+        spin_unlock(&state_lock);
+        return;
+    }
+    if (!route) {
+        route = &redirect_routes[0];
+        for (unsigned i = 0; i < REDIRECT_ROUTES; i++) {
+            redirect_route_t *candidate = &redirect_routes[i];
+            if (!candidate->destination ||
+                candidate->generation != generation ||
+                hpet_elapsed_ms(candidate->learned_at, now) >=
+                    REDIRECT_LIFETIME_MS) {
+                route = candidate;
+                break;
+            }
+            if (hpet_elapsed_ms(candidate->learned_at, now) >
+                hpet_elapsed_ms(route->learned_at, now))
+                route = candidate;
+        }
+    }
+    *route = (redirect_route_t){
+        .destination = destination, .gateway = gateway,
+        .generation = generation, .learned_at = now
+    };
+    spin_unlock(&state_lock);
+}
+
 static void report_fragment_timeout(const uint8_t *first_fragment,
                                      size_t quoted_ip_bytes,
                                      uint32_t generation)
@@ -1380,6 +1477,10 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         icmp[0] == ICMP_TIME_EXCEEDED ||
         icmp[0] == ICMP_PARAMETER_PROBLEM) {
         receive_icmp_error(icmp, icmp_bytes, &config, generation);
+        return;
+    }
+    if (icmp[0] == ICMP_REDIRECT) {
+        receive_icmp_redirect(icmp, icmp_bytes, source, &config, generation);
         return;
     }
     if (icmp[1] != 0) return;
@@ -1569,7 +1670,8 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         return -1;
     uint32_t hop;
     if (!peer.port || (broadcast && !config.address && !dhcp_broadcast) ||
-        (!broadcast && next_hop(&config, peer.ip, &hop))) return -1;
+        (!broadcast && next_hop(&config, generation, peer.ip, &hop)))
+        return -1;
     /* INIT uses 0.0.0.0, but REBINDING broadcasts from the leased address. */
     uint32_t source_ip = dhcp_broadcast && peer.reserved ? 0 : config.address;
     uint8_t frame[14 + 20 + 8 + UDP_PAYLOAD_MAX] = {0};
@@ -1880,7 +1982,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     if (!peer.port || peer.reserved) return -1;
     uint32_t generation, hop;
     net_ipv4_config_t config = config_snapshot(&generation);
-    if (next_hop(&config, peer.ip, &hop)) return -1;
+    if (next_hop(&config, generation, peer.ip, &hop)) return -1;
     uint8_t mac[6];
     if (resolve_mac(hop, mac, &config, generation)) return -1;
     int fd = -1;
@@ -2238,6 +2340,7 @@ void net_poll_thread(void)
             ipv4_frag_clear();
             spin_lock(&state_lock);
             memset(arp_cache, 0, sizeof(arp_cache));
+            memset(redirect_routes, 0, sizeof(redirect_routes));
             spin_unlock(&state_lock);
         }
         previous_link = link;
@@ -2272,7 +2375,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     net_ipv4_config_t config = config_snapshot(&generation);
     uint32_t hop;
     if (!active_device || !active_device->link_up(active_device->context) ||
-        next_hop(&config, destination, &hop) ||
+        next_hop(&config, generation, destination, &hop) ||
         !timeout_ms || timeout_ms > 10000)
         return -1;
     uint8_t mac[6];
