@@ -51,6 +51,7 @@
 #define TCP_RTO_MIN_MS 1000
 #define TCP_RTO_MAX_MS 60000
 #define TCP_SWS_OVERRIDE_MS 200
+#define TCP_RX_UPDATE_THRESHOLD TCP_MSS_MAX
 
 static net_device_t *active_device;
 static irq_event_t net_event;
@@ -142,12 +143,14 @@ typedef struct tcp_socket {
     uint16_t local_port, remote_port, remote_window, max_window, remote_mss;
     uint8_t remote_mac[6];
     uint32_t snd_una, snd_nxt, rcv_nxt;
+    uint32_t rcv_adv_right;
     uint32_t recover_seq;
     uint32_t snd_wl1, snd_wl2;
     uint32_t srtt_ms, rttvar_ms, rto_ms, rtt_seq;
     uint32_t cwnd, ssthresh, ca_acked;
     uint64_t rtt_sent_at;
     uint64_t last_data_activity_at;
+    uint64_t rcv_update_pending_at;
     tcp_state_t state;
     /* sending: 1 while the syscall drives tx, 2 after it returns with
      * accepted bytes and the network thread takes over. */
@@ -932,6 +935,15 @@ static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
     return 0;
 }
 
+/* The right edge stays fixed as data arrives and advances only on a useful
+ * application read (or a bounded small-window override). */
+static uint16_t tcp_receive_window(const tcp_socket_t *sock)
+{
+    if (sock->state == TCP_SYN_SENT) return TCP_RECEIVE_BYTES;
+    uint32_t room = sock->rcv_adv_right - sock->rcv_nxt;
+    return room <= TCP_RECEIVE_BYTES ? (uint16_t)room : 0;
+}
+
 /* Build a segment from a control-block snapshot while tcp_lock is held.
  * The driver send happens only after the lock has been released. */
 static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
@@ -957,7 +969,7 @@ static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
     put32(tcp + 8, sock->rcv_nxt);
     tcp[12] = tcp_header << 2;
     tcp[13] = flags;
-    put16(tcp + 14, TCP_RECEIVE_BYTES - sock->rx_count);
+    put16(tcp + 14, tcp_receive_window(sock));
     if (flags & TCP_SYN) {
         tcp[20] = 2; tcp[21] = 4;
         put16(tcp + 22, TCP_MSS_MAX);
@@ -995,7 +1007,7 @@ static uint16_t tcp_peer_mss(const uint8_t *tcp, size_t header_bytes)
 static bool tcp_sequence_acceptable(const tcp_socket_t *sock,
                                     uint32_t sequence, size_t segment_bytes)
 {
-    uint32_t window = TCP_RECEIVE_BYTES - sock->rx_count;
+    uint32_t window = tcp_receive_window(sock);
     if (!window) return !segment_bytes && sequence == sock->rcv_nxt;
     if (!segment_bytes)
         return (uint32_t)(sequence - sock->rcv_nxt) < window;
@@ -1029,7 +1041,7 @@ static void tcp_receive_data(tcp_socket_t *sock, uint32_t sequence,
         skipped = sock->rcv_nxt - sequence;
     if (skipped < bytes) {
         uint32_t gap = sequence + (uint32_t)skipped - sock->rcv_nxt;
-        size_t window = TCP_RECEIVE_BYTES - sock->rx_count;
+        size_t window = tcp_receive_window(sock);
         if (gap < window) {
             size_t accepted = bytes - skipped;
             if (accepted > window - gap) accepted = window - gap;
@@ -1048,7 +1060,7 @@ static void tcp_receive_data(tcp_socket_t *sock, uint32_t sequence,
         uint32_t fin_seq = sequence + (uint32_t)bytes;
         uint32_t gap = fin_seq - sock->rcv_nxt;
         if ((int32_t)gap >= 0 &&
-            gap < TCP_RECEIVE_BYTES - sock->rx_count) {
+            gap < tcp_receive_window(sock)) {
             sock->rx_fin_seq = fin_seq;
             sock->rx_fin_pending = 1;
         }
@@ -1068,6 +1080,11 @@ static void tcp_receive_data(tcp_socket_t *sock, uint32_t sequence,
         if (sock->state == TCP_ESTABLISHED)
             sock->state = TCP_CLOSE_WAIT;
     }
+    uint16_t advertised = tcp_receive_window(sock);
+    if (advertised < TCP_RX_UPDATE_THRESHOLD &&
+        TCP_RECEIVE_BYTES - sock->rx_count > advertised &&
+        !sock->rcv_update_pending_at)
+        sock->rcv_update_pending_at = hpet_counter_now();
 }
 
 /* RFC 1191 describes lower MTU plateaus for routers that send the older
@@ -1186,6 +1203,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->recover_seq = pending->snd_una;
             pending->snd_nxt = pending->snd_una + 1;
             pending->rcv_nxt = seq + 1;
+            pending->rcv_adv_right = pending->rcv_nxt + TCP_RECEIVE_BYTES;
             pending->handshake_started = hpet_counter_now();
             pending->state = TCP_SYN_RECEIVED;
             reply_bytes = tcp_frame(reply, pending, pending->snd_una,
@@ -1253,6 +1271,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                 (int32_t)(ack - sock->rtt_seq) >= 0)
                 tcp_rto_sample(sock, hpet_counter_now());
             sock->rcv_nxt = seq + 1;
+            sock->rcv_adv_right = sock->rcv_nxt + TCP_RECEIVE_BYTES;
             sock->remote_window = be16(tcp + 14);
             if (sock->max_window < sock->remote_window)
                 sock->max_window = sock->remote_window;
@@ -2714,13 +2733,24 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         size_t count = 0, ack_bytes = 0;
         spin_lock(&tcp_lock);
         if (sock->rx_count) {
+            uint16_t advertised = tcp_receive_window(sock);
             count = sock->rx_count < capacity ? sock->rx_count : capacity;
             for (size_t n = 0; n < count; n++)
                 data[n] = sock->rx[(sock->rx_head + n) % TCP_RECEIVE_BYTES];
             sock->rx_head = (sock->rx_head + count) % TCP_RECEIVE_BYTES;
             sock->rx_count -= count;
-            ack_bytes = tcp_frame(ack, sock, sock->snd_nxt,
-                                  TCP_ACK, NULL, 0);
+            uint16_t available = TCP_RECEIVE_BYTES - sock->rx_count;
+            if (available > advertised &&
+                available - advertised >= TCP_RX_UPDATE_THRESHOLD) {
+                sock->rcv_adv_right = sock->rcv_nxt + available;
+                sock->rcv_update_pending_at = 0;
+                ack_bytes = tcp_frame(ack, sock, sock->snd_nxt,
+                                      TCP_ACK, NULL, 0);
+            } else if (available > advertised &&
+                       advertised < TCP_RX_UPDATE_THRESHOLD &&
+                       !sock->rcv_update_pending_at) {
+                sock->rcv_update_pending_at = hpet_counter_now();
+            }
         }
         bool eof = sock->peer_fin, dead = sock->state == TCP_CLOSED;
         spin_unlock(&tcp_lock);
@@ -2859,6 +2889,37 @@ static void tcp_drain_accepted(void)
     }
 }
 
+/* Small frees do not each generate a window update. When the advertised
+ * window is almost closed, a short override avoids waiting forever for an
+ * application that reads a little and then blocks for more input. */
+static void tcp_flush_receive_windows(void)
+{
+    for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
+        uint8_t frame[14 + 20 + 20];
+        size_t bytes = 0;
+        uint32_t generation = 0;
+        spin_lock(&tcp_lock);
+        tcp_socket_t *sock = tcp_sockets[i];
+        if (sock && sock->rcv_update_pending_at &&
+            hpet_elapsed_ms(sock->rcv_update_pending_at,
+                            hpet_counter_now()) >= TCP_SWS_OVERRIDE_MS) {
+            sock->rcv_update_pending_at = 0;
+            uint16_t advertised = tcp_receive_window(sock);
+            uint16_t available = TCP_RECEIVE_BYTES - sock->rx_count;
+            if ((sock->state == TCP_ESTABLISHED ||
+                 sock->state == TCP_CLOSE_WAIT) &&
+                available > advertised) {
+                sock->rcv_adv_right = sock->rcv_nxt + available;
+                generation = sock->generation;
+                bytes = tcp_frame(frame, sock, sock->snd_nxt,
+                                  TCP_ACK, NULL, 0);
+            }
+        }
+        spin_unlock(&tcp_lock);
+        if (bytes) send_control_frame(frame, bytes, generation);
+    }
+}
+
 void net_poll_thread(void)
 {
     uint64_t last_traffic = 0;
@@ -2872,6 +2933,7 @@ void net_poll_thread(void)
             active_device->poll(active_device->context) : 0;
         if (active_device) drain_control_frames();
         tcp_drain_accepted();
+        tcp_flush_receive_windows();
         int link = active_device ?
             active_device->link_up(active_device->context) : 0;
         if (previous_link >= 0 && link != previous_link) {
