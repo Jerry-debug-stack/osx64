@@ -1414,8 +1414,12 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             sock->max_window = sock->remote_window;
         sock->snd_wl1 = seq;
         sock->snd_wl2 = ack;
-        if (sock->syn_retransmitted)
+        if (sock->syn_retransmitted) {
             sock->cwnd = sock->remote_mss;
+            /* RFC 6298 section 5.7: a SYN/ACK RTO below three seconds
+             * must not become the first data retransmission deadline. */
+            if (sock->rto_ms < 3000) sock->rto_ms = 3000;
+        }
         sock->state = TCP_ESTABLISHED;
     }
     if (sock->state == TCP_SYN_SENT) {
