@@ -47,6 +47,8 @@
 static net_device_t *active_device;
 static irq_event_t net_event;
 static uint8_t net_event_ready;
+static irq_event_t tcp_event;
+static uint8_t tcp_event_ready;
 typedef struct net_control_frame {
     uint8_t bytes[NET_ETH_FRAME_MAX];
     uint16_t length;
@@ -477,6 +479,8 @@ int net_register_device(net_device_t *device)
     if (irq_event_init(&net_event, 5))
         return -1;
     net_event_ready = 1;
+    if (!irq_event_init(&tcp_event, 10))
+        tcp_event_ready = 1;
     active_device = device;
     net_ipv4_config_t config = config_snapshot(NULL);
     wb_printf("[  NET  ] IPv4 %d.%d.%d.%d mask %d.%d.%d.%d gateway %d.%d.%d.%d MAC %x:%x:%x:%x:%x:%x\n",
@@ -1044,6 +1048,8 @@ tcp_received:
     spin_unlock(&tcp_lock);
     if (reply_bytes)
         send_control_frame(reply, reply_bytes, generation);
+    if (sock && tcp_event_ready)
+        irq_event_signal(&tcp_event);
 }
 
 static void send_icmp_error(const uint8_t *frame, size_t ip_header,
@@ -1169,6 +1175,7 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
         uint16_t source_port = be16(transport);
         uint16_t destination_port = be16(transport + 2);
         uint32_t sequence = be32(transport + 4);
+        bool matched_tcp = false;
         spin_lock(&tcp_lock);
         for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
             tcp_socket_t *sock = tcp_sockets[i];
@@ -1183,6 +1190,7 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
                 (uint32_t)(sequence - sock->snd_una) >=
                 (uint32_t)(sock->snd_nxt - sock->snd_una))
                 continue;
+            matched_tcp = true;
             sock->last_error.type = type;
             sock->last_error.code = code;
             sock->last_error.next_hop_mtu =
@@ -1212,6 +1220,8 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
             break;
         }
         spin_unlock(&tcp_lock);
+        if (matched_tcp && tcp_event_ready)
+            irq_event_signal(&tcp_event);
     } else if (original[9] == IP_ICMP &&
                transport[0] == ICMP_ECHO_REQUEST &&
                be16(transport + 6) == 1) {
@@ -1621,6 +1631,16 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
 
 static file_operations_t tcp_file_ops;
 
+/* Sample the sequence before checking a socket's state. A packet arriving
+ * between that check and sleep then changes the sequence, so no wake is lost. */
+static void tcp_wait_for_change(uint64_t *seen)
+{
+    if (tcp_event_ready)
+        irq_event_wait(&tcp_event, seen);
+    else
+        sys_yield();
+}
+
 static tcp_socket_t *tcp_fd_socket(int fd)
 {
     pcb_t *task = get_current();
@@ -1733,6 +1753,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         if (!task->files[i]) { fd = i; break; }
     if (fd < 0) return -1;
     uint64_t started = hpet_counter_now();
+    uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     for (;;) {
         uint32_t generation;
         (void)config_snapshot(&generation);
@@ -1749,7 +1770,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         if (ready) break;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return -3;
-        sys_yield();
+        tcp_wait_for_change(&seen);
     }
     file_t *file = kmalloc(sizeof(*file));
     tcp_socket_t *replacement = kmalloc(sizeof(*replacement));
@@ -1875,6 +1896,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     uint8_t frame[14 + 20 + 24];
     size_t bytes = tcp_frame(frame, sock, sock->snd_una, TCP_SYN, NULL, 0);
     uint64_t started = hpet_counter_now();
+    uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     uint32_t rto = 1000;
     int failure = -3;
     for (;;) {
@@ -1897,7 +1919,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             uint64_t now = hpet_counter_now();
             if (hpet_elapsed_ms(started, now) >= timeout_ms ||
                 hpet_elapsed_ms(sent, now) >= rto) break;
-            sys_yield();
+            tcp_wait_for_change(&seen);
         }
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             break;
@@ -1969,6 +1991,7 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
     if (!data) return -1;
     memcpy(data, user_data, length);
     uint64_t started = hpet_counter_now();
+    uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     spin_lock(&tcp_lock);
     if ((sock->state != TCP_ESTABLISHED &&
          sock->state != TCP_CLOSE_WAIT) || sock->sending) {
@@ -2006,7 +2029,7 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
         if (!burst) {
             if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
                 goto out;
-            sys_yield();
+            tcp_wait_for_change(&seen);
             continue;
         }
         uint32_t rto = 1000;
@@ -2033,7 +2056,7 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
                 uint64_t now = hpet_counter_now();
                 if (hpet_elapsed_ms(started, now) >= timeout_ms ||
                     hpet_elapsed_ms(sent, now) >= rto) break;
-                sys_yield();
+                tcp_wait_for_change(&seen);
             }
             spin_lock(&tcp_lock);
             bool done = sock->snd_una == end;
@@ -2064,6 +2087,7 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         !user_buffer_accessible(get_current()->cr3, user_data,
                                 capacity, true)) return -1;
     uint64_t started = hpet_counter_now();
+    uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     uint8_t data[TCP_RECV_MAX], ack[14 + 20 + 20];
     for (;;) {
         size_t count = 0, ack_bytes = 0;
@@ -2090,7 +2114,7 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
             !active_device->link_up(active_device->context)) return -1;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return -3;
-        sys_yield();
+        tcp_wait_for_change(&seen);
     }
 }
 
@@ -2117,6 +2141,7 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
     spin_unlock(&tcp_lock);
     if (bytes) {
         uint64_t started = hpet_counter_now();
+        uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
         uint32_t rto = 1000;
         do {
             if (active_device->send(active_device->context, frame, bytes))
@@ -2130,7 +2155,7 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
                 uint64_t now = hpet_counter_now();
                 if (hpet_elapsed_ms(started, now) >= timeout_ms ||
                     hpet_elapsed_ms(sent, now) >= rto) break;
-                sys_yield();
+                tcp_wait_for_change(&seen);
             }
             if (rto < 4000) rto *= 2;
         } while (hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms);
