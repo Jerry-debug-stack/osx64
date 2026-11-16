@@ -52,6 +52,7 @@
 #define TCP_RTO_MAX_MS 60000
 #define TCP_SWS_OVERRIDE_MS 200
 #define TCP_RX_UPDATE_THRESHOLD TCP_MSS_MAX
+#define TCP_DATA_FAILURE_MS 120000
 
 static net_device_t *active_device;
 static irq_event_t net_event;
@@ -136,6 +137,7 @@ typedef struct tcp_tx_state {
     size_t length, sent;
     uint32_t base, observed_una, probe_interval;
     uint64_t timer_started, zero_window_started, sws_started;
+    uint64_t last_progress_at, last_reply_at;
 } tcp_tx_state_t;
 
 typedef struct tcp_socket {
@@ -1331,6 +1333,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     }
     if ((int32_t)(ack - sock->snd_una) >= 0 &&
         (int32_t)(sock->snd_nxt - ack) >= 0) {
+        if (sock->sending)
+            sock->tx.last_reply_at = hpet_counter_now();
         uint32_t previous = sock->snd_una;
         uint16_t advertised_window = be16(tcp + 14);
         /* A window update, a data-bearing ACK, or an ACK with no flight is
@@ -2504,6 +2508,7 @@ static int tcp_tx_step(tcp_socket_t *sock)
     uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
     uint32_t mss = sock->remote_mss;
     uint16_t window = sock->remote_window;
+    uint64_t last_reply_at = tx->last_reply_at;
     bool fast_retransmit = sock->fast_retransmit_pending;
     sock->fast_retransmit_pending = 0;
     spin_unlock(&tcp_lock);
@@ -2513,6 +2518,7 @@ static int tcp_tx_step(tcp_socket_t *sock)
     uint64_t now = hpet_counter_now();
     if (unacked != tx->observed_una) {
         tx->observed_una = unacked;
+        tx->last_progress_at = now;
         tx->timer_started = unacked == next ? 0 : now;
     } else if (unacked == next) {
         tx->timer_started = 0;
@@ -2526,6 +2532,12 @@ static int tcp_tx_step(tcp_socket_t *sock)
         tx->zero_window_started = now;
         tx->probe_interval = rto;
     }
+    /* A responsive peer may hold its offered window closed indefinitely.
+     * Without replies or cumulative progress, eventually release the
+     * bounded retained send buffer and report a failed connection. */
+    if (hpet_elapsed_ms(window ? tx->last_progress_at : last_reply_at,
+                        now) >= TCP_DATA_FAILURE_MS)
+        return -1;
     if (!window) tx->sws_started = 0;
     if (fast_retransmit && unacked != next && window) {
         uint32_t piece = mss < next - unacked ? mss : next - unacked;
@@ -2666,6 +2678,8 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             sock->tx.zero_window_started = 0;
             sock->tx.sws_started = 0;
             sock->tx.probe_interval = TCP_RTO_MIN_MS;
+            sock->tx.last_progress_at = hpet_counter_now();
+            sock->tx.last_reply_at = sock->tx.last_progress_at;
             sock->sending = 1;
             spin_unlock(&tcp_lock);
             break;
