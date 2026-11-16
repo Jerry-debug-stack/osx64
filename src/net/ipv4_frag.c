@@ -27,6 +27,9 @@ typedef struct fragment_slot {
     uint8_t first_header[ETH_HEADER + IPV4_MAX_HEADER];
     uint8_t frame[FRAG_DATA_START + FRAG_PAYLOAD_MAX];
     uint8_t received[FRAG_BITMAP_BYTES];
+    /* Indexed by the first eight-byte block of each fragment. The high bit
+     * records MF; the remaining bits hold its on-wire payload length. */
+    uint16_t fragment_shape[FRAG_BLOCKS];
 } fragment_slot_t;
 
 static fragment_slot_t slots[FRAG_SLOTS];
@@ -104,6 +107,7 @@ static fragment_slot_t *new_slot(uint32_t source, uint32_t destination,
     slot->payload_end = slot->max_end = 0;
     slot->created_at = now;
     memset(slot->received, 0, sizeof(slot->received));
+    memset(slot->fragment_shape, 0, sizeof(slot->fragment_shape));
     return slot;
 }
 
@@ -130,7 +134,7 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
         slot = new_slot(read32(ip + 12), read32(ip + 16),
                         read16(ip + 4), ip[9], generation, now);
     if (slot->poisoned) return 0;
-    if (!bytes || end > FRAG_PAYLOAD_MAX ||
+    if (!bytes || bytes > 0x7fffU || end > FRAG_PAYLOAD_MAX ||
         (more && (bytes & 7U)) ||
         ((flags & 0x4000U) && (offset || more)) ||
         (slot->has_last && end > slot->payload_end) ||
@@ -151,7 +155,9 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
     }
     /* Identical retransmissions are harmless. A partial overlap or a
      * conflicting duplicate poisons this identification until timeout. */
-    if ((any && !all) || (all && !slot->has_last && !more) ||
+    uint16_t shape = (uint16_t)bytes | (more ? 0x8000U : 0);
+    if ((any && !all) ||
+        (all && slot->fragment_shape[first_block] != shape) ||
         (all && memcmp(slot->frame + FRAG_DATA_START + offset,
                        ip + header, bytes))) {
         slot->poisoned = 1;
@@ -159,6 +165,7 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
     }
     if (!all) {
         memcpy(slot->frame + FRAG_DATA_START + offset, ip + header, bytes);
+        slot->fragment_shape[first_block] = shape;
         for (unsigned block = first_block; block < last_block; block++)
             mark_block(slot, block);
     }
