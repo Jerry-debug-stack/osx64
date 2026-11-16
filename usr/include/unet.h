@@ -33,6 +33,9 @@ typedef struct net_tcp_status {
      * sent-but-unacknowledged and not-yet-sent data in the current write. */
     uint32_t accepted_pending_bytes;
     uint32_t unsent_bytes;
+    /* Bytes from the next read position to the urgent boundary, including
+     * bytes still in flight. Urgent data is delivered in-line by tcp_recv. */
+    uint32_t urgent_bytes;
     uint8_t write_closed;
     uint8_t peer_eof;
     uint8_t connection_closed;

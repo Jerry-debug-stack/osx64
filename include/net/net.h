@@ -54,6 +54,9 @@ int net_tcp_get_status(int fd, net_tcp_status_t *status);
  * exhausted; -1: invalid listener, link, or configuration. */
 int net_tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
 int net_tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
+/* Mark all accepted bytes through this write as urgent in the TCP stream. */
+int net_tcp_send_urgent(int fd, const void *data, size_t length,
+                        uint32_t timeout_ms);
 int net_tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
 /* Send FIN without releasing the fd. The caller can still receive until
  * peer EOF, then close. -3 leaves the fd valid for a retry. */

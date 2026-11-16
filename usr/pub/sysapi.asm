@@ -52,6 +52,7 @@ global tcp_set_failure_timeout
 global tcp_get_status
 global tcp_shutdown_write
 global tcp_set_nodelay
+global tcp_send_urgent
 global tcp_listen
 global tcp_accept
 global net_get_error
@@ -340,5 +341,10 @@ section .text
 
     tcp_set_nodelay:
         mov rax,57
+        int 0x80
+        ret
+
+    tcp_send_urgent:
+        mov rax,58
         int 0x80
         ret

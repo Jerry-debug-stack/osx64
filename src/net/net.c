@@ -48,6 +48,7 @@
 #define TCP_RST 0x04
 #define TCP_PSH 0x08
 #define TCP_ACK 0x10
+#define TCP_URG 0x20
 #define TCP_CWND_MAX 65535U /* No TCP window scaling yet. */
 #define TCP_RTO_MIN_MS 1000
 #define TCP_RTO_MAX_MS 60000
@@ -150,7 +151,7 @@ typedef struct tcp_socket {
     uint32_t local_ip, remote_ip, generation;
     uint16_t local_port, remote_port, remote_window, max_window, remote_mss;
     uint8_t remote_mac[6];
-    uint32_t snd_una, snd_nxt, rcv_nxt;
+    uint32_t snd_una, snd_nxt, rcv_nxt, snd_up, rcv_up;
     uint32_t rcv_adv_right;
     uint32_t recover_seq;
     uint32_t snd_wl1, snd_wl2;
@@ -166,6 +167,7 @@ typedef struct tcp_socket {
     uint8_t sending, tx_busy, releasing;
     uint8_t fin_acked, peer_fin, active_closer, graceful_close;
     uint8_t orphaned, reset, error_valid, icmp_hard, failure_reason, no_delay;
+    uint8_t snd_up_valid, rcv_up_valid;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
     uint8_t duplicate_acks, limited_transmit, fast_recovery;
     uint8_t fast_retransmit_pending;
@@ -1023,6 +1025,8 @@ static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
     tcp[12] = tcp_header << 2;
     tcp[13] = flags;
     put16(tcp + 14, tcp_receive_window(sock));
+    if (flags & TCP_URG)
+        put16(tcp + 18, (uint16_t)(sock->snd_up - seq));
     if (flags & TCP_SYN) {
         tcp[20] = 2; tcp[21] = 4;
         put16(tcp + 22, TCP_MSS_MAX);
@@ -1599,6 +1603,13 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         }
         if (sock->state == TCP_FIN_WAIT && ack == sock->snd_nxt)
             sock->fin_acked = 1;
+    }
+    if ((flags & TCP_URG) && be16(tcp + 18)) {
+        uint32_t end = seq + be16(tcp + 18);
+        if (!sock->rcv_up_valid || (int32_t)(end - sock->rcv_up) > 0) {
+            sock->rcv_up = end;
+            sock->rcv_up_valid = 1;
+        }
     }
     size_t data_bytes = bytes - tcp_header;
     if (sock->orphaned && data_bytes &&
@@ -2606,6 +2617,9 @@ int net_tcp_get_status(int fd, net_tcp_status_t *user_status)
                           sock->reset ? NET_TCP_FAIL_RESET :
                           sock->failure_reason,
     };
+    uint32_t read_seq = sock->rcv_nxt - sock->rx_count - sock->peer_fin;
+    if (sock->rcv_up_valid && (int32_t)(sock->rcv_up - read_seq) > 0)
+        status.urgent_bytes = sock->rcv_up - read_seq;
     if (sock->sending) {
         uint32_t acked = sock->snd_una - sock->tx.base;
         if (acked > sock->tx.length) acked = sock->tx.length;
@@ -2800,8 +2814,12 @@ static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
         }
         size_t piece = end - first;
         if (piece > sock->remote_mss) piece = sock->remote_mss;
+        uint8_t flags = TCP_ACK | TCP_PSH;
+        if (sock->snd_up_valid &&
+            (int32_t)(sock->snd_up - first) > 0)
+            flags |= TCP_URG;
         size_t frame_bytes = piece ? tcp_frame(frame, sock, first,
-            TCP_ACK | TCP_PSH, data + offset, piece) : 0;
+            flags, data + offset, piece) : 0;
         spin_unlock(&tcp_lock);
         if (!piece) break;
         if (send_data_frame(frame, frame_bytes, sock->generation)) return -1;
@@ -2949,7 +2967,10 @@ static int tcp_tx_step(tcp_socket_t *sock)
                 /* Nagle: while older data is in flight, hold a short
                  * segment until it can be joined with subsequent writes.
                  * Full MSS segments and TCP_NODELAY bypass this gate. */
-                if (!sock->no_delay && flight &&
+                if (!sock->no_delay &&
+                    (!sock->snd_up_valid ||
+                     (int32_t)(sock->snd_up - sock->snd_nxt) <= 0) &&
+                    flight &&
                     piece < sock->remote_mss)
                     piece = 0;
                 /* Sender SWS avoidance: a short segment is useful when it
@@ -2992,8 +3013,8 @@ static int tcp_tx_step(tcp_socket_t *sock)
     return 0;
 }
 
-int net_tcp_send(int fd, const void *user_data, size_t length,
-                 uint32_t timeout_ms)
+static int tcp_send_internal(int fd, const void *user_data, size_t length,
+                             uint32_t timeout_ms, bool urgent)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
     if (!sock || !length || length > TCP_SEND_MAX ||
@@ -3024,6 +3045,10 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             sock->tx.last_progress_at = hpet_counter_now();
             sock->tx.last_reply_at = sock->tx.last_progress_at;
             sock->sending = 2;
+            if (urgent) {
+                sock->snd_up = sock->tx.base + (uint32_t)sock->tx.length;
+                sock->snd_up_valid = 1;
+            }
             buffer = NULL;
             spin_unlock(&tcp_lock);
             kfree(data);
@@ -3034,6 +3059,10 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             sock->tx.length + length <= TCP_SEND_MAX) {
             memcpy(sock->tx.data + sock->tx.length, data, length);
             sock->tx.length += length;
+            if (urgent) {
+                sock->snd_up = sock->tx.base + (uint32_t)sock->tx.length;
+                sock->snd_up_valid = 1;
+            }
             spin_unlock(&tcp_lock);
             kfree(data);
             if (buffer) kfree(buffer);
@@ -3055,6 +3084,18 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
     if (buffer) kfree(buffer);
     return hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms ?
            -3 : -1;
+}
+
+int net_tcp_send(int fd, const void *data, size_t length,
+                 uint32_t timeout_ms)
+{
+    return tcp_send_internal(fd, data, length, timeout_ms, false);
+}
+
+int net_tcp_send_urgent(int fd, const void *data, size_t length,
+                        uint32_t timeout_ms)
+{
+    return tcp_send_internal(fd, data, length, timeout_ms, true);
 }
 
 int net_tcp_recv(int fd, void *user_data, size_t capacity,
