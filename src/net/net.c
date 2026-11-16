@@ -18,6 +18,7 @@
 #define IP_UDP   17
 #define IP_OPTION_LSRR 131
 #define IP_OPTION_SSRR 137
+#define IPV4_FRAGMENT_DATA_BYTES ((NET_ETH_FRAME_MAX - 14U - 20U) & ~7U)
 #define UDP_SOCKETS_MAX 16
 #define UDP_QUEUE_DEPTH 4
 #define UDP_SENT_HISTORY 8
@@ -2292,36 +2293,32 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         return -1;
     /* INIT uses 0.0.0.0, but REBINDING broadcasts from the leased address. */
     uint32_t source_ip = dhcp_broadcast && peer.reserved ? 0 : config.address;
-    uint8_t frame[14 + 20 + 8 + UDP_PAYLOAD_MAX] = {0};
-    uint8_t *ip = frame + 14;
-    uint8_t *udp = ip + 20;
+    size_t udp_length = 8 + length;
+    uint8_t *udp = kmalloc(udp_length);
+    if (!udp) return -1;
     spin_lock(&state_lock);
     uint16_t ip_id = next_identifier++;
     spin_unlock(&state_lock);
     put16(udp, sock->port);
     put16(udp + 2, peer.port);
-    put16(udp + 4, 8 + length);
+    put16(udp + 4, udp_length);
+    put16(udp + 6, 0);
     memcpy(udp + 8, user_data, length);
-    uint16_t check = udp_checksum(source_ip, peer.ip, udp, 8 + length);
+    uint16_t check = udp_checksum(source_ip, peer.ip, udp, udp_length);
     put16(udp + 6, check ? check : 0xffff);
-    ip[0] = 0x45;
-    put16(ip + 2, 20 + 8 + length);
-    put16(ip + 4, ip_id);
-    put16(ip + 6, 0x4000);
-    ip[8] = 64;
-    ip[9] = IP_UDP;
-    put32(ip + 12, source_ip);
-    put32(ip + 16, peer.ip);
-    put16(ip + 10, checksum(ip, 20));
     uint8_t mac[6];
     if (broadcast)
         memset(mac, 0xff, sizeof(mac));
-    else if (resolve_mac(hop, mac, &config, generation))
+    else if (resolve_mac(hop, mac, &config, generation)) {
+        kfree(udp);
         return -1;
+    }
     uint32_t now_generation;
     (void)config_snapshot(&now_generation);
-    if (now_generation != generation) return -1;
-    ethernet_header(frame, mac, ETH_IPV4);
+    if (now_generation != generation) {
+        kfree(udp);
+        return -1;
+    }
     spin_lock(&udp_lock);
     unsigned sent_slot = sock->sent_next;
     sock->sent_next = (sock->sent_next + 1) % UDP_SENT_HISTORY;
@@ -2334,7 +2331,36 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         .valid = 1
     };
     spin_unlock(&udp_lock);
-    if (send_data_frame(frame, 14 + 20 + 8 + length, generation)) {
+    /* Ethernet MTU 1500 leaves 1480 bytes after the IPv4 header. Every
+     * nonfinal fragment is divisible by eight for the offset field. */
+    int failed = 0;
+    for (size_t offset = 0; offset < udp_length;
+         offset += IPV4_FRAGMENT_DATA_BYTES) {
+        size_t piece = udp_length - offset;
+        if (piece > IPV4_FRAGMENT_DATA_BYTES)
+            piece = IPV4_FRAGMENT_DATA_BYTES;
+        uint8_t frame[NET_ETH_FRAME_MAX] = {0};
+        uint8_t *ip = frame + 14;
+        ethernet_header(frame, mac, ETH_IPV4);
+        ip[0] = 0x45;
+        put16(ip + 2, 20 + piece);
+        put16(ip + 4, ip_id);
+        put16(ip + 6, (udp_length > IPV4_FRAGMENT_DATA_BYTES ?
+                        ((offset + piece < udp_length ? 0x2000 : 0) |
+                         (offset / 8)) : 0x4000));
+        ip[8] = 64;
+        ip[9] = IP_UDP;
+        put32(ip + 12, source_ip);
+        put32(ip + 16, peer.ip);
+        put16(ip + 10, checksum(ip, 20));
+        memcpy(ip + 20, udp + offset, piece);
+        if (send_data_frame(frame, 14 + 20 + piece, generation)) {
+            failed = 1;
+            break;
+        }
+    }
+    kfree(udp);
+    if (failed) {
         spin_lock(&udp_lock);
         if (sock->sent[sent_slot].ip_id == ip_id &&
             sock->sent[sent_slot].generation == generation)

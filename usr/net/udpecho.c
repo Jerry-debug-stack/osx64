@@ -1,6 +1,7 @@
 #include "sysapi.h"
 #include "uprintf.h"
 #include "unet.h"
+#include "mem.h"
 
 static int parse_port(const char *text, uint16_t *port)
 {
@@ -37,11 +38,16 @@ int main(char *argv[])
         printf("udpecho: cannot bind port %u\n", port);
         return 1;
     }
+    char *bytes = malloc(UDP_RECV_MAX);
+    if (!bytes) {
+        printf("udpecho: cannot allocate receive buffer\n");
+        close(socket);
+        return 1;
+    }
     printf("udpecho: listening on port %u (direct subnet only)\n", port);
     for (;;) {
         udp_peer_t peer;
-        char bytes[UDP_PAYLOAD_MAX];
-        int size = udp_recvfrom(socket, &peer, bytes, sizeof(bytes), 10000);
+        int size = udp_recvfrom(socket, &peer, bytes, UDP_RECV_MAX, 10000);
         if (size == -3 || size == -2) continue;
         if (size == NET_ERR_ICMP) {
             net_icmp_error_t error;
@@ -55,6 +61,7 @@ int main(char *argv[])
             udp_sendto(socket, &peer, bytes, (size_t)size) != size)
             printf("udpecho: reply failed\n");
     }
+    free(bytes);
     close(socket);
     printf("udpecho: listener stopped\n");
     return 1;

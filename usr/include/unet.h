@@ -68,11 +68,16 @@ typedef struct net_interface_info {
     uint32_t lease_remaining_seconds;
 } net_interface_info_t;
 
-/* Sending stays within one Ethernet frame. A receive buffer may be larger
- * to accept IPv4 datagrams that a peer fragmented before transmission.
- * A datagram larger than capacity is discarded and recvfrom returns -2. */
-#define UDP_SEND_MAX 1472
-#define UDP_PAYLOAD_MAX UDP_SEND_MAX
+/* The largest UDP payload in a 65535-byte IPv4 packet is 65507 bytes.
+ * Larger sends use IPv4 fragmentation on the local Ethernet link. Datagram
+ * Applications should normally stay within one frame because losing any
+ * fragment loses the whole datagram. Delivery is best effort; sendto can
+ * fail after some fragments leave.
+ * recvfrom discards a datagram larger than its buffer and returns -2. */
+#define UDP_SEND_MAX 65507
+#define UDP_SINGLE_FRAME_PAYLOAD_MAX 1472
+/* Compatibility with callers that used this name for a one-frame buffer. */
+#define UDP_PAYLOAD_MAX UDP_SINGLE_FRAME_PAYLOAD_MAX
 #define UDP_RECV_MAX 65507
 
 /* TCP advertises an Ethernet-sized MSS. A write may keep multiple segments

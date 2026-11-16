@@ -176,7 +176,7 @@ static int wait_reply(int socket_fd, uint32_t xid, const uint8_t mac[6],
                       uint8_t wanted, uint32_t server_id,
                       uint32_t timeout_ms, dhcp_reply_t *result)
 {
-    uint8_t packet[UDP_PAYLOAD_MAX];
+    uint8_t packet[UDP_SINGLE_FRAME_PAYLOAD_MAX];
     uint64_t started, now;
     if (uptime_ms(&started)) return -1;
     for (;;) {
