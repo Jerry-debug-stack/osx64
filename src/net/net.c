@@ -46,6 +46,8 @@
 #define TCP_PSH 0x08
 #define TCP_ACK 0x10
 #define TCP_BURST_SEGMENTS 8
+#define TCP_RTO_MIN_MS 1000
+#define TCP_RTO_MAX_MS 60000
 
 static net_device_t *active_device;
 static irq_event_t net_event;
@@ -131,8 +133,11 @@ typedef struct tcp_socket {
     uint8_t remote_mac[6];
     uint32_t snd_una, snd_nxt, rcv_nxt;
     uint32_t snd_wl1, snd_wl2;
+    uint32_t srtt_ms, rttvar_ms, rto_ms, rtt_seq;
+    uint64_t rtt_sent_at;
     tcp_state_t state;
     uint8_t sending, fin_acked, peer_fin, reset, error_valid, icmp_hard;
+    uint8_t rtt_valid, rtt_pending;
     net_icmp_error_t last_error;
     /* A listener owns one unaccepted handshake/connection. */
     struct tcp_socket *pending;
@@ -228,6 +233,38 @@ static uint16_t tcp_checksum(uint32_t source, uint32_t destination,
     sum = checksum_add(sum, tcp, length);
     while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
     return (uint16_t)~sum;
+}
+
+/* All fields are protected by tcp_lock. One original transmission is timed
+ * per flight; a retransmission cancels its ambiguous sample (Karn's rule). */
+static void tcp_rto_sample(tcp_socket_t *sock, uint64_t now)
+{
+    uint64_t elapsed = hpet_elapsed_ms(sock->rtt_sent_at, now);
+    uint32_t sample = elapsed ?
+        (elapsed > TCP_RTO_MAX_MS ? TCP_RTO_MAX_MS : (uint32_t)elapsed) : 1;
+    if (!sock->rtt_valid) {
+        sock->srtt_ms = sample;
+        sock->rttvar_ms = (sample + 1) / 2;
+        sock->rtt_valid = 1;
+    } else {
+        uint32_t error = sock->srtt_ms > sample ?
+            sock->srtt_ms - sample : sample - sock->srtt_ms;
+        sock->rttvar_ms = (3 * sock->rttvar_ms + error + 2) / 4;
+        sock->srtt_ms = (7 * sock->srtt_ms + sample + 4) / 8;
+    }
+    uint32_t variation = 4 * sock->rttvar_ms;
+    uint32_t computed = sock->srtt_ms + (variation ? variation : 1);
+    sock->rto_ms = computed < TCP_RTO_MIN_MS ? TCP_RTO_MIN_MS :
+                   computed > TCP_RTO_MAX_MS ? TCP_RTO_MAX_MS : computed;
+    sock->rtt_pending = 0;
+}
+
+static void tcp_rto_backoff(tcp_socket_t *sock)
+{
+    sock->rtt_pending = 0;
+    uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
+    sock->rto_ms = rto >= TCP_RTO_MAX_MS / 2 ?
+                   TCP_RTO_MAX_MS : rto * 2;
 }
 
 static int mac_equal(const uint8_t *a, const uint8_t *b)
@@ -1014,6 +1051,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             memcpy(pending->remote_mac, ip - 8, 6);
             pending->remote_window = be16(tcp + 14);
             pending->remote_mss = tcp_peer_mss(tcp, tcp_header);
+            pending->rto_ms = TCP_RTO_MIN_MS;
             pending->snd_una = (uint32_t)hpet_counter_now() ^
                                source_ip ^ ((uint32_t)source_port << 16);
             pending->snd_nxt = pending->snd_una + 1;
@@ -1076,6 +1114,9 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         } else if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) ==
                    (TCP_SYN | TCP_ACK) && ack == sock->snd_nxt) {
             sock->snd_una = ack;
+            if (sock->rtt_pending &&
+                (int32_t)(ack - sock->rtt_seq) >= 0)
+                tcp_rto_sample(sock, hpet_counter_now());
             sock->rcv_nxt = seq + 1;
             sock->remote_window = be16(tcp + 14);
             sock->snd_wl1 = seq;
@@ -1130,7 +1171,11 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     }
     if ((int32_t)(ack - sock->snd_una) >= 0 &&
         (int32_t)(sock->snd_nxt - ack) >= 0) {
+        uint32_t previous = sock->snd_una;
         sock->snd_una = ack;
+        if (ack != previous && sock->rtt_pending &&
+            (int32_t)(ack - sock->rtt_seq) >= 0)
+            tcp_rto_sample(sock, hpet_counter_now());
         if ((int32_t)(seq - sock->snd_wl1) > 0 ||
             (seq == sock->snd_wl1 &&
              (int32_t)(ack - sock->snd_wl2) >= 0)) {
@@ -2064,6 +2109,10 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
                     peer.ip ^ (config.address << 7);
     sock->snd_nxt = sock->snd_una + 1;
     sock->state = TCP_SYN_SENT;
+    sock->rto_ms = TCP_RTO_MIN_MS;
+    sock->rtt_seq = sock->snd_nxt;
+    sock->rtt_sent_at = hpet_counter_now();
+    sock->rtt_pending = 1;
     uint32_t current_generation;
     (void)config_snapshot(&current_generation);
     spin_lock(&tcp_lock);
@@ -2099,11 +2148,24 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     size_t bytes = tcp_frame(frame, sock, sock->snd_una, TCP_SYN, NULL, 0);
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
-    uint32_t rto = 1000;
+    uint32_t rto = TCP_RTO_MIN_MS;
+    bool retransmitted = false;
     int failure = -3;
     for (;;) {
         uint32_t current_generation;
         (void)config_snapshot(&current_generation);
+        spin_lock(&tcp_lock);
+        tcp_state_t before_send = sock->state;
+        bool icmp_failed = sock->icmp_hard;
+        if (before_send == TCP_ESTABLISHED && retransmitted &&
+            sock->rto_ms < 3000)
+            sock->rto_ms = 3000;
+        spin_unlock(&tcp_lock);
+        if (before_send == TCP_ESTABLISHED) return fd;
+        if (before_send == TCP_CLOSED) {
+            if (icmp_failed) failure = NET_ERR_ICMP;
+            goto failed;
+        }
         if (current_generation != generation ||
             send_data_frame(frame, bytes, generation))
             break;
@@ -2113,7 +2175,14 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             tcp_state_t state = sock->state;
             bool icmp_failed = sock->icmp_hard;
             spin_unlock(&tcp_lock);
-            if (state == TCP_ESTABLISHED) return fd;
+            if (state == TCP_ESTABLISHED) {
+                if (retransmitted) {
+                    spin_lock(&tcp_lock);
+                    if (sock->rto_ms < 3000) sock->rto_ms = 3000;
+                    spin_unlock(&tcp_lock);
+                }
+                return fd;
+            }
             if (state == TCP_CLOSED) {
                 if (icmp_failed) failure = NET_ERR_ICMP;
                 goto failed;
@@ -2125,7 +2194,13 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         }
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             break;
-        if (rto < 4000) rto *= 2;
+        spin_lock(&tcp_lock);
+        if (sock->state == TCP_SYN_SENT) {
+            tcp_rto_backoff(sock);
+            rto = sock->rto_ms;
+            retransmitted = true;
+        }
+        spin_unlock(&tcp_lock);
     }
 failed:
     if (failure == NET_ERR_ICMP) {
@@ -2144,7 +2219,7 @@ failed:
 static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
                           uint32_t first, uint32_t end, size_t offset)
 {
-    while (first != end) {
+    while ((int32_t)(end - first) > 0) {
         uint8_t frame[NET_ETH_FRAME_MAX];
         spin_lock(&tcp_lock);
         if (sock->state != TCP_ESTABLISHED &&
@@ -2156,6 +2231,10 @@ static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
             size_t skipped = sock->snd_una - first;
             first = sock->snd_una;
             offset += skipped;
+        }
+        if ((int32_t)(end - first) <= 0) {
+            spin_unlock(&tcp_lock);
+            break;
         }
         size_t piece = end - first;
         if (piece > sock->remote_mss) piece = sock->remote_mss;
@@ -2214,6 +2293,11 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             first = sock->snd_nxt;
             sock->snd_nxt += (uint32_t)burst;
             end = sock->snd_nxt;
+            sock->rtt_seq = first +
+                (burst < sock->remote_mss ? (uint32_t)burst :
+                                            sock->remote_mss);
+            sock->rtt_sent_at = hpet_counter_now();
+            sock->rtt_pending = 1;
             started_any = true;
         }
         spin_unlock(&tcp_lock);
@@ -2223,39 +2307,49 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             tcp_wait_for_change(&seen);
             continue;
         }
-        uint32_t rto = 1000;
+        if (tcp_send_range(sock, data, first, end, offset)) {
+            result = -1;
+            goto out;
+        }
+        uint64_t timer_started = hpet_counter_now();
+        uint32_t observed_una = first;
         for (;;) {
             spin_lock(&tcp_lock);
             uint32_t unacked = sock->snd_una;
             bool dead = sock->state == TCP_CLOSED;
+            uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
             spin_unlock(&tcp_lock);
             if (dead) { result = -1; goto out; }
             if (unacked == end) break;
-            if (tcp_send_range(sock, data, unacked, end,
-                               offset + (uint32_t)(unacked - first))) {
-                result = -1;
-                goto out;
+            uint64_t now = hpet_counter_now();
+            if (unacked != observed_una) {
+                /* New cumulative ACK: time the earliest remaining segment
+                 * from this ACK, not from the start of the whole burst. */
+                observed_una = unacked;
+                timer_started = now;
             }
-            uint64_t sent = hpet_counter_now();
-            for (;;) {
+            if (hpet_elapsed_ms(started, now) >= timeout_ms) goto out;
+            if (hpet_elapsed_ms(timer_started, now) >= rto) {
                 spin_lock(&tcp_lock);
-                bool done = sock->snd_una == end;
-                dead = sock->state == TCP_CLOSED;
+                if (sock->snd_una != unacked) {
+                    spin_unlock(&tcp_lock);
+                    continue;
+                }
+                uint32_t piece = sock->remote_mss;
+                tcp_rto_backoff(sock);
                 spin_unlock(&tcp_lock);
-                if (dead) { result = -1; goto out; }
-                if (done) break;
-                uint64_t now = hpet_counter_now();
-                if (hpet_elapsed_ms(started, now) >= timeout_ms ||
-                    hpet_elapsed_ms(sent, now) >= rto) break;
-                tcp_wait_for_change(&seen);
+                if (!piece) { result = -1; goto out; }
+                uint32_t remaining = end - unacked;
+                if (piece > remaining) piece = remaining;
+                if (tcp_send_range(sock, data, unacked, unacked + piece,
+                                   offset + (uint32_t)(unacked - first))) {
+                    result = -1;
+                    goto out;
+                }
+                timer_started = hpet_counter_now();
+                continue;
             }
-            spin_lock(&tcp_lock);
-            bool done = sock->snd_una == end;
-            spin_unlock(&tcp_lock);
-            if (done) break;
-            if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
-                goto out;
-            if (rto < 4000) rto *= 2;
+            tcp_wait_for_change(&seen);
         }
         offset += burst;
     }
@@ -2327,29 +2421,39 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
         bytes = tcp_frame(frame, sock, sock->snd_nxt,
                           TCP_FIN | TCP_ACK, NULL, 0);
         sock->snd_nxt++;
+        sock->rtt_seq = sock->snd_nxt;
+        sock->rtt_sent_at = hpet_counter_now();
+        sock->rtt_pending = 1;
         sock->state = TCP_FIN_WAIT;
     }
     spin_unlock(&tcp_lock);
     if (bytes) {
         uint64_t started = hpet_counter_now();
         uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
-        uint32_t rto = 1000;
-        do {
-            if (send_data_frame(frame, bytes, sock->generation))
-                break;
-            uint64_t sent = hpet_counter_now();
-            for (;;) {
+        if (send_data_frame(frame, bytes, sock->generation)) goto close_fd;
+        uint64_t timer_started = hpet_counter_now();
+        for (;;) {
+            spin_lock(&tcp_lock);
+            bool acked = sock->fin_acked;
+            bool done = acked && sock->peer_fin;
+            uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
+            spin_unlock(&tcp_lock);
+            if (done) { finished = true; break; }
+            uint64_t now = hpet_counter_now();
+            if (hpet_elapsed_ms(started, now) >= timeout_ms) break;
+            if (!acked && hpet_elapsed_ms(timer_started, now) >= rto) {
                 spin_lock(&tcp_lock);
-                bool done = sock->fin_acked && sock->peer_fin;
+                acked = sock->fin_acked;
+                if (!acked) tcp_rto_backoff(sock);
                 spin_unlock(&tcp_lock);
-                if (done) { finished = true; goto close_fd; }
-                uint64_t now = hpet_counter_now();
-                if (hpet_elapsed_ms(started, now) >= timeout_ms ||
-                    hpet_elapsed_ms(sent, now) >= rto) break;
-                tcp_wait_for_change(&seen);
+                if (!acked && send_data_frame(frame, bytes,
+                                              sock->generation))
+                    break;
+                timer_started = hpet_counter_now();
+                continue;
             }
-            if (rto < 4000) rto *= 2;
-        } while (hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms);
+            tcp_wait_for_change(&seen);
+        }
     }
 close_fd:
     if (sys_close(fd)) return -1;
