@@ -20,11 +20,11 @@ int main(char *argv[])
         result = dns_resolve_ipv4(argv[0], &address);
     }
     if (result) {
-        if (result == -2)
+        if (result == DNS_ERR_NO_SERVER)
             printf("resolve: no DNS server configured\n");
-        else if (result == -4)
+        else if (result == DNS_ERR_NXDOMAIN)
             printf("resolve: name does not exist\n");
-        else if (result == -5)
+        else if (result == DNS_ERR_TRUNCATED)
             printf("resolve: DNS response remains truncated\n");
         else
             printf("resolve: lookup failed (%d)\n", result);
