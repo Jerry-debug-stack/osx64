@@ -18,6 +18,9 @@ typedef struct udp_peer {
 #define NET_UDP_ERR_TRUNCATED -2
 #define NET_TCP_ERR_ACCEPT_RETRY -2
 #define NET_ERR_TIMEOUT -3
+/* UINT32_MAX waits without a caller deadline. Zero retains each operation's
+ * current meaning: immediate poll for receive, invalid for connect/send. */
+#define NET_TIMEOUT_INFINITE UINT32_MAX
 /* ping has two additional results: no reply before its deadline, and a
  * failure to enqueue the echo request. */
 #define NET_PING_ERR_NO_REPLY -4

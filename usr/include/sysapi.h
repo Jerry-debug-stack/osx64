@@ -80,8 +80,8 @@ int net_get_error(int fd, net_icmp_error_t *error);
 int net_get_info(net_interface_info_t *info);
 int net_set_config(const net_ipv4_config_t *config);
 int net_probe_address(uint32_t address, uint32_t netmask);
-/* The caller may wait up to 300000 ms. A timeout below the kernel's
- * 180000 ms SYN failure deadline is an explicit early give-up. */
+/* The timeout includes ARP resolution. NET_TIMEOUT_INFINITE disables the
+ * caller deadline; the SYN retry policy still fails after 180000 ms. */
 int tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
 int tcp_listen(uint16_t port);
 int tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
@@ -96,15 +96,16 @@ int tcp_set_nodelay(int fd, int enabled);
 int tcp_get_status(int fd, net_tcp_status_t *status);
 /* A positive result is bytes accepted into TCP, not bytes ACKed by the peer.
  * The network thread sends and retransmits accepted bytes. Later writes can
- * join the 64 KiB per-connection buffer; each call accepts at most 16 KiB.
- * A -3 result means this call accepted nothing. */
+ * join the per-connection buffer; each call accepts at most TCP_SEND_MAX.
+ * NET_ERR_TIMEOUT means this call accepted nothing. */
 int tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 /* Urgent bytes remain in the ordinary byte stream; get_status reports the
  * receive boundary. See RFC 6093. */
 int tcp_send_urgent(int fd, const void *data, size_t length,
                     uint32_t timeout_ms);
 int tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
-/* Send FIN while keeping the fd open for reads. On -3, retry or close(fd)
+/* Send FIN while keeping the fd open for reads. On NET_ERR_TIMEOUT, retry
+ * or close(fd)
  * to abort; no second FIN is consumed by a retry. */
 int tcp_shutdown_write(int fd, uint32_t timeout_ms);
 /* Return 0 after our FIN is ACKed. The kernel keeps a bounded FIN-WAIT-2

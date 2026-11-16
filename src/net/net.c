@@ -52,7 +52,6 @@
 #define TCP_RX_UPDATE_THRESHOLD TCP_MSS_MAX
 #define TCP_DATA_FAILURE_MS 120000
 #define TCP_SYN_FAILURE_MS 180000
-#define TCP_CONNECT_CALL_MAX_MS 300000
 #define TCP_FIN_WAIT2_ORPHAN_MS 60000
 #define TCP_TIME_WAIT_MS 240000
 
@@ -2267,13 +2266,17 @@ int net_udp_open(uint16_t port)
 
 static int resolve_mac(uint32_t destination, uint8_t mac[6],
                        const net_ipv4_config_t *config,
-                       uint32_t generation)
+                       uint32_t generation, uint64_t call_started,
+                       uint32_t timeout_ms)
 {
     if (!active_device || !active_device->link_up(active_device->context) ||
         !on_link(config, destination)) return -1;
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         uint64_t now = hpet_counter_now();
+        if (timeout_ms != NET_TIMEOUT_INFINITE &&
+            hpet_elapsed_ms(call_started, now) >= timeout_ms)
+            return NET_ERR_TIMEOUT;
         spin_lock(&state_lock);
         bool found = config_generation == generation &&
                      arp_lookup(destination, mac, now);
@@ -2290,6 +2293,9 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
         while (hpet_elapsed_ms(started, hpet_counter_now()) <
                ARP_REQUEST_INTERVAL_MS) {
             uint64_t current = hpet_counter_now();
+            if (timeout_ms != NET_TIMEOUT_INFINITE &&
+                hpet_elapsed_ms(call_started, current) >= timeout_ms)
+                return NET_ERR_TIMEOUT;
             spin_lock(&state_lock);
             found = config_generation == generation &&
                     arp_lookup(destination, mac, current);
@@ -2301,6 +2307,9 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
             sys_yield();
         }
     }
+    if (timeout_ms != NET_TIMEOUT_INFINITE &&
+        hpet_elapsed_ms(call_started, hpet_counter_now()) >= timeout_ms)
+        return NET_ERR_TIMEOUT;
     spin_lock(&state_lock);
     bool found = config_generation == generation &&
                  arp_lookup(destination, mac, hpet_counter_now());
@@ -2349,7 +2358,8 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     uint8_t mac[6];
     if (broadcast)
         memset(mac, 0xff, sizeof(mac));
-    else if (resolve_mac(hop, mac, &config, generation)) {
+    else if (resolve_mac(hop, mac, &config, generation,
+                         hpet_counter_now(), NET_TIMEOUT_INFINITE)) {
         kfree(udp);
         return -1;
     }
@@ -2416,7 +2426,7 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
 {
     udp_socket_t *sock = udp_fd_socket(fd);
     pcb_t *task = get_current();
-    if (!sock || capacity > UDP_RECV_MAX || timeout_ms > 10000 ||
+    if (!sock || capacity > UDP_RECV_MAX ||
         !user_buffer_accessible(task->cr3, user_peer,
                                 sizeof(*user_peer), true) ||
         !user_buffer_accessible(task->cr3, user_data, capacity, true))
@@ -2458,7 +2468,8 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
             return received;
         }
         if (icmp_error) return NET_ERR_ICMP;
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+        if (timeout_ms != NET_TIMEOUT_INFINITE &&
+            hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
         if (udp_event_ready)
             irq_event_wait(&udp_event, &seen);
@@ -2626,7 +2637,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
     tcp_socket_t *listener = tcp_fd_socket(listen_fd);
-    if (!listener || !user_peer || !timeout_ms || timeout_ms > 10000 ||
+    if (!listener || !user_peer || !timeout_ms ||
         !user_buffer_accessible(task->cr3, user_peer,
                                 sizeof(*user_peer), true)) return -1;
     int fd = -1;
@@ -2654,7 +2665,8 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         spin_unlock(&tcp_lock);
         if (!listening) return -1;
         if (ready && free_slot) break;
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+        if (timeout_ms != NET_TIMEOUT_INFINITE &&
+            hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
         tcp_wait_for_change(&seen);
     }
@@ -2788,14 +2800,17 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     task->last_connect_error_valid = 0;
     if (!active_device || !user_buffer_accessible(task->cr3, user_peer,
                               sizeof(*user_peer), false) ||
-        !timeout_ms || timeout_ms > TCP_CONNECT_CALL_MAX_MS) return -1;
+        !timeout_ms) return -1;
     udp_peer_t peer = *user_peer;
+    uint64_t started = hpet_counter_now();
     if (!peer.port || peer.reserved) return -1;
     uint32_t generation, hop;
     net_ipv4_config_t config = config_snapshot(&generation);
     if (next_hop(&config, generation, peer.ip, &hop)) return -1;
     uint8_t mac[6];
-    if (resolve_mac(hop, mac, &config, generation)) return -1;
+    int arp_result = resolve_mac(hop, mac, &config, generation,
+                                 started, timeout_ms);
+    if (arp_result) return arp_result;
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
@@ -2863,7 +2878,6 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
 
     uint8_t frame[14 + 20 + 28];
     size_t bytes = tcp_frame(frame, sock, sock->snd_una, TCP_SYN, NULL, 0);
-    uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     uint32_t rto = TCP_RTO_MIN_MS;
     bool retransmitted = false;
@@ -2884,7 +2898,8 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             goto failed;
         }
         uint64_t elapsed = hpet_elapsed_ms(started, hpet_counter_now());
-        if (elapsed >= timeout_ms || elapsed >= TCP_SYN_FAILURE_MS)
+        if ((timeout_ms != NET_TIMEOUT_INFINITE && elapsed >= timeout_ms) ||
+            elapsed >= TCP_SYN_FAILURE_MS)
             break;
         if (current_generation != generation ||
             send_data_frame(frame, bytes, generation))
@@ -2909,7 +2924,8 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             }
             uint64_t now = hpet_counter_now();
             uint64_t waited_ms = hpet_elapsed_ms(started, now);
-            if (waited_ms >= timeout_ms ||
+            if ((timeout_ms != NET_TIMEOUT_INFINITE &&
+                 waited_ms >= timeout_ms) ||
                 waited_ms >= TCP_SYN_FAILURE_MS ||
                 hpet_elapsed_ms(sent, now) >= rto) break;
             tcp_wait_for_change(&seen);
@@ -3187,7 +3203,7 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
     if (!sock || !length || length > TCP_SEND_MAX ||
-        !timeout_ms || timeout_ms > 10000 ||
+        !timeout_ms ||
         !user_buffer_accessible(get_current()->cr3, user_data,
                                 length, false)) return -1;
     uint8_t *data = kmalloc(length);
@@ -3246,12 +3262,14 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
             if (!buffer) break;
             continue;
         }
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms) break;
+        if (timeout_ms != NET_TIMEOUT_INFINITE &&
+            hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms) break;
         tcp_wait_for_change(&seen);
     }
     kfree(data);
     if (buffer) kfree(buffer);
-    return hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms ?
+    return timeout_ms != NET_TIMEOUT_INFINITE &&
+           hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms ?
            NET_ERR_TIMEOUT : NET_ERR_FAILURE;
 }
 
@@ -3271,7 +3289,7 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
                  uint32_t timeout_ms)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
-    if (!sock || !capacity || capacity > TCP_RECV_MAX || timeout_ms > 10000 ||
+    if (!sock || !capacity || capacity > TCP_RECV_MAX ||
         !user_buffer_accessible(get_current()->cr3, user_data,
                                 capacity, true)) return -1;
     uint64_t started = hpet_counter_now();
@@ -3314,7 +3332,8 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         (void)config_snapshot(&generation);
         if (generation != sock->generation ||
             !active_device->link_up(active_device->context)) return -1;
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+        if (timeout_ms != NET_TIMEOUT_INFINITE &&
+            hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
         tcp_wait_for_change(&seen);
     }
@@ -3323,7 +3342,7 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
 int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
-    if (!sock || timeout_ms > 10000) return -1;
+    if (!sock) return -1;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     for (;;) {
@@ -3333,7 +3352,8 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
         spin_unlock(&tcp_lock);
         if (!sending) break;
         if (dead || sending == 1) return -1;
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+        if (timeout_ms != NET_TIMEOUT_INFINITE &&
+            hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
         tcp_wait_for_change(&seen);
     }
@@ -3378,7 +3398,8 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
             if (acked && !dead) return 0;
             if (dead) return -1;
             uint64_t now = hpet_counter_now();
-            if (hpet_elapsed_ms(started, now) >= timeout_ms)
+            if (timeout_ms != NET_TIMEOUT_INFINITE &&
+                hpet_elapsed_ms(started, now) >= timeout_ms)
                 return NET_ERR_TIMEOUT;
             if (!acked && hpet_elapsed_ms(timer_started, now) >= rto) {
                 size_t retry_bytes = 0;
@@ -3602,7 +3623,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     uint32_t hop;
     if (!active_device || !active_device->link_up(active_device->context) ||
         next_hop(&config, generation, destination, &hop) ||
-        !timeout_ms || timeout_ms > 10000)
+        !timeout_ms)
         return -1;
     uint8_t mac[6];
     uint8_t have_mac = 0;
@@ -3631,7 +3652,8 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
             break;
         uint64_t retry = hpet_counter_now();
         while (hpet_elapsed_ms(retry, hpet_counter_now()) < 333 &&
-               hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
+               (timeout_ms == NET_TIMEOUT_INFINITE ||
+                hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms)) {
             sys_yield();
             spin_lock(&state_lock);
             have_mac = arp_lookup(hop, mac, hpet_counter_now());
@@ -3643,7 +3665,8 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     uint32_t now_generation;
     (void)config_snapshot(&now_generation);
     if (have_mac && now_generation == generation &&
-        hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
+        (timeout_ms == NET_TIMEOUT_INFINITE ||
+         hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms)) {
         uint8_t frame[14 + 20 + 16] = {0};
         ethernet_header(frame, mac, ETH_IPV4);
         uint8_t *ip = frame + 14;
@@ -3667,7 +3690,8 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
         result = NET_PING_ERR_SEND;
         if (send_data_frame(frame, sizeof(frame), generation) == 0) {
             result = NET_PING_ERR_NO_REPLY;
-            while (hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
+            while (timeout_ms == NET_TIMEOUT_INFINITE ||
+                   hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
                 sys_yield();
                 spin_lock(&state_lock);
                 if (config_generation != generation) {
