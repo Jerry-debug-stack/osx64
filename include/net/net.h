@@ -61,8 +61,8 @@ int net_tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
 /* Send FIN without releasing the fd. The caller can still receive until
  * peer EOF, then close. -3 leaves the fd valid for a retry. */
 int net_tcp_shutdown_write(int fd, uint32_t timeout_ms);
-/* A successful active close can retain an fd-less FIN-WAIT-2 control block
- * until the peer FIN arrives or the 60-second orphan bound expires. */
+/* A successful active close retains a compact fd-less FIN-WAIT-2 record
+ * until the peer FIN arrives or the 60-second bound expires. */
 int net_tcp_close(int fd, uint32_t timeout_ms);
 int net_get_info(net_interface_info_t *user_info);
 int net_set_config(const net_ipv4_config_t *user_config);
