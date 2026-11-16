@@ -55,7 +55,7 @@ static unsigned load_errors;
 static uint64_t now_ms(void)
 {
     utimespec_t now;
-    if (clock_gettime(&now) != 0) return (uint64_t)time() * 1000;
+    if (clock_getmonotonic(&now) != 0) return 0;
     return now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 

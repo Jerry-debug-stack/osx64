@@ -3,9 +3,13 @@ $(eval $(call user_program,tftp,usr/net/tftp.c usr/pub/dns.c,os/tftp,net))
 $(eval $(call user_program,dhcp,usr/net/dhcp.c,os/dhcp,net))
 $(eval $(call user_program,netctl,usr/net/netctl.c,os/netctl,net))
 $(eval $(call user_program,resolve,usr/net/resolve.c usr/pub/dns.c,os/resolve,net))
+$(eval $(call user_program,timesync,usr/net/timesync.c usr/pub/dns.c,os/timesync,net))
 $(eval $(call user_program,httpget,usr/net/httpget.c usr/net/http_response.c usr/pub/dns.c,os/httpget,net))
 $(eval $(call package_file,usr/net/dhcp.service,os/etc/services/system/dhcp.service,net))
+$(eval $(call package_file,usr/net/timesync.service,os/etc/services/system/timesync.service,net))
 SERVICE_UNITS += dhcp
+SERVICE_UNITS += timesync
+BOOT_SERVICES += timesync
 ifeq ($(NET_DHCP_AUTOSTART),1)
 BOOT_SERVICES += dhcp
 endif

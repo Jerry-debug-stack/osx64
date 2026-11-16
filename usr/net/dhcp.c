@@ -68,7 +68,7 @@ static void put32(uint8_t *p, uint32_t value)
 static int uptime_ms(uint64_t *value)
 {
     utimespec_t now;
-    if (clock_gettime(&now)) return -1;
+    if (clock_getmonotonic(&now)) return -1;
     *value = now.tv_sec * 1000 + now.tv_nsec / 1000000;
     return 0;
 }
@@ -448,7 +448,7 @@ int main(char *argv[])
         exit(1);
     }
     utimespec_t now;
-    if (clock_gettime(&now)) {
+    if (clock_getmonotonic(&now)) {
         close(socket_fd);
         exit(1);
     }

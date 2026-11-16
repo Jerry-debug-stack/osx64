@@ -363,7 +363,7 @@ static void load_balance(uint32_t id){
 }
 
 uint64_t sys_time(void){
-    return atomic_64_read(&wall_clock_ticks) / CLOCK_FREQ;
+    return get_time();
 }
 
 typedef struct utimespec {
@@ -376,10 +376,37 @@ int sys_clock_gettime(void *addr){
                                 sizeof(utimespec_t), true))
         return -1;
     utimespec_t time;
-    uint64_t now = atomic_64_read(&wall_clock_ticks);
+    uint64_t now = wall_time_ticks();
     time.tv_sec = now / CLOCK_FREQ;
     time.tv_nsec = (now % CLOCK_FREQ) * (1000000000UL / CLOCK_FREQ);
     return copy_to_user(addr,&time,sizeof(utimespec_t));
+}
+
+int sys_clock_getmonotonic(void *addr)
+{
+    if (!user_buffer_accessible(get_current()->cr3, addr,
+                                sizeof(utimespec_t), true)) return -1;
+    uint64_t now = atomic_64_read(&ticks);
+    utimespec_t time = {
+        .tv_sec = now / CLOCK_FREQ,
+        .tv_nsec = (now % CLOCK_FREQ) * (1000000000UL / CLOCK_FREQ),
+    };
+    return copy_to_user(addr, &time, sizeof(time));
+}
+
+int sys_clock_settime(const void *addr)
+{
+    if (!user_buffer_accessible(get_current()->cr3, addr,
+                                sizeof(utimespec_t), false)) return -1;
+    utimespec_t requested = *(const utimespec_t *)addr;
+    if (requested.tv_nsec >= 1000000000UL ||
+        requested.tv_sec > UINT64_MAX / CLOCK_FREQ) return -1;
+    uint64_t desired = requested.tv_sec * CLOCK_FREQ +
+                       requested.tv_nsec / (1000000000UL / CLOCK_FREQ);
+    if (desired < requested.tv_sec * CLOCK_FREQ) return -1;
+    uint64_t raw = atomic_64_read(&wall_clock_ticks);
+    atomic_64_set(&wall_clock_adjustment_ticks, desired - raw);
+    return 0;
 }
 
 int sys_sleep_ms(uint32_t milliseconds)

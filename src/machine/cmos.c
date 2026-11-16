@@ -37,6 +37,8 @@ typedef struct rtc_time {
 static rtc_time_t time;
 /* One counter keeps the whole wall-clock time in timer ticks. */
 atomic_64_t wall_clock_ticks;
+/* Network adjustment affects displayed/file times, never hardware deadlines. */
+atomic_64_t wall_clock_adjustment_ticks;
 
 static void cmos_decode_rtc(rtc_time_t *time, uint8_t second, uint8_t minute,
                             uint8_t hour, uint8_t day, uint8_t month,
@@ -151,5 +153,6 @@ void real_time_init(void){
     cmos_read_rtc(&time);
     atomic_64_set(&wall_clock_ticks,
                   rtc_time_to_timestamp(&time) * CLOCK_FREQ);
+    atomic_64_set(&wall_clock_adjustment_ticks, 0);
     io_set_intr(intr);
 }

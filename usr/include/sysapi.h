@@ -62,6 +62,9 @@ int execv(const char* path, char* const argv[]);
 int execve(const char* path, char* const argv[], char* const envp[]);
 int reboot(int cmd);
 int clock_gettime(utimespec_t *u);
+/* Elapsed-time deadlines use this clock; wall-time corrections do not move it. */
+int clock_getmonotonic(utimespec_t *u);
+int clock_settime(const utimespec_t *u);
 int sleep_ms(uint32_t milliseconds);
 int pipe(int pipe[2]);
 int fstat(int fd, stat_t *stat);

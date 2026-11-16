@@ -28,6 +28,8 @@ global fork
 global execve
 global reboot
 global clock_gettime
+global clock_getmonotonic
+global clock_settime
 global pipe
 global fstat
 global uuid_config
@@ -265,6 +267,16 @@ section .text
 
     clock_gettime:
         mov rax,27
+        int 0x80
+        ret
+
+    clock_getmonotonic:
+        mov rax,69
+        int 0x80
+        ret
+
+    clock_settime:
+        mov rax,70
         int 0x80
         ret
     

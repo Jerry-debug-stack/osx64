@@ -36,8 +36,13 @@ uint64_t hpet_counter_frequency_hz(void);
 uint64_t hpet_elapsed_ms(uint64_t start, uint64_t end);
 
 extern atomic_64_t wall_clock_ticks;
+extern atomic_64_t wall_clock_adjustment_ticks;
+static inline uint64_t wall_time_ticks(void){
+    return atomic_64_read(&wall_clock_ticks) +
+           atomic_64_read(&wall_clock_adjustment_ticks);
+}
 static inline uint64_t get_time(void){
-    return atomic_64_read(&wall_clock_ticks) / CLOCK_FREQ;
+    return wall_time_ticks() / CLOCK_FREQ;
 }
 
 #endif
