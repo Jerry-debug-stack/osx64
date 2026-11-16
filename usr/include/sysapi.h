@@ -77,6 +77,7 @@ int udp_open(uint16_t local_port);
  * socket on that port was also opened with UDP_OPEN_REUSE. */
 int udp_open_ex(uint16_t local_port, uint32_t flags);
 int udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
+int udp_path_mtu(uint32_t destination);
 int udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                  uint32_t timeout_ms);
 int net_get_error(int fd, net_icmp_error_t *error);

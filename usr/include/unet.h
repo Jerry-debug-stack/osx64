@@ -108,6 +108,12 @@ typedef struct net_interface_info {
 #define UDP_PAYLOAD_MAX UDP_SINGLE_FRAME_PAYLOAD_MAX
 #define UDP_RECV_MAX 65507
 
+/* Estimated IPv4 packet MTU for a unicast destination, including its IP
+ * header. udp_path_mtu() returns 1500 until a matching ICMP Fragmentation
+ * Needed lowers it, then keeps the estimate for up to ten minutes. Subtract
+ * 28 for the largest UDP payload that fits without IPv4 fragmentation.
+ * The initial estimate does not guarantee delivery across a smaller path. */
+
 /* TCP advertises an Ethernet-sized MSS. A write may keep multiple segments
  * in flight within the congestion and peer receive windows. TCP_SEND_MAX is
  * the size of one user write, not the size of one wire segment. */

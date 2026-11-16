@@ -68,6 +68,20 @@ int main(char *argv[])
         }
         exit(show() ? 1 : 0);
     }
+    uint32_t destination;
+    if (argc == 2 && !strcmp(argv[0], "mtu") &&
+        !parse_ip(argv[1], &destination)) {
+        int mtu = udp_path_mtu(destination);
+        if (mtu < 0) {
+            printf("netctl: no route to destination\n");
+            exit(1);
+        }
+        printf("UDP path MTU estimate to ");
+        print_ip(destination);
+        printf(": %d bytes; UDP payload without IP fragments: %d bytes\n",
+               mtu, mtu - 28);
+        exit(0);
+    }
     if (argc >= 3 && argc <= 5 && !strcmp(argv[0], "static") &&
         !parse_ip(argv[1], &config.address) &&
         !parse_ip(argv[2], &config.netmask) &&
@@ -86,6 +100,6 @@ int main(char *argv[])
         }
         exit(show() ? 1 : 0);
     }
-    printf("usage: netctl [show|clear|static IP MASK [GATEWAY [DNS]]]\n");
+    printf("usage: netctl [show|clear|mtu IP|static IP MASK [GATEWAY [DNS]]]\n");
     exit(1);
 }

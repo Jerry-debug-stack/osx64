@@ -326,4 +326,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     net_tcp_set_nodelay,
     net_tcp_send_urgent,
     net_udp_open_ex,
+    net_udp_path_mtu,
 };

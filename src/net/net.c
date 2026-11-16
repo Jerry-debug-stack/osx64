@@ -19,8 +19,9 @@
 #define IP_UDP   17
 #define IP_OPTION_LSRR 131
 #define IP_OPTION_SSRR 137
-#define IPV4_FRAGMENT_DATA_BYTES ((NET_ETH_FRAME_MAX - 14U - 20U) & ~7U)
+#define IPV4_INTERFACE_MTU (NET_ETH_FRAME_MAX - 14U)
 #define UDP_ICMP_MATCH_MS 30000
+#define UDP_PMTU_LIFETIME_MS 600000
 #define ARP_CACHE_LIFETIME_MS 60000
 #define ARP_REQUEST_INTERVAL_MS 1000
 #define REDIRECT_LIFETIME_MS 300000
@@ -33,6 +34,7 @@
 #define ICMP_REDIRECT 5
 #define ICMP_PROTOCOL_UNREACHABLE 2
 #define ICMP_PORT_UNREACHABLE 3
+#define ICMP_FRAGMENTATION_NEEDED 4
 #define ICMP_REASSEMBLY_TIMEOUT 1
 #define ICMP_ERROR_INTERVAL_MS 100
 /* Accepted writes are retained until ACKed; each call remains limited to
@@ -138,6 +140,14 @@ typedef struct udp_socket {
  * across NIC send, allocation, yield, or access to a user page. */
 static spinlock_t udp_lock;
 static udp_socket_t *udp_sockets[UDP_SOCKETS_MAX];
+typedef struct udp_path_mtu {
+    uint32_t destination, generation;
+    uint16_t mtu;
+    uint64_t learned_at;
+} udp_path_mtu_t;
+/* ICMP matches a recent UDP send before this estimate is changed. A network
+ * configuration generation change or expiry makes the old value invisible. */
+static udp_path_mtu_t udp_path_mtus[UDP_PMTU_CACHE_ENTRIES];
 static uint16_t next_udp_port = 49152;
 typedef enum tcp_state {
     TCP_LISTEN, TCP_SYN_RECEIVED, TCP_SYN_SENT, TCP_ESTABLISHED, TCP_CLOSE_WAIT,
@@ -1554,12 +1564,57 @@ static void tcp_receive_data(tcp_socket_t *sock, uint32_t sequence,
 
 /* RFC 1191 describes lower MTU plateaus for routers that send the older
  * Fragmentation Needed error with a zero Next-Hop MTU field. */
-static uint16_t tcp_older_pmtu_step(uint16_t quoted_bytes)
+static uint16_t ipv4_older_pmtu_step(uint16_t quoted_bytes)
 {
     static const uint16_t plateaus[] = {1492, 1006, 576, 508, 296, 68};
     for (unsigned i = 0; i < sizeof(plateaus) / sizeof(plateaus[0]); i++)
         if (plateaus[i] < quoted_bytes) return plateaus[i];
     return 68;
+}
+
+/* Called with udp_lock held. An unknown path starts at the link MTU; this
+ * is an estimate, not a promise that a remote path can carry that size. */
+static uint16_t udp_path_mtu_locked(uint32_t destination,
+                                    uint32_t generation, uint64_t now)
+{
+    for (unsigned i = 0; i < UDP_PMTU_CACHE_ENTRIES; i++) {
+        udp_path_mtu_t *entry = &udp_path_mtus[i];
+        if (entry->destination == destination &&
+            entry->generation == generation &&
+            hpet_elapsed_ms(entry->learned_at, now) < UDP_PMTU_LIFETIME_MS)
+            return entry->mtu;
+    }
+    return IPV4_INTERFACE_MTU;
+}
+
+static void udp_lower_path_mtu_locked(uint32_t destination,
+                                      uint32_t generation, uint16_t mtu,
+                                      uint64_t now)
+{
+    udp_path_mtu_t *vacant = NULL;
+    udp_path_mtu_t *oldest = &udp_path_mtus[0];
+    for (unsigned i = 0; i < UDP_PMTU_CACHE_ENTRIES; i++) {
+        udp_path_mtu_t *entry = &udp_path_mtus[i];
+        if (entry->destination == destination &&
+            entry->generation == generation &&
+            hpet_elapsed_ms(entry->learned_at, now) < UDP_PMTU_LIFETIME_MS) {
+            if (mtu < entry->mtu) entry->mtu = mtu;
+            entry->learned_at = now;
+            return;
+        }
+        if (!entry->destination || entry->generation != generation ||
+            hpet_elapsed_ms(entry->learned_at, now) >= UDP_PMTU_LIFETIME_MS) {
+            if (!vacant) vacant = entry;
+            continue;
+        }
+        if (hpet_elapsed_ms(entry->learned_at, now) >
+            hpet_elapsed_ms(oldest->learned_at, now))
+            oldest = entry;
+    }
+    *(vacant ? vacant : oldest) = (udp_path_mtu_t){
+        .destination = destination, .generation = generation,
+        .mtu = mtu, .learned_at = now
+    };
 }
 
 /* RFC 9293 CLOSED/LISTEN reset form. Do not allocate a socket in the packet
@@ -2216,8 +2271,18 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
         uint16_t destination_port = be16(transport + 2);
         uint16_t id = be16(original + 4);
         uint16_t reported_mtu =
-            type == ICMP_DEST_UNREACHABLE && code == 4 ?
+            type == ICMP_DEST_UNREACHABLE &&
+            code == ICMP_FRAGMENTATION_NEEDED ?
             be16(icmp + 6) : 0;
+        uint16_t quoted_bytes = be16(original + 2);
+        bool mtu_report = type == ICMP_DEST_UNREACHABLE &&
+                          code == ICMP_FRAGMENTATION_NEEDED &&
+                          (be16(original + 6) & 0x4000U) &&
+                          quoted_bytes <= IPV4_INTERFACE_MTU;
+        uint16_t reduced_mtu = reported_mtu ? reported_mtu :
+                               ipv4_older_pmtu_step(quoted_bytes);
+        mtu_report = mtu_report && quoted_bytes > 68 &&
+                     reduced_mtu >= 68 && reduced_mtu < quoted_bytes;
         uint64_t now = hpet_counter_now();
         bool matched = false, notify_udp = false;
         spin_lock(&udp_lock);
@@ -2241,6 +2306,9 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
                 sent->reported_type = type;
                 sent->reported_code = code;
                 sent->reported_mtu = reported_mtu;
+                if (mtu_report)
+                    udp_lower_path_mtu_locked(destination, generation,
+                                              reduced_mtu, now);
                 net_icmp_error_t error = {
                     .type = type,
                     .code = code,
@@ -2288,20 +2356,22 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
                 sock->last_error.type = type;
                 sock->last_error.code = code;
                 sock->last_error.next_hop_mtu =
-                    type == ICMP_DEST_UNREACHABLE && code == 4 ?
+                    type == ICMP_DEST_UNREACHABLE &&
+                    code == ICMP_FRAGMENTATION_NEEDED ?
                     be16(icmp + 6) : 0;
                 sock->last_error.peer.ip = destination;
                 sock->last_error.peer.port = destination_port;
                 sock->last_error.peer.reserved = 0;
                 sock->error_valid = 1;
-                if (type == ICMP_DEST_UNREACHABLE && code == 4) {
+                if (type == ICMP_DEST_UNREACHABLE &&
+                    code == ICMP_FRAGMENTATION_NEEDED) {
                     uint16_t mtu = sock->last_error.next_hop_mtu;
                     uint16_t quoted_bytes = be16(original + 2);
                     uint16_t current_mtu = 40U + sock->remote_mss;
                     if (sock->remote_mss && quoted_bytes > 68 &&
                         quoted_bytes <= current_mtu) {
                         if (!mtu)
-                            mtu = tcp_older_pmtu_step(quoted_bytes);
+                            mtu = ipv4_older_pmtu_step(quoted_bytes);
                         if (mtu >= 68 && mtu < quoted_bytes &&
                             mtu < current_mtu) {
                             uint16_t old_mss = sock->remote_mss;
@@ -2767,6 +2837,8 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         return -1;
     }
     spin_lock(&udp_lock);
+    uint16_t path_mtu = broadcast ? IPV4_INTERFACE_MTU :
+        udp_path_mtu_locked(peer.ip, generation, hpet_counter_now());
     unsigned sent_slot = sock->sent_next;
     sock->sent_next = (sock->sent_next + 1) % UDP_SENT_HISTORY;
     sock->sent[sent_slot] = (udp_sent_t){
@@ -2778,21 +2850,24 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         .valid = 1
     };
     spin_unlock(&udp_lock);
-    /* Ethernet MTU 1500 leaves 1480 bytes after the IPv4 header. Every
-     * nonfinal fragment is divisible by eight for the offset field. */
+    /* A previously reported path MTU limits each emitted IPv4 packet.
+     * Keep existing datagram semantics: a larger UDP datagram is fragmented,
+     * while one that fits is sent with DF so a new decrease is reported. */
+    bool fragmented = udp_length + 20U > path_mtu;
+    size_t fragment_bytes = fragmented ?
+        (((size_t)path_mtu - 20U) & ~7U) : udp_length;
     int failed = 0;
     for (size_t offset = 0; offset < udp_length;
-         offset += IPV4_FRAGMENT_DATA_BYTES) {
+         offset += fragment_bytes) {
         size_t piece = udp_length - offset;
-        if (piece > IPV4_FRAGMENT_DATA_BYTES)
-            piece = IPV4_FRAGMENT_DATA_BYTES;
+        if (piece > fragment_bytes) piece = fragment_bytes;
         uint8_t frame[NET_ETH_FRAME_MAX] = {0};
         uint8_t *ip = frame + 14;
         ethernet_header(frame, mac, ETH_IPV4);
         ip[0] = 0x45;
         put16(ip + 2, 20 + piece);
         put16(ip + 4, ip_id);
-        put16(ip + 6, (udp_length > IPV4_FRAGMENT_DATA_BYTES ?
+        put16(ip + 6, (fragmented ?
                         ((offset + piece < udp_length ? 0x2000 : 0) |
                          (offset / 8)) : 0x4000));
         ip[8] = 64;
@@ -2816,6 +2891,21 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         return -1;
     }
     return (int)length;
+}
+
+int net_udp_path_mtu(uint32_t destination)
+{
+    if (!active_device || !unicast_ip(destination)) return -1;
+    uint32_t generation, hop;
+    net_ipv4_config_t config = config_snapshot(&generation);
+    if (!config.address ||
+        next_hop(&config, generation, destination, &hop))
+        return -1;
+    spin_lock(&udp_lock);
+    uint16_t mtu = udp_path_mtu_locked(destination, generation,
+                                       hpet_counter_now());
+    spin_unlock(&udp_lock);
+    return mtu;
 }
 
 int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,

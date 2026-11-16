@@ -40,6 +40,7 @@ global net_ping
 global udp_open
 global udp_open_ex
 global udp_sendto
+global udp_path_mtu
 global udp_recvfrom
 global net_get_info
 global net_set_config
@@ -277,6 +278,11 @@ section .text
 
     udp_sendto:
         mov rax,39
+        int 0x80
+        ret
+
+    udp_path_mtu:
+        mov rax,60
         int 0x80
         ret
 
