@@ -45,6 +45,9 @@
 #define TCP_PSH 0x08
 #define TCP_ACK 0x10
 #define TCP_URG 0x20
+#define TCP_OPT_SACK_PERMITTED 4
+#define TCP_OPT_SACK 5
+#define TCP_SACK_MAX_BLOCKS 4
 #define TCP_CWND_MAX TCP_TX_BUFFER_BYTES
 #define TCP_RTO_MIN_MS 1000
 #define TCP_RTO_MAX_MS 60000
@@ -151,6 +154,7 @@ typedef struct tcp_socket {
     uint8_t remote_mac[6];
     uint32_t snd_una, snd_nxt, rcv_nxt, snd_up, rcv_up;
     uint32_t rcv_adv_right;
+    uint32_t sack_recent;
     uint32_t recover_seq;
     uint32_t snd_wl1, snd_wl2;
     uint32_t srtt_ms, rttvar_ms, rto_ms, rtt_seq;
@@ -167,6 +171,7 @@ typedef struct tcp_socket {
     uint8_t reset, error_valid, icmp_hard, failure_reason, no_delay;
     uint8_t snd_up_valid, rcv_up_valid;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
+    uint8_t sack_permitted;
     uint8_t duplicate_acks, limited_transmit, fast_recovery;
     uint8_t fast_retransmit_pending;
     net_icmp_error_t last_error;
@@ -1014,7 +1019,11 @@ static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
 {
     bool offer_scale = (flags & TCP_SYN) &&
         (sock->state == TCP_SYN_SENT || sock->receive_window_scale);
-    size_t tcp_header = (flags & TCP_SYN) ? (offer_scale ? 28 : 24) : 20;
+    bool offer_sack = (flags & TCP_SYN) &&
+        (sock->state == TCP_SYN_SENT || sock->sack_permitted);
+    size_t options = (flags & TCP_SYN) ?
+        4 + (offer_scale ? 3 : 0) + (offer_sack ? 2 : 0) : 0;
+    size_t tcp_header = 20 + ((options + 3) & ~3U);
     ethernet_header(frame, sock->remote_mac, ETH_IPV4);
     uint8_t *ip = frame + 14;
     memset(ip, 0, 20 + tcp_header);
@@ -1041,10 +1050,16 @@ static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
     if (flags & TCP_SYN) {
         tcp[20] = 2; tcp[21] = 4;
         put16(tcp + 22, TCP_MSS_MAX);
+        size_t at = 24;
         if (offer_scale) {
-            tcp[24] = 3; tcp[25] = 3;
-            tcp[26] = TCP_RECEIVE_SCALE;
-            tcp[27] = 1; /* Pad to a 32-bit TCP header. */
+            tcp[at++] = 3; tcp[at++] = 3;
+            tcp[at++] = TCP_RECEIVE_SCALE;
+        }
+        if (offer_sack) {
+            tcp[at++] = TCP_OPT_SACK_PERMITTED;
+            tcp[at++] = 2;
+        } else if (offer_scale) {
+            tcp[at] = 1; /* Preserve the existing NOP padding. */
         }
     }
     if (bytes) memcpy(tcp + tcp_header, data, bytes);
@@ -1057,7 +1072,7 @@ static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
  * options must not prevent either option from being found. */
 typedef struct tcp_syn_options {
     uint16_t mss;
-    uint8_t window_scale, scale_present;
+    uint8_t window_scale, scale_present, sack_permitted;
 } tcp_syn_options_t;
 
 static tcp_syn_options_t tcp_syn_options(const uint8_t *tcp,
@@ -1077,6 +1092,8 @@ static tcp_syn_options_t tcp_syn_options(const uint8_t *tcp,
         } else if (kind == 3 && length == 3) {
             options.window_scale = tcp[at + 2] > 14 ? 14 : tcp[at + 2];
             options.scale_present = 1;
+        } else if (kind == TCP_OPT_SACK_PERMITTED && length == 2) {
+            options.sack_permitted = 1;
         }
         at += length;
     }
@@ -1104,6 +1121,73 @@ static bool tcp_sequence_acceptable(const tcp_socket_t *sock,
 static bool tcp_rx_marked(const tcp_socket_t *sock, size_t index)
 {
     return (sock->rx_pending[index / 8] & (1U << (index % 8))) != 0;
+}
+
+typedef struct tcp_sack_block {
+    uint32_t left, right;
+} tcp_sack_block_t;
+
+/* The out-of-order bitmap is the receiver scoreboard. RFC 2018 puts the
+ * newest contiguous block first; the remaining blocks describe older holes. */
+static unsigned tcp_sack_blocks(const tcp_socket_t *sock,
+                                tcp_sack_block_t blocks[TCP_SACK_MAX_BLOCKS])
+{
+    uint32_t window = tcp_receive_window(sock);
+    size_t base = (sock->rx_head + sock->rx_count) % TCP_RECEIVE_BYTES;
+    unsigned count = 0;
+    if ((int32_t)(sock->sack_recent - sock->rcv_nxt) > 0 &&
+        sock->sack_recent - sock->rcv_nxt <= window) {
+        uint32_t at = sock->sack_recent - sock->rcv_nxt - 1;
+        if (tcp_rx_marked(sock, (base + at) % TCP_RECEIVE_BYTES)) {
+            uint32_t left = at, right = at + 1;
+            while (left && tcp_rx_marked(sock,
+                   (base + left - 1) % TCP_RECEIVE_BYTES)) left--;
+            while (right < window && tcp_rx_marked(sock,
+                   (base + right) % TCP_RECEIVE_BYTES)) right++;
+            blocks[count++] = (tcp_sack_block_t){
+                sock->rcv_nxt + left, sock->rcv_nxt + right};
+        }
+    }
+    for (uint32_t at = 0; at < window && count < TCP_SACK_MAX_BLOCKS;) {
+        if (!tcp_rx_marked(sock, (base + at) % TCP_RECEIVE_BYTES)) {
+            at++;
+            continue;
+        }
+        uint32_t left = at;
+        do { at++; } while (at < window && tcp_rx_marked(sock,
+                          (base + at) % TCP_RECEIVE_BYTES));
+        if (count && sock->rcv_nxt + left == blocks[0].left) continue;
+        blocks[count++] = (tcp_sack_block_t){
+            sock->rcv_nxt + left, sock->rcv_nxt + at};
+    }
+    return count;
+}
+
+static size_t tcp_sack_ack_frame(uint8_t *frame, const tcp_socket_t *sock)
+{
+    size_t bytes = tcp_frame(frame, sock, sock->snd_nxt, TCP_ACK, NULL, 0);
+    if (!sock->sack_permitted) return bytes;
+    tcp_sack_block_t blocks[TCP_SACK_MAX_BLOCKS];
+    unsigned count = tcp_sack_blocks(sock, blocks);
+    if (!count) return bytes;
+    uint8_t *ip = frame + 14, *tcp = ip + 20;
+    size_t option_bytes = 2 + 8 * count;
+    size_t header_bytes = 20 + ((option_bytes + 3) & ~3U);
+    memset(tcp + 20, 0, header_bytes - 20);
+    tcp[20] = TCP_OPT_SACK;
+    tcp[21] = option_bytes;
+    for (unsigned i = 0; i < count; i++) {
+        put32(tcp + 22 + 8 * i, blocks[i].left);
+        put32(tcp + 26 + 8 * i, blocks[i].right);
+    }
+    tcp[12] = header_bytes << 2;
+    put16(ip + 2, 20 + header_bytes);
+    put16(ip + 10, 0);
+    put16(ip + 10, checksum(ip, 20));
+    put16(tcp + 16, 0);
+    put16(tcp + 16, tcp_checksum(sock->local_ip, sock->remote_ip,
+                                 tcp, header_bytes));
+    return 14 + 20 + header_bytes;
 }
 
 static bool tcp_unread_data(const tcp_socket_t *sock)
@@ -1135,6 +1219,8 @@ static void tcp_receive_data(tcp_socket_t *sock, uint32_t sequence,
         if (gap < window) {
             size_t accepted = bytes - skipped;
             if (accepted > window - gap) accepted = window - gap;
+            if (gap && accepted)
+                sock->sack_recent = sequence + (uint32_t)skipped + accepted;
             size_t base = (sock->rx_head + sock->rx_count) %
                           TCP_RECEIVE_BYTES;
             for (size_t n = 0; n < accepted; n++) {
@@ -1368,7 +1454,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     size_t tcp_header = (tcp[12] >> 4) * 4;
     uint32_t seq = be32(tcp + 4), ack = be32(tcp + 8);
     uint8_t flags = tcp[13];
-    uint8_t reply[14 + 20 + 28];
+    uint8_t reply[14 + 20 + 60];
     size_t reply_bytes = 0;
     uint32_t source_ip = be32(ip + 12), local_ip = be32(ip + 16);
     uint16_t source_port = be16(tcp), local_port = be16(tcp + 2);
@@ -1472,6 +1558,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->max_window = pending->remote_window;
             tcp_syn_options_t options = tcp_syn_options(tcp, tcp_header);
             pending->remote_mss = options.mss;
+            pending->sack_permitted = options.sack_permitted;
             if (options.scale_present) {
                 pending->send_window_scale = options.window_scale;
                 pending->receive_window_scale = TCP_RECEIVE_SCALE;
@@ -1485,6 +1572,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->recover_seq = pending->snd_una;
             pending->snd_nxt = pending->snd_una + 1;
             pending->rcv_nxt = seq + 1;
+            pending->sack_recent = pending->rcv_nxt;
             pending->rcv_adv_right = pending->rcv_nxt +
                                      TCP_UNSCALED_WINDOW;
             pending->handshake_started = hpet_counter_now();
@@ -1535,8 +1623,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         sock->snd_una = ack;
         if (sock->receive_window_scale) {
             sock->rcv_adv_right = sock->rcv_nxt + TCP_RECEIVE_BYTES;
-            reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
-                                    TCP_ACK, NULL, 0);
+            reply_bytes = tcp_sack_ack_frame(reply, sock);
         }
         if (sock->rtt_pending)
             tcp_rto_sample(sock, hpet_counter_now());
@@ -1574,7 +1661,9 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                 (int32_t)(ack - sock->rtt_seq) >= 0)
                 tcp_rto_sample(sock, hpet_counter_now());
             sock->rcv_nxt = seq + 1;
+            sock->sack_recent = sock->rcv_nxt;
             tcp_syn_options_t options = tcp_syn_options(tcp, tcp_header);
+            sock->sack_permitted = options.sack_permitted;
             if (options.scale_present) {
                 sock->send_window_scale = options.window_scale;
                 sock->receive_window_scale = TCP_RECEIVE_SCALE;
@@ -1593,8 +1682,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                          tcp_initial_cwnd(sock->remote_mss);
             sock->ssthresh = TCP_CWND_MAX;
             sock->state = TCP_ESTABLISHED;
-            reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
-                                    TCP_ACK, NULL, 0);
+            reply_bytes = tcp_sack_ack_frame(reply, sock);
         }
         goto tcp_received;
     }
@@ -1606,37 +1694,32 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         } else if (tcp_sequence_acceptable(sock, seq, 0)) {
             /* RFC 5961: an in-window but non-exact reset needs a challenge
              * ACK so a restarted peer can send an exact follow-up reset. */
-            reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
-                                    TCP_ACK, NULL, 0);
+            reply_bytes = tcp_sack_ack_frame(reply, sock);
         }
         goto tcp_received;
     }
     if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
         ack == sock->snd_una && seq + 1 == sock->rcv_nxt) {
         /* Our final handshake ACK may have been lost. */
-        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
-                                TCP_ACK, NULL, 0);
+        reply_bytes = tcp_sack_ack_frame(reply, sock);
         goto tcp_received;
     }
     if (flags & TCP_SYN) {
         /* A SYN on an established tuple may be a peer restart. Challenge it
          * without destroying the old connection on one unauthenticated bit. */
-        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
-                                TCP_ACK, NULL, 0);
+        reply_bytes = tcp_sack_ack_frame(reply, sock);
         goto tcp_received;
     }
     size_t segment_bytes = bytes - tcp_header + ((flags & TCP_FIN) != 0);
     if (!tcp_sequence_acceptable(sock, seq, segment_bytes)) {
-        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
-                                TCP_ACK, NULL, 0);
+        reply_bytes = tcp_sack_ack_frame(reply, sock);
         goto tcp_received;
     }
     if (!(flags & TCP_ACK) || (flags & TCP_SYN)) goto tcp_received;
     if ((int32_t)(ack - sock->snd_nxt) > 0) {
         /* This ACK claims data that we have not sent. Its payload and
          * window advertisement are both invalid for this connection. */
-        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
-                                TCP_ACK, NULL, 0);
+        reply_bytes = tcp_sack_ack_frame(reply, sock);
         goto tcp_received;
     }
     if ((int32_t)(ack - sock->snd_una) >= 0 &&
@@ -1744,8 +1827,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         tcp_receive_data(sock, seq, tcp + tcp_header, data_bytes,
                          (flags & TCP_FIN) != 0);
         /* Duplicate/out-of-order data elicits the current ACK. */
-        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
-                                TCP_ACK, NULL, 0);
+        reply_bytes = tcp_sack_ack_frame(reply, sock);
     }
 tcp_received:
     spin_unlock(&tcp_lock);
@@ -2876,7 +2958,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     mutex_init(&file->lock);
     task->files[fd] = file;
 
-    uint8_t frame[14 + 20 + 28];
+    uint8_t frame[14 + 20 + 32];
     size_t bytes = tcp_frame(frame, sock, sock->snd_una, TCP_SYN, NULL, 0);
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     uint32_t rto = TCP_RTO_MIN_MS;
@@ -3294,7 +3376,7 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
                                 capacity, true)) return -1;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
-    uint8_t data[TCP_RECV_MAX], ack[14 + 20 + 20];
+    uint8_t data[TCP_RECV_MAX], ack[14 + 20 + 60];
     for (;;) {
         size_t count = 0, ack_bytes = 0;
         spin_lock(&tcp_lock);
@@ -3313,8 +3395,7 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
                 available - advertised >= TCP_RX_UPDATE_THRESHOLD) {
                 sock->rcv_adv_right = sock->rcv_nxt + available;
                 sock->rcv_update_pending_at = 0;
-                ack_bytes = tcp_frame(ack, sock, sock->snd_nxt,
-                                      TCP_ACK, NULL, 0);
+                ack_bytes = tcp_sack_ack_frame(ack, sock);
             } else if (available > advertised &&
                        advertised < TCP_RX_UPDATE_THRESHOLD &&
                        !sock->rcv_update_pending_at) {
@@ -3495,7 +3576,7 @@ static void tcp_drain_accepted(void)
 static void tcp_flush_receive_windows(void)
 {
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
-        uint8_t frame[14 + 20 + 20];
+        uint8_t frame[14 + 20 + 60];
         size_t bytes = 0;
         uint32_t generation = 0;
         spin_lock(&tcp_lock);
@@ -3514,8 +3595,7 @@ static void tcp_flush_receive_windows(void)
                 available > advertised) {
                 sock->rcv_adv_right = sock->rcv_nxt + available;
                 generation = sock->generation;
-                bytes = tcp_frame(frame, sock, sock->snd_nxt,
-                                  TCP_ACK, NULL, 0);
+                bytes = tcp_sack_ack_frame(frame, sock);
             }
         }
         spin_unlock(&tcp_lock);
@@ -3530,7 +3610,7 @@ static void tcp_retransmit_passive_syns(void)
 {
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
         for (unsigned j = 0; j < TCP_LISTEN_BACKLOG; j++) {
-            uint8_t frame[14 + 20 + 28];
+            uint8_t frame[14 + 20 + 32];
             size_t bytes = 0;
             uint32_t generation = 0, destination = 0;
             bool advise = false;
