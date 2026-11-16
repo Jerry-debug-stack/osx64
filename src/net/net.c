@@ -162,7 +162,8 @@ typedef struct tcp_socket {
     uint8_t sending, tx_busy, releasing;
     uint8_t fin_acked, peer_fin, active_closer, reset, error_valid, icmp_hard;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
-    uint8_t duplicate_acks, fast_recovery, fast_retransmit_pending;
+    uint8_t duplicate_acks, limited_transmit, fast_recovery;
+    uint8_t fast_retransmit_pending;
     net_icmp_error_t last_error;
     /* Preallocated so packet reception never allocates under tcp_lock. */
     struct tcp_socket *pending[TCP_LISTEN_BACKLOG];
@@ -301,6 +302,7 @@ static void tcp_rto_backoff(tcp_socket_t *sock)
     sock->rtt_pending = 0;
     sock->recover_seq = sock->snd_nxt;
     sock->duplicate_acks = 0;
+    sock->limited_transmit = 0;
     sock->fast_recovery = 0;
     sock->fast_retransmit_pending = 0;
     uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
@@ -1459,8 +1461,12 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             advertised_window == sock->remote_window;
         if (duplicate && sock->remote_mss) {
             if (sock->duplicate_acks < 255) sock->duplicate_acks++;
+            if (sock->duplicate_acks <= 2 && !sock->fast_recovery &&
+                (int32_t)(previous - sock->recover_seq) > 0)
+                sock->limited_transmit = sock->duplicate_acks;
             if (sock->duplicate_acks == 3 && !sock->fast_recovery &&
                 (int32_t)(previous - sock->recover_seq) > 0) {
+                sock->limited_transmit = 0;
                 uint32_t flight = sock->snd_nxt - previous;
                 uint32_t minimum = 2U * sock->remote_mss;
                 sock->ssthresh = flight / 2 > minimum ?
@@ -1481,12 +1487,14 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             }
         } else if (ack == previous) {
             sock->duplicate_acks = 0;
+            sock->limited_transmit = 0;
         }
         sock->snd_una = ack;
         if (ack != previous) {
             if (sock->sending)
                 sock->last_data_activity_at = hpet_counter_now();
             sock->duplicate_acks = 0;
+            sock->limited_transmit = 0;
             if (sock->fast_recovery) {
                 if ((int32_t)(ack - sock->recover_seq) >= 0) {
                     /* NewReno leaves recovery only after the flight that
@@ -2748,8 +2756,12 @@ static int tcp_tx_step(tcp_socket_t *sock)
         if (sock->state == TCP_ESTABLISHED ||
             sock->state == TCP_CLOSE_WAIT) {
             uint32_t flight = sock->snd_nxt - sock->snd_una;
-            uint32_t limit = sock->cwnd < sock->remote_window ?
-                             sock->cwnd : sock->remote_window;
+            /* The first two duplicate ACKs may clock out one new MSS each
+             * beyond cwnd, but never beyond the advertised receive window. */
+            uint32_t congestion_limit = sock->cwnd +
+                (uint32_t)sock->limited_transmit * sock->remote_mss;
+            uint32_t limit = congestion_limit < sock->remote_window ?
+                             congestion_limit : sock->remote_window;
             if (!flight && sock->last_data_activity_at &&
                 hpet_elapsed_ms(sock->last_data_activity_at,
                                 hpet_counter_now()) >=
