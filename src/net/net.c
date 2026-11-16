@@ -168,8 +168,8 @@ typedef struct tcp_socket {
     uint8_t rx_pending[TCP_RECEIVE_BYTES / 8];
     uint32_t rx_fin_seq;
     uint8_t rx_fin_pending;
-    uint8_t rx[TCP_RECEIVE_BYTES];
     tcp_tx_state_t tx;
+    uint8_t rx[TCP_RECEIVE_BYTES];
 } tcp_socket_t;
 
 /* Slots and TCP control blocks. Packet reception only mutates them here;
