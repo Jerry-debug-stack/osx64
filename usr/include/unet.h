@@ -42,8 +42,12 @@ typedef struct net_interface_info {
     uint32_t lease_remaining_seconds;
 } net_interface_info_t;
 
-/* A datagram larger than capacity is discarded and recvfrom returns -2. */
-#define UDP_PAYLOAD_MAX 1472
+/* Sending stays within one Ethernet frame. A receive buffer may be larger
+ * to accept IPv4 datagrams that a peer fragmented before transmission.
+ * A datagram larger than capacity is discarded and recvfrom returns -2. */
+#define UDP_SEND_MAX 1472
+#define UDP_PAYLOAD_MAX UDP_SEND_MAX
+#define UDP_RECV_MAX 65507
 
 /* TCP advertises an Ethernet-sized MSS and sends at most eight segments
  * before waiting for their cumulative ACK. TCP_SEND_MAX is the size of one

@@ -83,7 +83,7 @@ static uint8_t icmp_error_sent;
 typedef struct udp_datagram {
     udp_peer_t source;
     uint16_t length;
-    uint8_t data[UDP_PAYLOAD_MAX];
+    uint8_t data[];
 } udp_datagram_t;
 
 typedef struct udp_sent {
@@ -101,7 +101,7 @@ typedef struct udp_socket {
     udp_sent_t sent[UDP_SENT_HISTORY];
     net_icmp_error_t errors[UDP_ERROR_QUEUE_DEPTH];
     net_icmp_error_t last_error;
-    udp_datagram_t queue[UDP_QUEUE_DEPTH];
+    udp_datagram_t *queue[UDP_QUEUE_DEPTH];
 } udp_socket_t;
 
 /* Protects port registration and bounded receive queues only. Never held
@@ -443,20 +443,27 @@ int net_set_config(const net_ipv4_config_t *user_config)
     if (route_changed) {
         /* A queued datagram for the old address cannot be delivered after
          * moving routes. A lease extension keeps the socket queues intact. */
+        udp_datagram_t *discarded[UDP_SOCKETS_MAX * UDP_QUEUE_DEPTH];
+        unsigned discarded_count = 0;
         spin_lock(&udp_lock);
         for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
             if (udp_sockets[i]) {
-                udp_sockets[i]->head = 0;
-                udp_sockets[i]->count = 0;
-                udp_sockets[i]->sent_next = 0;
-                memset(udp_sockets[i]->sent, 0,
-                       sizeof(udp_sockets[i]->sent));
-                udp_sockets[i]->error_head = 0;
-                udp_sockets[i]->error_count = 0;
-                udp_sockets[i]->error_valid = 0;
+                udp_socket_t *sock = udp_sockets[i];
+                for (unsigned j = 0; j < sock->count; j++) {
+                    unsigned slot = (sock->head + j) % UDP_QUEUE_DEPTH;
+                    discarded[discarded_count++] = sock->queue[slot];
+                    sock->queue[slot] = NULL;
+                }
+                sock->head = sock->count = 0;
+                sock->sent_next = 0;
+                memset(sock->sent, 0, sizeof(sock->sent));
+                sock->error_head = sock->error_count = 0;
+                sock->error_valid = 0;
             }
         }
         spin_unlock(&udp_lock);
+        for (unsigned i = 0; i < discarded_count; i++)
+            kfree(discarded[i]);
     }
     return 0;
 }
@@ -690,7 +697,7 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     return result;
 }
 
-/* -1: malformed or unsupported size; 0: delivered or socket queue full;
+/* -1: malformed datagram; 0: delivered or socket queue full;
  * 1: valid datagram for an unopened port. A full queue is not an unopened
  * port and must not cause an ICMP Port Unreachable response. */
 static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
@@ -699,32 +706,49 @@ static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
     size_t available = total - header_bytes;
     if (available < 8) return -1;
     size_t length = be16(udp + 4);
-    if (length < 8 || length > available || length - 8 > UDP_PAYLOAD_MAX)
+    if (length < 8 || length > available || length - 8 > UDP_RECV_MAX)
         return -1;
     uint32_t source_ip = be32(ip + 12);
     if (be16(udp + 6) &&
         udp_checksum(source_ip, be32(ip + 16), udp, length))
         return -1;
 
-    int result = 1;
+    uint16_t port = be16(udp + 2);
+    bool listening = false, full = false;
     spin_lock(&udp_lock);
     for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
         udp_socket_t *sock = udp_sockets[i];
-        if (!sock || sock->port != be16(udp + 2)) continue;
-        result = 0;
+        if (!sock || sock->port != port) continue;
+        listening = true;
+        full = sock->count == UDP_QUEUE_DEPTH;
+        break;
+    }
+    spin_unlock(&udp_lock);
+    if (!listening) return 1;
+    if (full) return 0;
+
+    udp_datagram_t *packet = kmalloc(sizeof(*packet) + length - 8);
+    if (!packet) return 0;
+    packet->source.ip = source_ip;
+    packet->source.port = be16(udp);
+    packet->source.reserved = 0;
+    packet->length = length - 8;
+    memcpy(packet->data, udp + 8, packet->length);
+    bool queued = false;
+    spin_lock(&udp_lock);
+    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
+        udp_socket_t *sock = udp_sockets[i];
+        if (!sock || sock->port != port) continue;
         if (sock->count < UDP_QUEUE_DEPTH) {
-            udp_datagram_t *packet = &sock->queue[(sock->head + sock->count) % UDP_QUEUE_DEPTH];
-            packet->source.ip = source_ip;
-            packet->source.port = be16(udp);
-            packet->source.reserved = 0;
-            packet->length = length - 8;
-            memcpy(packet->data, udp + 8, packet->length);
+            sock->queue[(sock->head + sock->count) % UDP_QUEUE_DEPTH] = packet;
             sock->count++;
+            queued = true;
         }
         break;
     }
     spin_unlock(&udp_lock);
-    return result;
+    if (!queued) kfree(packet);
+    return 0;
 }
 
 /* Build a segment from a control-block snapshot while tcp_lock is held.
@@ -1297,10 +1321,19 @@ static int udp_release(inode_t *inode, file_t *file)
 {
     (void)inode;
     udp_socket_t *sock = file->private_data;
+    udp_datagram_t *discarded[UDP_QUEUE_DEPTH];
+    unsigned discarded_count = 0;
     spin_lock(&udp_lock);
     for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++)
         if (udp_sockets[i] == sock) udp_sockets[i] = NULL;
+    for (unsigned i = 0; i < sock->count; i++) {
+        unsigned slot = (sock->head + i) % UDP_QUEUE_DEPTH;
+        discarded[discarded_count++] = sock->queue[slot];
+        sock->queue[slot] = NULL;
+    }
+    sock->head = sock->count = 0;
     spin_unlock(&udp_lock);
+    for (unsigned i = 0; i < discarded_count; i++) kfree(discarded[i]);
     kfree(sock);
     return 0;
 }
@@ -1417,7 +1450,7 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     pcb_t *task = get_current();
     if (!sock || !user_buffer_accessible(task->cr3, user_peer,
                                         sizeof(*user_peer), false) ||
-        length > UDP_PAYLOAD_MAX ||
+        length > UDP_SEND_MAX ||
         !user_buffer_accessible(task->cr3, user_data, length, false))
         return -1;
     udp_peer_t peer = *user_peer;
@@ -1492,22 +1525,21 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
 {
     udp_socket_t *sock = udp_fd_socket(fd);
     pcb_t *task = get_current();
-    if (!sock || capacity > UDP_PAYLOAD_MAX || timeout_ms > 10000 ||
+    if (!sock || capacity > UDP_RECV_MAX || timeout_ms > 10000 ||
         !user_buffer_accessible(task->cr3, user_peer,
                                 sizeof(*user_peer), true) ||
         !user_buffer_accessible(task->cr3, user_data, capacity, true))
         return -1;
     uint64_t started = hpet_counter_now();
     for (;;) {
-        udp_datagram_t packet;
-        bool received = false;
+        udp_datagram_t *packet = NULL;
         bool icmp_error = false;
         spin_lock(&udp_lock);
         if (sock->count) {
-            memcpy(&packet, &sock->queue[sock->head], sizeof(packet));
+            packet = sock->queue[sock->head];
+            sock->queue[sock->head] = NULL;
             sock->head = (sock->head + 1) % UDP_QUEUE_DEPTH;
             sock->count--;
-            received = true;
         } else if (sock->error_count) {
             sock->last_error = sock->errors[sock->error_head];
             sock->error_head =
@@ -1517,11 +1549,16 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
             icmp_error = true;
         }
         spin_unlock(&udp_lock);
-        if (received) {
-            if (packet.length > capacity) return -2;
-            memcpy(user_data, packet.data, packet.length);
-            *user_peer = packet.source;
-            return packet.length;
+        if (packet) {
+            int received = packet->length;
+            if ((size_t)received > capacity) {
+                kfree(packet);
+                return -2;
+            }
+            memcpy(user_data, packet->data, received);
+            *user_peer = packet->source;
+            kfree(packet);
+            return received;
         }
         if (icmp_error) return NET_ERR_ICMP;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
