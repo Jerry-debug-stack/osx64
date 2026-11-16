@@ -83,6 +83,10 @@ int net_probe_address(uint32_t address, uint32_t netmask);
 int tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
 int tcp_listen(uint16_t port);
 int tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
+/* A positive result is bytes accepted into TCP, not bytes ACKed by the peer.
+ * On timeout after acceptance, TCP keeps sending them in the background.
+ * A new send waits for the previous buffer; -3 means this call accepted
+ * nothing. tcp_close aborts and closes the fd if its own deadline expires. */
 int tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 int tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
 int tcp_close(int fd, uint32_t timeout_ms);
