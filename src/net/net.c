@@ -18,6 +18,9 @@
 #define IP_UDP   17
 #define UDP_SOCKETS_MAX 16
 #define UDP_QUEUE_DEPTH 4
+#define UDP_SENT_HISTORY 8
+#define UDP_ERROR_QUEUE_DEPTH 4
+#define UDP_ICMP_MATCH_MS 30000
 #define ARP_CACHE_ENTRIES 8
 #define ARP_CACHE_LIFETIME_MS 60000
 #define ARP_REQUEST_INTERVAL_MS 1000
@@ -83,12 +86,20 @@ typedef struct udp_datagram {
     uint8_t data[UDP_PAYLOAD_MAX];
 } udp_datagram_t;
 
+typedef struct udp_sent {
+    uint32_t destination, generation;
+    uint16_t destination_port, ip_id;
+    uint64_t sent_at;
+    uint8_t valid, reported, reported_type, reported_code;
+    uint16_t reported_mtu;
+} udp_sent_t;
+
 typedef struct udp_socket {
     uint16_t port;
     uint8_t head, count;
-    uint32_t last_destination, sent_generation;
-    uint16_t last_destination_port, last_ip_id;
-    uint8_t sent_valid, error_pending, error_valid;
+    uint8_t sent_next, error_head, error_count, error_valid;
+    udp_sent_t sent[UDP_SENT_HISTORY];
+    net_icmp_error_t errors[UDP_ERROR_QUEUE_DEPTH];
     net_icmp_error_t last_error;
     udp_datagram_t queue[UDP_QUEUE_DEPTH];
 } udp_socket_t;
@@ -437,8 +448,11 @@ int net_set_config(const net_ipv4_config_t *user_config)
             if (udp_sockets[i]) {
                 udp_sockets[i]->head = 0;
                 udp_sockets[i]->count = 0;
-                udp_sockets[i]->sent_valid = 0;
-                udp_sockets[i]->error_pending = 0;
+                udp_sockets[i]->sent_next = 0;
+                memset(udp_sockets[i]->sent, 0,
+                       sizeof(udp_sockets[i]->sent));
+                udp_sockets[i]->error_head = 0;
+                udp_sockets[i]->error_count = 0;
                 udp_sockets[i]->error_valid = 0;
             }
         }
@@ -1040,25 +1054,48 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
         uint16_t source_port = be16(transport);
         uint16_t destination_port = be16(transport + 2);
         uint16_t id = be16(original + 4);
+        uint16_t reported_mtu =
+            type == ICMP_DEST_UNREACHABLE && code == 4 ?
+            be16(icmp + 6) : 0;
+        uint64_t now = hpet_counter_now();
+        bool matched = false;
         spin_lock(&udp_lock);
-        for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
+        for (unsigned i = 0; i < UDP_SOCKETS_MAX && !matched; i++) {
             udp_socket_t *sock = udp_sockets[i];
-            if (!sock || !sock->sent_valid || sock->port != source_port ||
-                sock->sent_generation != generation ||
-                sock->last_destination != destination ||
-                sock->last_destination_port != destination_port ||
-                sock->last_ip_id != id)
-                continue;
-            sock->last_error.type = type;
-            sock->last_error.code = code;
-            sock->last_error.next_hop_mtu =
-                type == ICMP_DEST_UNREACHABLE && code == 4 ?
-                be16(icmp + 6) : 0;
-            sock->last_error.peer.ip = destination;
-            sock->last_error.peer.port = destination_port;
-            sock->last_error.peer.reserved = 0;
-            sock->error_valid = sock->error_pending = 1;
-            break;
+            if (!sock || sock->port != source_port) continue;
+            for (unsigned j = 0; j < UDP_SENT_HISTORY; j++) {
+                udp_sent_t *sent = &sock->sent[j];
+                if (!sent->valid || sent->generation != generation ||
+                    sent->destination != destination ||
+                    sent->destination_port != destination_port ||
+                    sent->ip_id != id ||
+                    hpet_elapsed_ms(sent->sent_at, now) > UDP_ICMP_MATCH_MS)
+                    continue;
+                matched = true;
+                if (sent->reported && sent->reported_type == type &&
+                    sent->reported_code == code &&
+                    sent->reported_mtu == reported_mtu)
+                    break;
+                sent->reported = 1;
+                sent->reported_type = type;
+                sent->reported_code = code;
+                sent->reported_mtu = reported_mtu;
+                net_icmp_error_t error = {
+                    .type = type,
+                    .code = code,
+                    .next_hop_mtu = reported_mtu,
+                    .peer = {.ip = destination, .port = destination_port}
+                };
+                if (sock->error_count == UDP_ERROR_QUEUE_DEPTH) {
+                    sock->error_head =
+                        (sock->error_head + 1) % UDP_ERROR_QUEUE_DEPTH;
+                    sock->error_count--;
+                }
+                sock->errors[(sock->error_head + sock->error_count) %
+                             UDP_ERROR_QUEUE_DEPTH] = error;
+                sock->error_count++;
+                break;
+            }
         }
         spin_unlock(&udp_lock);
     } else if (original[9] == IP_TCP) {
@@ -1410,17 +1447,22 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     if (now_generation != generation) return -1;
     ethernet_header(frame, mac, ETH_IPV4);
     spin_lock(&udp_lock);
-    sock->last_destination = peer.ip;
-    sock->last_destination_port = peer.port;
-    sock->last_ip_id = ip_id;
-    sock->sent_generation = generation;
-    sock->sent_valid = 1;
-    sock->error_pending = sock->error_valid = 0;
+    unsigned sent_slot = sock->sent_next;
+    sock->sent_next = (sock->sent_next + 1) % UDP_SENT_HISTORY;
+    sock->sent[sent_slot] = (udp_sent_t){
+        .destination = peer.ip,
+        .generation = generation,
+        .destination_port = peer.port,
+        .ip_id = ip_id,
+        .sent_at = hpet_counter_now(),
+        .valid = 1
+    };
     spin_unlock(&udp_lock);
     if (send_data_frame(frame, 14 + 20 + 8 + length, generation)) {
         spin_lock(&udp_lock);
-        if (sock->last_ip_id == ip_id && sock->sent_generation == generation)
-            sock->sent_valid = 0;
+        if (sock->sent[sent_slot].ip_id == ip_id &&
+            sock->sent[sent_slot].generation == generation)
+            sock->sent[sent_slot].valid = 0;
         spin_unlock(&udp_lock);
         return -1;
     }
@@ -1448,8 +1490,12 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
             sock->head = (sock->head + 1) % UDP_QUEUE_DEPTH;
             sock->count--;
             received = true;
-        } else if (sock->error_pending) {
-            sock->error_pending = 0;
+        } else if (sock->error_count) {
+            sock->last_error = sock->errors[sock->error_head];
+            sock->error_head =
+                (sock->error_head + 1) % UDP_ERROR_QUEUE_DEPTH;
+            sock->error_count--;
+            sock->error_valid = 1;
             icmp_error = true;
         }
         spin_unlock(&udp_lock);
