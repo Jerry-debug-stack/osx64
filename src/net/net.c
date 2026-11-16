@@ -109,7 +109,8 @@ typedef struct tcp_socket {
     uint8_t remote_mac[6];
     uint32_t snd_una, snd_nxt, rcv_nxt;
     tcp_state_t state;
-    uint8_t sending, fin_acked, peer_fin, reset;
+    uint8_t sending, fin_acked, peer_fin, reset, error_valid;
+    net_icmp_error_t last_error;
     /* A listener owns one unaccepted handshake/connection. */
     struct tcp_socket *pending;
     uint64_t handshake_started;
@@ -1060,6 +1061,45 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
             break;
         }
         spin_unlock(&udp_lock);
+    } else if (original[9] == IP_TCP) {
+        uint16_t source_port = be16(transport);
+        uint16_t destination_port = be16(transport + 2);
+        uint32_t sequence = be32(transport + 4);
+        spin_lock(&tcp_lock);
+        for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
+            tcp_socket_t *sock = tcp_sockets[i];
+            if (!sock) continue;
+            if (sock->state == TCP_LISTEN) sock = sock->pending;
+            if (!sock || sock->state == TCP_CLOSED ||
+                sock->generation != generation ||
+                sock->local_ip != config->address ||
+                sock->remote_ip != destination ||
+                sock->local_port != source_port ||
+                sock->remote_port != destination_port ||
+                (uint32_t)(sequence - sock->snd_una) >=
+                (uint32_t)(sock->snd_nxt - sock->snd_una))
+                continue;
+            sock->last_error.type = type;
+            sock->last_error.code = code;
+            sock->last_error.next_hop_mtu =
+                type == ICMP_DEST_UNREACHABLE && code == 4 ?
+                be16(icmp + 6) : 0;
+            sock->last_error.peer.ip = destination;
+            sock->last_error.peer.port = destination_port;
+            sock->last_error.peer.reserved = 0;
+            sock->error_valid = 1;
+            if (type == ICMP_DEST_UNREACHABLE && code == 4) {
+                uint16_t mtu = sock->last_error.next_hop_mtu;
+                if (mtu >= 68 && sock->remote_mss &&
+                    mtu < 40U + sock->remote_mss)
+                    sock->remote_mss = mtu - 40;
+            } else if (type == ICMP_DEST_UNREACHABLE &&
+                       (code == 2 || code == 3)) {
+                sock->state = TCP_CLOSED;
+            }
+            break;
+        }
+        spin_unlock(&tcp_lock);
     } else if (original[9] == IP_ICMP &&
                transport[0] == ICMP_ECHO_REQUEST &&
                be16(transport + 6) == 1) {
@@ -1682,6 +1722,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     size_t bytes = tcp_frame(frame, sock, sock->snd_una, TCP_SYN, NULL, 0);
     uint64_t started = hpet_counter_now();
     uint32_t rto = 1000;
+    int failure = -3;
     for (;;) {
         uint32_t current_generation;
         (void)config_snapshot(&current_generation);
@@ -1692,9 +1733,13 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         for (;;) {
             spin_lock(&tcp_lock);
             tcp_state_t state = sock->state;
+            bool icmp_failed = sock->error_valid;
             spin_unlock(&tcp_lock);
             if (state == TCP_ESTABLISHED) return fd;
-            if (state == TCP_CLOSED) goto failed;
+            if (state == TCP_CLOSED) {
+                if (icmp_failed) failure = NET_ERR_ICMP;
+                goto failed;
+            }
             uint64_t now = hpet_counter_now();
             if (hpet_elapsed_ms(started, now) >= timeout_ms ||
                 hpet_elapsed_ms(sent, now) >= rto) break;
@@ -1706,7 +1751,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     }
 failed:
     sys_close(fd);
-    return -3;
+    return failure;
 }
 
 /* The burst is already reserved in snd_nxt. Retransmissions start at the
@@ -2098,13 +2143,23 @@ int net_get_error(int fd, net_icmp_error_t *user_error)
                                 sizeof(*user_error), true))
         return -1;
     file_t *file = task->files[fd];
-    if (file->file_ops != &udp_file_ops) return -1;
-    udp_socket_t *sock = file->private_data;
     net_icmp_error_t error;
-    spin_lock(&udp_lock);
-    bool valid = sock->error_valid;
-    if (valid) error = sock->last_error;
-    spin_unlock(&udp_lock);
+    bool valid = false;
+    if (file->file_ops == &udp_file_ops) {
+        udp_socket_t *sock = file->private_data;
+        spin_lock(&udp_lock);
+        valid = sock->error_valid;
+        if (valid) error = sock->last_error;
+        spin_unlock(&udp_lock);
+    } else if (file->file_ops == &tcp_file_ops) {
+        tcp_socket_t *sock = file->private_data;
+        spin_lock(&tcp_lock);
+        valid = sock->error_valid;
+        if (valid) error = sock->last_error;
+        spin_unlock(&tcp_lock);
+    } else {
+        return -1;
+    }
     if (!valid) return 0;
     *user_error = error;
     return 1;
