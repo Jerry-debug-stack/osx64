@@ -71,6 +71,8 @@ static irq_event_t net_event;
 static uint8_t net_event_ready;
 static irq_event_t tcp_event;
 static uint8_t tcp_event_ready;
+static irq_event_t udp_event;
+static uint8_t udp_event_ready;
 typedef struct net_control_frame {
     uint8_t bytes[NET_ETH_FRAME_MAX];
     uint16_t length;
@@ -648,6 +650,8 @@ int net_register_device(net_device_t *device)
     net_event_ready = 1;
     if (!irq_event_init(&tcp_event, 10))
         tcp_event_ready = 1;
+    if (!irq_event_init(&udp_event, 5))
+        udp_event_ready = 1;
     active_device = device;
     net_ipv4_config_t config = config_snapshot(NULL);
     wb_printf("[  NET  ] IPv4 %d.%d.%d.%d mask %d.%d.%d.%d gateway %d.%d.%d.%d MAC %x:%x:%x:%x:%x:%x\n",
@@ -994,6 +998,7 @@ static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
         break;
     }
     spin_unlock(&udp_lock);
+    if (queued && udp_event_ready) irq_event_signal(&udp_event);
     if (!queued) kfree(packet);
     return 0;
 }
@@ -1797,7 +1802,7 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
             type == ICMP_DEST_UNREACHABLE && code == 4 ?
             be16(icmp + 6) : 0;
         uint64_t now = hpet_counter_now();
-        bool matched = false;
+        bool matched = false, notify_udp = false;
         spin_lock(&udp_lock);
         for (unsigned i = 0; i < UDP_SOCKETS_MAX && !matched; i++) {
             udp_socket_t *sock = udp_sockets[i];
@@ -1833,10 +1838,12 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
                 sock->errors[(sock->error_head + sock->error_count) %
                              UDP_ERROR_QUEUE_DEPTH] = error;
                 sock->error_count++;
+                notify_udp = true;
                 break;
             }
         }
         spin_unlock(&udp_lock);
+        if (notify_udp && udp_event_ready) irq_event_signal(&udp_event);
     } else if (original[9] == IP_TCP) {
         uint16_t source_port = be16(transport);
         uint16_t destination_port = be16(transport + 2);
@@ -2382,6 +2389,9 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
         !user_buffer_accessible(task->cr3, user_data, capacity, true))
         return -1;
     uint64_t started = hpet_counter_now();
+    /* Sample before checking the queue: a packet arriving before sleep
+     * changes the sequence and prevents a lost wakeup. */
+    uint64_t seen = udp_event_ready ? irq_event_sequence(&udp_event) : 0;
     for (;;) {
         udp_datagram_t *packet = NULL;
         bool icmp_error = false;
@@ -2417,7 +2427,10 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
         if (icmp_error) return NET_ERR_ICMP;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return -3;
-        sys_yield();
+        if (udp_event_ready)
+            irq_event_wait(&udp_event, &seen);
+        else
+            sys_yield();
     }
 }
 
