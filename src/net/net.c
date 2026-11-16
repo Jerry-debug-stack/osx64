@@ -1,4 +1,5 @@
 #include "net/net.h"
+#include "net/ipv4_frag.h"
 #include "const.h"
 #include "lib/io.h"
 #include "lib/safelist.h"
@@ -25,8 +26,10 @@
 #define ICMP_ECHO_REPLY 0
 #define ICMP_ECHO_REQUEST 8
 #define ICMP_DEST_UNREACHABLE 3
+#define ICMP_TIME_EXCEEDED 11
 #define ICMP_PROTOCOL_UNREACHABLE 2
 #define ICMP_PORT_UNREACHABLE 3
+#define ICMP_REASSEMBLY_TIMEOUT 1
 #define ICMP_ERROR_INTERVAL_MS 100
 #define TCP_SOCKETS_MAX 8
 #define TCP_RECEIVE_BYTES 8192
@@ -921,10 +924,10 @@ tcp_received:
         send_control_frame(reply, reply_bytes, generation);
 }
 
-static void send_icmp_unreachable(const uint8_t *frame, size_t ip_header,
-                                  size_t ip_bytes, uint8_t code,
-                                  const net_ipv4_config_t *config,
-                                  uint32_t generation)
+static void send_icmp_error(const uint8_t *frame, size_t ip_header,
+                            size_t ip_bytes, uint8_t type, uint8_t code,
+                            const net_ipv4_config_t *config,
+                            uint32_t generation)
 {
     const uint8_t *incoming_ip = frame + 14;
     /* Never send an ICMP error about a link-layer broadcast or multicast. */
@@ -958,11 +961,25 @@ static void send_icmp_unreachable(const uint8_t *frame, size_t ip_header,
     put32(ip + 16, be32(incoming_ip + 12));
     put16(ip + 10, checksum(ip, 20));
     uint8_t *icmp = ip + 20;
-    icmp[0] = ICMP_DEST_UNREACHABLE;
+    icmp[0] = type;
     icmp[1] = code;
     memcpy(icmp + 8, incoming_ip, quote);
     put16(icmp + 2, checksum(icmp, 8 + quote));
     send_control_frame(reply, 14 + 20 + 8 + quote, generation);
+}
+
+static void report_fragment_timeout(const uint8_t *first_fragment,
+                                     size_t quoted_ip_bytes,
+                                     uint32_t generation)
+{
+    uint32_t current_generation;
+    net_ipv4_config_t config = config_snapshot(&current_generation);
+    const uint8_t *ip = first_fragment + 14;
+    if (current_generation == generation &&
+        config.address == be32(ip + 16))
+        send_icmp_error(first_fragment, (ip[0] & 15U) * 4U,
+                        quoted_ip_bytes, ICMP_TIME_EXCEEDED,
+                        ICMP_REASSEMBLY_TIMEOUT, &config, generation);
 }
 
 static void receive_ipv4(const uint8_t *frame, size_t length)
@@ -979,11 +996,25 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     uint32_t destination = be32(ip + 16);
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
+    uint16_t fragment = be16(ip + 6);
     if (total < header_bytes || total > length - 14 || !ip[8] ||
-        (be16(ip + 6) & 0x8000) ||
-        (be16(ip + 6) & 0x3fff) != 0 ||
+        (fragment & 0x8000) ||
+        ((fragment & 0x4000) && (fragment & 0x3fff)) ||
         !unicast_ip(source))
         return;
+    if (fragment & 0x3fff) {
+        bool local = config.address && destination == config.address;
+        bool possible_dhcp = ip[9] == IP_UDP &&
+            (destination == 0xffffffffU ||
+             (!config.address && unicast_ip(destination)));
+        if (!local && !possible_dhcp) return;
+        ipv4_reassembled_t complete;
+        if (ipv4_frag_push(frame, length, generation, &complete)) {
+            receive_ipv4(complete.frame, complete.length);
+            ipv4_frag_release(complete.slot);
+        }
+        return;
+    }
     bool dhcp_reply = ip[9] == IP_UDP &&
                       total - header_bytes >= 8 &&
                       be16(ip + header_bytes + 2) == 68;
@@ -996,9 +1027,9 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     if (ip[9] == IP_UDP) {
         if (receive_udp(ip, header_bytes, total) == 1 &&
             destination == config.address)
-            send_icmp_unreachable(frame, header_bytes, total,
-                                  ICMP_PORT_UNREACHABLE,
-                                  &config, generation);
+            send_icmp_error(frame, header_bytes, total,
+                            ICMP_DEST_UNREACHABLE,
+                            ICMP_PORT_UNREACHABLE, &config, generation);
         return;
     }
     if (ip[9] == IP_TCP) {
@@ -1006,9 +1037,9 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         return;
     }
     if (ip[9] != IP_ICMP) {
-        send_icmp_unreachable(frame, header_bytes, total,
-                              ICMP_PROTOCOL_UNREACHABLE,
-                              &config, generation);
+        send_icmp_error(frame, header_bytes, total,
+                        ICMP_DEST_UNREACHABLE,
+                        ICMP_PROTOCOL_UNREACHABLE, &config, generation);
         return;
     }
     const uint8_t *icmp = ip + header_bytes;
@@ -1787,12 +1818,16 @@ void net_poll_thread(void)
     uint64_t seen = net_event_ready ? irq_event_sequence(&net_event) : 0;
     int previous_link = -1;
     for (;;) {
+        uint32_t generation;
+        (void)config_snapshot(&generation);
+        ipv4_frag_expire(generation, report_fragment_timeout);
         unsigned received = active_device ?
             active_device->poll(active_device->context) : 0;
         if (active_device) drain_control_frames();
         int link = active_device ?
             active_device->link_up(active_device->context) : 0;
         if (previous_link >= 0 && link != previous_link) {
+            ipv4_frag_clear();
             spin_lock(&state_lock);
             memset(arp_cache, 0, sizeof(arp_cache));
             spin_unlock(&state_lock);

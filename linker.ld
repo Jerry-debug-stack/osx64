@@ -37,6 +37,7 @@ SECTIONS
     .bss_k :  AT(ADDR(.bss_k) - VIRTUAL_ADDR_0){
         target/build/*/kernel/obj/boot.o(.kernel.bss)
         *(.bss)
+        *(.lbss .lbss.*)
     }
     . = ALIGN(4K);
     .rodata_k : AT(ADDR(.rodata_k) - VIRTUAL_ADDR_0) {
