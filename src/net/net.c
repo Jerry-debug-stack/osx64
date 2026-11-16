@@ -147,6 +147,9 @@ typedef struct tcp_socket {
     struct tcp_socket *pending;
     uint64_t handshake_started;
     uint16_t rx_head, rx_count;
+    uint8_t rx_pending[TCP_RECEIVE_BYTES / 8];
+    uint32_t rx_fin_seq;
+    uint8_t rx_fin_pending;
     uint8_t rx[TCP_RECEIVE_BYTES];
 } tcp_socket_t;
 
@@ -985,6 +988,73 @@ static bool tcp_sequence_acceptable(const tcp_socket_t *sock,
            (uint32_t)(sequence + segment_bytes - 1 - sock->rcv_nxt) < window;
 }
 
+/* The receive ring also holds out-of-order bytes at their future positions.
+ * rx_count only exposes its contiguous prefix to tcp_recv; the bitmap keeps
+ * the holes distinct from bytes already received. The advertised window
+ * therefore has a fixed right edge until the application consumes data. */
+static bool tcp_rx_marked(const tcp_socket_t *sock, size_t index)
+{
+    return (sock->rx_pending[index / 8] & (1U << (index % 8))) != 0;
+}
+
+static void tcp_rx_set(tcp_socket_t *sock, size_t index, bool present)
+{
+    uint8_t mask = 1U << (index % 8);
+    if (present) sock->rx_pending[index / 8] |= mask;
+    else sock->rx_pending[index / 8] &= (uint8_t)~mask;
+}
+
+static void tcp_receive_data(tcp_socket_t *sock, uint32_t sequence,
+                             const uint8_t *data, size_t bytes,
+                             bool fin)
+{
+    if (sock->peer_fin) return;
+    size_t skipped = 0;
+    if ((int32_t)(sequence - sock->rcv_nxt) < 0)
+        skipped = sock->rcv_nxt - sequence;
+    if (skipped < bytes) {
+        uint32_t gap = sequence + (uint32_t)skipped - sock->rcv_nxt;
+        size_t window = TCP_RECEIVE_BYTES - sock->rx_count;
+        if (gap < window) {
+            size_t accepted = bytes - skipped;
+            if (accepted > window - gap) accepted = window - gap;
+            size_t base = (sock->rx_head + sock->rx_count) %
+                          TCP_RECEIVE_BYTES;
+            for (size_t n = 0; n < accepted; n++) {
+                size_t index = (base + gap + n) % TCP_RECEIVE_BYTES;
+                if (!tcp_rx_marked(sock, index)) {
+                    sock->rx[index] = data[skipped + n];
+                    tcp_rx_set(sock, index, true);
+                }
+            }
+        }
+    }
+    if (fin) {
+        uint32_t fin_seq = sequence + (uint32_t)bytes;
+        uint32_t gap = fin_seq - sock->rcv_nxt;
+        if ((int32_t)gap >= 0 &&
+            gap < TCP_RECEIVE_BYTES - sock->rx_count) {
+            sock->rx_fin_seq = fin_seq;
+            sock->rx_fin_pending = 1;
+        }
+    }
+    while (sock->rx_count < TCP_RECEIVE_BYTES) {
+        size_t index = (sock->rx_head + sock->rx_count) %
+                       TCP_RECEIVE_BYTES;
+        if (!tcp_rx_marked(sock, index)) break;
+        tcp_rx_set(sock, index, false);
+        sock->rx_count++;
+        sock->rcv_nxt++;
+    }
+    if (sock->rx_fin_pending && sock->rcv_nxt == sock->rx_fin_seq) {
+        sock->rx_fin_pending = 0;
+        sock->rcv_nxt++;
+        sock->peer_fin = 1;
+        if (sock->state == TCP_ESTABLISHED)
+            sock->state = TCP_CLOSE_WAIT;
+    }
+}
+
 /* RFC 1191 describes lower MTU plateaus for routers that send the older
  * Fragmentation Needed error with a zero Next-Hop MTU field. */
 static uint16_t tcp_older_pmtu_step(uint16_t quoted_bytes)
@@ -1081,8 +1151,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             if (!tcp_sockets[i]) free_slot = true;
         if (pending && free_slot &&
             (pending->state == TCP_CLOSED || expired)) {
-            /* The ring contents are ignored while rx_count is zero. Keep
-             * the packet-path spinlock hold independent of ring size. */
+            /* The ring contents are ignored while rx_count is zero. Reset
+             * metadata and the one-kilobyte out-of-order bitmap. */
             memset(pending, 0, offsetof(tcp_socket_t, rx));
             pending->local_ip = local_ip;
             pending->local_port = local_port;
@@ -1282,26 +1352,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     }
     size_t data_bytes = bytes - tcp_header;
     if (data_bytes || (flags & TCP_FIN)) {
-        /* A retransmitted segment can overlap bytes already accepted
-         * when our receive window was full. Keep its new suffix. */
-        uint32_t skipped = sock->rcv_nxt - seq;
-        if (skipped <= data_bytes && !sock->peer_fin) {
-            size_t free_bytes = TCP_RECEIVE_BYTES - sock->rx_count;
-            size_t remaining = data_bytes - skipped;
-            size_t accepted = remaining < free_bytes ?
-                              remaining : free_bytes;
-            for (size_t n = 0; n < accepted; n++)
-                sock->rx[(sock->rx_head + sock->rx_count + n) %
-                         TCP_RECEIVE_BYTES] = tcp[tcp_header + skipped + n];
-            sock->rx_count += accepted;
-            sock->rcv_nxt += accepted;
-            if ((flags & TCP_FIN) && accepted == remaining) {
-                sock->rcv_nxt++;
-                sock->peer_fin = 1;
-                if (sock->state == TCP_ESTABLISHED)
-                    sock->state = TCP_CLOSE_WAIT;
-            }
-        }
+        tcp_receive_data(sock, seq, tcp + tcp_header, data_bytes,
+                         (flags & TCP_FIN) != 0);
         /* Duplicate/out-of-order data elicits the current ACK. */
         reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
                                 TCP_ACK, NULL, 0);
