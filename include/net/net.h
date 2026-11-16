@@ -40,8 +40,9 @@ int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
 int net_get_error(int fd, net_icmp_error_t *error);
 /* One in-flight write per connection. A matched hard ICMP error during
  * connect returns NET_ERR_ICMP. Listen binds the configured local IPv4
- * address and keeps four unaccepted handshakes/connections. A SYN to an
- * unopened port receives RST; a full listener drops it for peer retry. */
+ * address and keeps TCP_LISTEN_BACKLOG unaccepted handshakes/connections.
+ * A SYN to an unopened port receives RST; a full listener drops it for
+ * peer retry. */
 int net_tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
 int net_tcp_listen(uint16_t port);
 /* Per-connection data failure deadline. Zero disables the deadline; the
@@ -50,8 +51,9 @@ int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms);
 /* Disable or enable Nagle on one established connection. */
 int net_tcp_set_nodelay(int fd, int enabled);
 int net_tcp_get_status(int fd, net_tcp_status_t *status);
-/* -3: timed out; -2: a pending peer disappeared or socket capacity was
- * exhausted; -1: invalid listener, link, or configuration. */
+/* NET_ERR_TIMEOUT: timed out; NET_TCP_ERR_ACCEPT_RETRY: a pending peer
+ * disappeared or socket capacity was exhausted; NET_ERR_FAILURE: invalid
+ * listener, link, or configuration. */
 int net_tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
 int net_tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 /* Mark all accepted bytes through this write as urgent in the TCP stream. */

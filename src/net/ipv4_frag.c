@@ -1,11 +1,11 @@
 #include "net/ipv4_frag.h"
+#include "net/limits.h"
 #include <stdbool.h>
 #include "lib/string.h"
 #include "lib/timer.h"
 
 /* A complete IPv4 datagram is at most 65,535 bytes including its header.
- * Four fixed slots bound memory even if a peer sends fragments indefinitely. */
-#define FRAG_SLOTS 4
+ * Fixed slots bound memory even if a peer sends fragments indefinitely. */
 #define IPV4_MAX_BYTES 65535U
 #define IPV4_MIN_HEADER 20U
 #define IPV4_MAX_HEADER 60U
@@ -32,7 +32,7 @@ typedef struct fragment_slot {
     uint16_t fragment_shape[FRAG_BLOCKS];
 } fragment_slot_t;
 
-static fragment_slot_t slots[FRAG_SLOTS];
+static fragment_slot_t slots[IPV4_FRAG_SLOTS];
 
 static uint16_t read16(const uint8_t *bytes)
 {
@@ -74,7 +74,7 @@ static fragment_slot_t *find_slot(uint32_t source, uint32_t destination,
                                   uint16_t id, uint8_t protocol,
                                   uint32_t generation)
 {
-    for (unsigned i = 0; i < FRAG_SLOTS; i++) {
+    for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) {
         fragment_slot_t *slot = &slots[i];
         if (slot->active && slot->source == source &&
             slot->destination == destination && slot->identification == id &&
@@ -89,7 +89,7 @@ static fragment_slot_t *new_slot(uint32_t source, uint32_t destination,
                                  uint32_t generation, uint64_t now)
 {
     fragment_slot_t *slot = NULL;
-    for (unsigned i = 0; i < FRAG_SLOTS; i++) {
+    for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) {
         fragment_slot_t *candidate = &slots[i];
         if (!candidate->active) { slot = candidate; break; }
         if (!slot || hpet_elapsed_ms(candidate->created_at, now) >
@@ -210,18 +210,18 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
 
 void ipv4_frag_release(unsigned slot)
 {
-    if (slot < FRAG_SLOTS) slots[slot].active = 0;
+    if (slot < IPV4_FRAG_SLOTS) slots[slot].active = 0;
 }
 
 void ipv4_frag_clear(void)
 {
-    for (unsigned i = 0; i < FRAG_SLOTS; i++) slots[i].active = 0;
+    for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) slots[i].active = 0;
 }
 
 void ipv4_frag_expire(uint32_t generation, ipv4_frag_timeout_fn report)
 {
     uint64_t now = hpet_counter_now();
-    for (unsigned i = 0; i < FRAG_SLOTS; i++) {
+    for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) {
         fragment_slot_t *slot = &slots[i];
         if (!slot->active) continue;
         if (slot->generation == generation &&

@@ -11,6 +11,19 @@ typedef struct udp_peer {
     uint16_t reserved;
 } udp_peer_t;
 
+/* Network syscall results. These values are part of the user ABI.
+ * -2 is operation specific: a UDP receive discarded an oversized datagram,
+ * while TCP accept lost a pending peer or ran out of socket capacity. */
+#define NET_ERR_FAILURE -1
+#define NET_UDP_ERR_TRUNCATED -2
+#define NET_TCP_ERR_ACCEPT_RETRY -2
+#define NET_ERR_TIMEOUT -3
+/* ping has two additional results: no reply before its deadline, and a
+ * failure to enqueue the echo request. */
+#define NET_PING_ERR_NO_REPLY -4
+#define NET_PING_ERR_SEND -5
+#define NET_PING_ERR_UNAVAILABLE -2
+
 /* A receive or connect call may return this after a matched ICMP error.
  * net_get_error(fd) supplies details for a live socket; use fd=-1 after a
  * failed tcp_connect, since that operation did not return a socket. */
@@ -73,8 +86,9 @@ typedef struct net_interface_info {
  * Applications should normally stay within one frame because losing any
  * fragment loses the whole datagram. Delivery is best effort; sendto can
  * fail after some fragments leave.
- * recvfrom discards a datagram larger than its buffer and returns -2, but
- * still fills the source peer. The data buffer is left untouched. */
+ * recvfrom discards a datagram larger than its buffer and returns
+ * NET_UDP_ERR_TRUNCATED, but still fills the source peer. The data buffer
+ * is left untouched. */
 #define UDP_SEND_MAX 65507
 #define UDP_SINGLE_FRAME_PAYLOAD_MAX 1472
 /* Compatibility with callers that used this name for a one-frame buffer. */

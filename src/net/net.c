@@ -1,4 +1,5 @@
 #include "net/net.h"
+#include "net/limits.h"
 #include "net/ipv4_frag.h"
 #include "const.h"
 #include "lib/io.h"
@@ -19,17 +20,10 @@
 #define IP_OPTION_LSRR 131
 #define IP_OPTION_SSRR 137
 #define IPV4_FRAGMENT_DATA_BYTES ((NET_ETH_FRAME_MAX - 14U - 20U) & ~7U)
-#define UDP_SOCKETS_MAX 32
-#define UDP_QUEUE_DEPTH 8
-#define UDP_SENT_HISTORY 8
-#define UDP_ERROR_QUEUE_DEPTH 4
 #define UDP_ICMP_MATCH_MS 30000
-#define ARP_CACHE_ENTRIES 8
 #define ARP_CACHE_LIFETIME_MS 60000
 #define ARP_REQUEST_INTERVAL_MS 1000
-#define REDIRECT_ROUTES 8
 #define REDIRECT_LIFETIME_MS 300000
-#define NET_CONTROL_QUEUE_DEPTH 32
 #define NET_CONTROL_QUEUE_LIFETIME_MS 100
 #define ICMP_ECHO_REPLY 0
 #define ICMP_ECHO_REQUEST 8
@@ -41,12 +35,8 @@
 #define ICMP_PORT_UNREACHABLE 3
 #define ICMP_REASSEMBLY_TIMEOUT 1
 #define ICMP_ERROR_INTERVAL_MS 100
-#define TCP_SOCKETS_MAX 32
-#define TCP_LISTEN_BACKLOG 16
 /* Accepted writes are retained until ACKed; each call remains limited to
  * TCP_SEND_MAX, while the connection can keep a larger flight in memory. */
-#define TCP_TX_BUFFER_BYTES (16U * TCP_SEND_MAX)
-#define TCP_RECEIVE_BYTES 131072U
 #define TCP_RECEIVE_SCALE 2U
 #define TCP_UNSCALED_WINDOW 65535U
 #define TCP_FIN 0x01
@@ -64,9 +54,7 @@
 #define TCP_SYN_FAILURE_MS 180000
 #define TCP_CONNECT_CALL_MAX_MS 300000
 #define TCP_FIN_WAIT2_ORPHAN_MS 60000
-#define TCP_FIN_WAIT2_SLOTS 128
 #define TCP_TIME_WAIT_MS 240000
-#define TCP_TIME_WAIT_SLOTS 512
 
 static net_device_t *active_device;
 static irq_event_t net_event;
@@ -2462,7 +2450,7 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
                  * to decide whether this was their expected datagram. */
                 *user_peer = packet->source;
                 kfree(packet);
-                return -2;
+                return NET_UDP_ERR_TRUNCATED;
             }
             memcpy(user_data, packet->data, received);
             *user_peer = packet->source;
@@ -2471,7 +2459,7 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
         }
         if (icmp_error) return NET_ERR_ICMP;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
-            return -3;
+            return NET_ERR_TIMEOUT;
         if (udp_event_ready)
             irq_event_wait(&udp_event, &seen);
         else
@@ -2667,7 +2655,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         if (!listening) return -1;
         if (ready && free_slot) break;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
-            return -3;
+            return NET_ERR_TIMEOUT;
         tcp_wait_for_change(&seen);
     }
     file_t *file = kmalloc(sizeof(*file));
@@ -2706,13 +2694,13 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         spin_unlock(&tcp_lock);
         kfree(file);
         kfree(replacement);
-        return -2;
+        return NET_TCP_ERR_ACCEPT_RETRY;
     }
     if (slot < 0) {
         spin_unlock(&tcp_lock);
         kfree(file);
         kfree(replacement);
-        return -2;
+        return NET_TCP_ERR_ACCEPT_RETRY;
     }
     udp_peer_t peer = {.ip = accepted->remote_ip,
                        .port = accepted->remote_port};
@@ -2879,7 +2867,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     uint32_t rto = TCP_RTO_MIN_MS;
     bool retransmitted = false;
-    int failure = -3;
+    int failure = NET_ERR_TIMEOUT;
     for (;;) {
         uint32_t current_generation;
         (void)config_snapshot(&current_generation);
@@ -3264,7 +3252,7 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
     kfree(data);
     if (buffer) kfree(buffer);
     return hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms ?
-           -3 : -1;
+           NET_ERR_TIMEOUT : NET_ERR_FAILURE;
 }
 
 int net_tcp_send(int fd, const void *data, size_t length,
@@ -3327,7 +3315,7 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         if (generation != sock->generation ||
             !active_device->link_up(active_device->context)) return -1;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
-            return -3;
+            return NET_ERR_TIMEOUT;
         tcp_wait_for_change(&seen);
     }
 }
@@ -3346,7 +3334,7 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
         if (!sending) break;
         if (dead || sending == 1) return -1;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
-            return -3;
+            return NET_ERR_TIMEOUT;
         tcp_wait_for_change(&seen);
     }
     uint8_t frame[14 + 20 + 20];
@@ -3390,7 +3378,8 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
             if (acked && !dead) return 0;
             if (dead) return -1;
             uint64_t now = hpet_counter_now();
-            if (hpet_elapsed_ms(started, now) >= timeout_ms) return -3;
+            if (hpet_elapsed_ms(started, now) >= timeout_ms)
+                return NET_ERR_TIMEOUT;
             if (!acked && hpet_elapsed_ms(timer_started, now) >= rto) {
                 size_t retry_bytes = 0;
                 uint32_t generation = 0;
@@ -3620,7 +3609,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     spin_lock(&state_lock);
     if (echo.active || config_generation != generation) {
         spin_unlock(&state_lock);
-        return -2;
+        return NET_PING_ERR_UNAVAILABLE;
     }
     echo.active = 1;
     echo.answered = 0;
@@ -3650,7 +3639,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
             if (have_mac) break;
         }
     }
-    int result = -3;
+    int result = NET_ERR_TIMEOUT;
     uint32_t now_generation;
     (void)config_snapshot(&now_generation);
     if (have_mac && now_generation == generation &&
@@ -3675,9 +3664,9 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
         spin_lock(&state_lock);
         echo.sent_ticks = hpet_counter_now();
         spin_unlock(&state_lock);
-        result = -5;
+        result = NET_PING_ERR_SEND;
         if (send_data_frame(frame, sizeof(frame), generation) == 0) {
-            result = -4;
+            result = NET_PING_ERR_NO_REPLY;
             while (hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
                 sys_yield();
                 spin_lock(&state_lock);
