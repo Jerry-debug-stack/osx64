@@ -46,6 +46,7 @@
 #define TCP_PSH 0x08
 #define TCP_ACK 0x10
 #define TCP_BURST_SEGMENTS 8
+#define TCP_CWND_MAX 65535U /* No TCP window scaling yet. */
 #define TCP_RTO_MIN_MS 1000
 #define TCP_RTO_MAX_MS 60000
 
@@ -134,10 +135,11 @@ typedef struct tcp_socket {
     uint32_t snd_una, snd_nxt, rcv_nxt;
     uint32_t snd_wl1, snd_wl2;
     uint32_t srtt_ms, rttvar_ms, rto_ms, rtt_seq;
+    uint32_t cwnd, ssthresh, ca_acked;
     uint64_t rtt_sent_at;
     tcp_state_t state;
     uint8_t sending, fin_acked, peer_fin, reset, error_valid, icmp_hard;
-    uint8_t rtt_valid, rtt_pending;
+    uint8_t rtt_valid, rtt_pending, syn_retransmitted;
     net_icmp_error_t last_error;
     /* A listener owns one unaccepted handshake/connection. */
     struct tcp_socket *pending;
@@ -265,6 +267,40 @@ static void tcp_rto_backoff(tcp_socket_t *sock)
     uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
     sock->rto_ms = rto >= TCP_RTO_MAX_MS / 2 ?
                    TCP_RTO_MAX_MS : rto * 2;
+    if (sock->sending && sock->remote_mss) {
+        uint32_t flight = sock->snd_nxt - sock->snd_una;
+        uint32_t minimum = 2U * sock->remote_mss;
+        sock->ssthresh = flight / 2 > minimum ? flight / 2 : minimum;
+        sock->cwnd = sock->remote_mss;
+        sock->ca_acked = 0;
+    }
+}
+
+static uint32_t tcp_initial_cwnd(uint16_t mss)
+{
+    uint32_t segments = mss > 2190 ? 2 : mss > 1095 ? 3 : 4;
+    return segments * mss;
+}
+
+/* New cumulative ACKs grow cwnd; duplicate ACKs and pure window updates do
+ * not. The eight-segment per-call burst limit is separate from cwnd. */
+static void tcp_cwnd_acked(tcp_socket_t *sock, uint32_t bytes)
+{
+    if (!sock->sending || !sock->remote_mss || !sock->cwnd || !bytes)
+        return;
+    if (sock->cwnd >= TCP_CWND_MAX) return;
+    if (sock->cwnd < sock->ssthresh) {
+        uint32_t increase = bytes < sock->remote_mss ? bytes :
+                                                       sock->remote_mss;
+        sock->cwnd += increase;
+    } else {
+        sock->ca_acked += bytes;
+        if (sock->ca_acked >= sock->cwnd) {
+            sock->ca_acked -= sock->cwnd;
+            sock->cwnd += sock->remote_mss;
+        }
+    }
+    if (sock->cwnd > TCP_CWND_MAX) sock->cwnd = TCP_CWND_MAX;
 }
 
 static int mac_equal(const uint8_t *a, const uint8_t *b)
@@ -1052,6 +1088,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->remote_window = be16(tcp + 14);
             pending->remote_mss = tcp_peer_mss(tcp, tcp_header);
             pending->rto_ms = TCP_RTO_MIN_MS;
+            pending->cwnd = tcp_initial_cwnd(pending->remote_mss);
+            pending->ssthresh = TCP_CWND_MAX;
             pending->snd_una = (uint32_t)hpet_counter_now() ^
                                source_ip ^ ((uint32_t)source_port << 16);
             pending->snd_nxt = pending->snd_una + 1;
@@ -1076,6 +1114,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     if (sock->state == TCP_SYN_RECEIVED) {
         if ((flags & TCP_SYN) && !(flags & TCP_ACK) &&
             seq + 1 == sock->rcv_nxt) {
+            sock->syn_retransmitted = 1;
             reply_bytes = tcp_frame(reply, sock, sock->snd_una,
                                     TCP_SYN | TCP_ACK, NULL, 0);
             goto tcp_received;
@@ -1098,6 +1137,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         sock->remote_window = be16(tcp + 14);
         sock->snd_wl1 = seq;
         sock->snd_wl2 = ack;
+        if (sock->syn_retransmitted)
+            sock->cwnd = sock->remote_mss;
         sock->state = TCP_ESTABLISHED;
     }
     if (sock->state == TCP_SYN_SENT) {
@@ -1122,6 +1163,10 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             sock->snd_wl1 = seq;
             sock->snd_wl2 = ack;
             sock->remote_mss = tcp_peer_mss(tcp, tcp_header);
+            sock->cwnd = sock->syn_retransmitted ?
+                         sock->remote_mss :
+                         tcp_initial_cwnd(sock->remote_mss);
+            sock->ssthresh = TCP_CWND_MAX;
             sock->state = TCP_ESTABLISHED;
             reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
                                     TCP_ACK, NULL, 0);
@@ -1173,6 +1218,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         (int32_t)(sock->snd_nxt - ack) >= 0) {
         uint32_t previous = sock->snd_una;
         sock->snd_una = ack;
+        if (ack != previous) tcp_cwnd_acked(sock, ack - previous);
         if (ack != previous && sock->rtt_pending &&
             (int32_t)(ack - sock->rtt_seq) >= 0)
             tcp_rto_sample(sock, hpet_counter_now());
@@ -1377,8 +1423,16 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
                     if (!mtu)
                         mtu = tcp_older_pmtu_step(quoted_bytes);
                     if (mtu >= 68 && mtu < quoted_bytes &&
-                        mtu < current_mtu)
+                        mtu < current_mtu) {
+                        uint16_t old_mss = sock->remote_mss;
                         sock->remote_mss = mtu - 40;
+                        if (sock->cwnd) {
+                            uint32_t adjusted = (uint64_t)sock->cwnd *
+                                sock->remote_mss / old_mss;
+                            sock->cwnd = adjusted < sock->remote_mss ?
+                                         sock->remote_mss : adjusted;
+                        }
+                    }
                 }
             } else if (type == ICMP_DEST_UNREACHABLE &&
                        (code == 2 || code == 3)) {
@@ -2197,6 +2251,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         spin_lock(&tcp_lock);
         if (sock->state == TCP_SYN_SENT) {
             tcp_rto_backoff(sock);
+            sock->syn_retransmitted = 1;
             rto = sock->rto_ms;
             retransmitted = true;
         }
@@ -2289,6 +2344,7 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             burst = length - offset;
             size_t limit = (size_t)sock->remote_mss * TCP_BURST_SEGMENTS;
             if (burst > limit) burst = limit;
+            if (burst > sock->cwnd) burst = sock->cwnd;
             if (burst > sock->remote_window) burst = sock->remote_window;
             first = sock->snd_nxt;
             sock->snd_nxt += (uint32_t)burst;
