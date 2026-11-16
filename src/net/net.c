@@ -785,6 +785,16 @@ static uint16_t tcp_peer_mss(const uint8_t *tcp, size_t header_bytes)
     return mss < TCP_MSS_MAX ? mss : TCP_MSS_MAX;
 }
 
+/* RFC 1191 describes lower MTU plateaus for routers that send the older
+ * Fragmentation Needed error with a zero Next-Hop MTU field. */
+static uint16_t tcp_older_pmtu_step(uint16_t quoted_bytes)
+{
+    static const uint16_t plateaus[] = {1492, 1006, 576, 508, 296, 68};
+    for (unsigned i = 0; i < sizeof(plateaus) / sizeof(plateaus[0]); i++)
+        if (plateaus[i] < quoted_bytes) return plateaus[i];
+    return 68;
+}
+
 /* A SYN to a closed or full endpoint must fail promptly for the caller.
  * Construct the RST without allocating a 4 KiB socket in the packet path. */
 static size_t tcp_refuse_syn(uint8_t *frame, const uint8_t *ip,
@@ -1127,9 +1137,16 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
             sock->error_valid = 1;
             if (type == ICMP_DEST_UNREACHABLE && code == 4) {
                 uint16_t mtu = sock->last_error.next_hop_mtu;
-                if (mtu >= 68 && sock->remote_mss &&
-                    mtu < 40U + sock->remote_mss)
-                    sock->remote_mss = mtu - 40;
+                uint16_t quoted_bytes = be16(original + 2);
+                uint16_t current_mtu = 40U + sock->remote_mss;
+                if (sock->remote_mss && quoted_bytes > 68 &&
+                    quoted_bytes <= current_mtu) {
+                    if (!mtu)
+                        mtu = tcp_older_pmtu_step(quoted_bytes);
+                    if (mtu >= 68 && mtu < quoted_bytes &&
+                        mtu < current_mtu)
+                        sock->remote_mss = mtu - 40;
+                }
             } else if (type == ICMP_DEST_UNREACHABLE &&
                        (code == 2 || code == 3)) {
                 sock->icmp_hard = 1;
