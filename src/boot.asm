@@ -16,6 +16,7 @@ global AlignmentCheck,MachineCheck,SIMDException,VirtualizationException,StackSe
 global intr0,intr1,intr2,intr3,intr4,intr5,intr6,intr7,intr8,intr9,intr10,intr11,intr12,intr13,intr14,intr15,intr16,intr17,intr18,intr19,intr20,intr21,intr22,intr23
 global intr2_bsp
 global msi_intr_stubs:data
+global intr_resched,intr_apic_spurious
 global syscall_enter
 global task_switch_unlock,task_switch_double_unlock,asm_task_start,asm_task_start_go_out,asm_execv_out,asm_fork_child_back
 
@@ -29,6 +30,8 @@ extern syscall_table
 extern fork_enter
 extern task_switch_complete_exit
 extern task_check_termination
+extern irq_exit_resched
+extern apic_resched_ipi
 
 section .multiboot
     align 4
@@ -224,6 +227,7 @@ section .text64high
     %macro intr 1
         irq_err_save
         call [rel intr_handler + (%1) * 8]
+        call irq_exit_resched
         go_out
     %endmacro
     %macro save 0
@@ -448,7 +452,18 @@ section .text64high
     intr2_bsp :
         save
         call timer_intr_soft_bsp
+        call irq_exit_resched
         go_out
+    align 16
+    intr_resched:
+        save
+        call apic_resched_ipi
+        call irq_exit_resched
+        go_out
+    align 16
+    intr_apic_spurious:
+        ; The local APIC does not require EOI for a spurious vector.
+        iretq
 
 section .rodata
     align 8

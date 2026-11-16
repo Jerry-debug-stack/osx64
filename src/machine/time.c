@@ -65,7 +65,11 @@ void timer_intr_soft(void){
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *cpu = &cpus->items[id];
     set_EOI();
+    cpu->io_preempt_used = 0;
     pcb_t *current = cpu->now_running;
+    __atomic_fetch_add(&cpu->irq_timer_count, 1, __ATOMIC_RELAXED);
+    if (current == cpu->idle)
+        __atomic_fetch_add(&cpu->irq_idle_ticks, 1, __ATOMIC_RELAXED);
     if (current != cpu->idle)
         current->ticks--;
     if (cpu->time_intr_reenter){

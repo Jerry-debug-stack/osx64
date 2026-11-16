@@ -4,6 +4,8 @@
 #include "mm/page_pool.h"
 #include "machine/cpu.h"
 #include "lib/string.h"
+#include "view/view.h"
+#include "lib/timer.h"
 #include "uconst.h"
 
 extern GLOBAL_CPU *cpus;
@@ -12,6 +14,8 @@ extern MM_MANAGER mm;
 typedef struct sysfs_attr {
     char text[64];
     block_device_t *state_device;
+    uint8_t cpu_irq_stats;
+    uint8_t cpu_id;
 } sysfs_attr_t;
 
 static super_block_t *sysfs_sb;
@@ -67,10 +71,10 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     if (!attr || *ppos < 0)
         return -1;
     uint64_t pos = (uint64_t)*ppos;
-    if (pos >= file->inode->size)
-        return 0;
     char state_text[2];
+    char irq_text[768];
     const char *text = attr->text;
+    size_t text_size = file->inode->size;
     if (attr->state_device) {
         block_device_t *dev = attr->state_device;
         if (dev->type == BLOCK_PARTITION)
@@ -81,8 +85,43 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
         state_text[0] = '0' + state;
         state_text[1] = '\n';
         text = state_text;
+    } else if (attr->cpu_irq_stats) {
+        if (attr->cpu_id >= cpus->total_num)
+            return -1;
+        CPU_ITEM *cpu = &cpus->items[attr->cpu_id];
+        text_size = sprintf(irq_text,
+            "timer %lu\nidle_timer %lu\nkeyboard %lu\nahci %lu\n"
+            "net %lu\nipi_sent %lu\nipi_received %lu\nipi_failed %lu\n"
+            "io_preemptions %lu\nidle_wakeups %lu\n"
+            "ahci_samples %lu\nahci_sample_ticks %lu\n"
+            "net_samples %lu\nnet_sample_ticks %lu\n"
+            "wakeup_samples %lu\nwakeup_ticks %lu\n"
+            "wakeup_max_ticks %lu\nhpet_hz %lu\n",
+            sizeof(irq_text),
+            __atomic_load_n(&cpu->irq_timer_count, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->irq_idle_ticks, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->irq_keyboard_count, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->irq_ahci_count, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->irq_net_count, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->resched_ipi_sent, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->resched_ipi_received, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->resched_ipi_failed, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->io_preemptions, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->idle_wakeups, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->irq_ahci_samples, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->irq_ahci_sample_ticks, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->irq_net_samples, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->irq_net_sample_ticks, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->io_wakeup_samples, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->io_wakeup_latency_ticks, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->io_wakeup_latency_max_ticks,
+                            __ATOMIC_RELAXED),
+            hpet_counter_frequency_hz());
+        text = irq_text;
     }
-    size_t remaining = file->inode->size - pos;
+    if (pos >= text_size)
+        return 0;
+    size_t remaining = text_size - pos;
     if (count < remaining)
         remaining = count;
     memcpy(buf, text + pos, remaining);
@@ -218,6 +257,19 @@ static dentry_t *sysfs_add_state_locked(dentry_t *parent, block_device_t *dev)
     return sysfs_add_locked(parent, "state", S_IFREG | 0444, attr, 2);
 }
 
+static dentry_t *sysfs_add_cpu_irq_locked(dentry_t *parent, uint8_t cpu_id)
+{
+    sysfs_attr_t *attr = kmalloc(sizeof(*attr));
+    if (!attr)
+        return NULL;
+    memset(attr, 0, sizeof(*attr));
+    attr->cpu_irq_stats = 1;
+    attr->cpu_id = cpu_id;
+    /* Dynamic snapshot: reads end at the current text length. */
+    return sysfs_add_locked(parent, "interrupts", S_IFREG | 0444,
+                            attr, 768);
+}
+
 static dentry_t *sysfs_find_child_locked(dentry_t *parent, const char *name)
 {
     dentry_t *child;
@@ -302,6 +354,13 @@ int sysfs_populate_boot_info(void)
     sysfs_decimal(number, cpus->total_num);
     if (!sysfs_add_text_locked(cpu, "logical_count", number))
         goto out;
+    for (uint32_t i = 0; i < cpus->total_num; i++) {
+        sysfs_decimal(number, i);
+        number[strlen(number) - 1] = '\0';
+        dentry_t *cpu_dir = sysfs_add_dir_locked(cpu, number);
+        if (!cpu_dir || !sysfs_add_cpu_irq_locked(cpu_dir, i))
+            goto out;
+    }
     sysfs_decimal(number, mm.boot_usable_pages * 4096);
     if (!sysfs_add_text_locked(memory, "boot_usable_bytes", number))
         goto out;

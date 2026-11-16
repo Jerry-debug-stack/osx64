@@ -31,6 +31,8 @@ typedef struct timer
 void mdelay(uint64_t ms);
 void hpet_udelay(uint64_t us);
 uint64_t hpet_counter_now(void);
+uint64_t hpet_elapsed_ticks(uint64_t start, uint64_t end);
+uint64_t hpet_counter_frequency_hz(void);
 uint64_t hpet_elapsed_ms(uint64_t start, uint64_t end);
 
 extern atomic_64_t wall_clock_ticks;

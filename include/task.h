@@ -52,6 +52,8 @@ typedef struct pcb
     list_head_t wait_list_item;
     wait_queue_t wait_queue;
     int preempt_count;
+    uint64_t io_wakeup_stamp;
+    uint8_t io_wakeup_sampled;
     /* 定时器 */
     spin_list_head_t timers;
     uint32_t signal;
@@ -93,6 +95,9 @@ extern pcb_t *pcb_of_init;
 
 pcb_t *get_current(void);
 void put_to_ready_list_first(pcb_t *task);
+void put_to_ready_list_first_io(pcb_t *task);
+void task_wakeup_notify(uint32_t cpu_id, bool io_completion);
+void irq_exit_resched(void);
 /* Caller holds the task's wait-queue lock. Never spins on a ready-list lock. */
 bool try_put_to_ready_list_first_irq(pcb_t *task);
 

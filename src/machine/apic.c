@@ -73,7 +73,8 @@ void init_apic_ap(void){
     __asm__ __volatile__("wrmsr;" :: "a"((uint32_t)content),
                          "d"((uint32_t)(content >> 32)),
                          "c"(IA32_APIC_BASE) : "memory");
-    local_apic[SVR] |= SVR_ENABLE_APIC;
+    local_apic[SVR] = (local_apic[SVR] & ~0xffU) |
+                      SPURIOUS_APIC_VECTOR | SVR_ENABLE_APIC;
     local_apic[LVTTimer] = LVT_MASKED | TIMER_MODE_PERIODIC | INTERRUPT_VECTOR_TIMER;
     local_apic[LVTCMCI] = LVT_MASKED | DILIVERY_MODE_FIXED | 0;
     local_apic[LVTLINT0] = LVT_MASKED | DILIVERY_MODE_FIXED | 0 | INTERRUPT_INPUT_PIN_POSITIVE;
@@ -153,6 +154,34 @@ void enable_irq(uint16_t irq)
 void set_EOI(void)
 {
     current_local_apic()[EOI] = 0;
+}
+
+int apic_send_resched_ipi(uint32_t target_cpu)
+{
+    if (target_cpu >= cpus->total_num || target_cpu == get_logic_cpu_id())
+        return -1;
+    volatile uint32_t *apic = current_local_apic();
+    /* A failed notification is harmless: the broadcast timer will retry. */
+    unsigned tries = 1000;
+    while ((apic[ICRbit31to0] & (1U << 12)) && tries--)
+        __asm__ volatile("pause");
+    if (apic[ICRbit31to0] & (1U << 12)) {
+        __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_failed,
+                           1, __ATOMIC_RELAXED);
+        return -1;
+    }
+    apic[ICRbit63to32] = cpus->physic_apic_id[target_cpu] << 24;
+    apic[ICRbit31to0] = RESCHED_IPI_VECTOR;
+    __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_sent,
+                       1, __ATOMIC_RELAXED);
+    return 0;
+}
+
+void apic_resched_ipi(void)
+{
+    __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_received,
+                       1, __ATOMIC_RELAXED);
+    set_EOI();
 }
 
 /// @brief 默认的中断处理程序

@@ -57,6 +57,8 @@ void intr20(void);
 void intr21(void);
 void intr22(void);
 void intr23(void);
+void intr_resched(void);
+void intr_apic_spurious(void);
 extern uint64_t msi_intr_stubs[MSI_VECTOR_COUNT];
 
 void syscall_enter(void);
@@ -148,6 +150,10 @@ void init_protect(uint8_t is_bsp)
     for (unsigned i = 0; i < MSI_VECTOR_COUNT; i++)
         make_idt_descriptor(idt_table, MSI_VECTOR_FIRST + i,
                             msi_intr_stubs[i], 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, RESCHED_IPI_VECTOR,
+                        (uint64_t)intr_resched, 0, 0, IDT_INTERRUPT_GATE);
+    make_idt_descriptor(idt_table, SPURIOUS_APIC_VECTOR,
+                        (uint64_t)intr_apic_spurious, 0, 0, IDT_INTERRUPT_GATE);
     
     /* APs initialize TSS stacks concurrently; the single-page allocator
      * assumes mm.lock is already held. */

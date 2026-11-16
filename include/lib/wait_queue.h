@@ -17,6 +17,7 @@ static inline void wait_queue_init(wait_queue_t *wq)
 void init_wait_queue(wait_queue_t *wq);
 void sleep_on_locked(wait_queue_t *wq);
 void wake_up_all(wait_queue_t *wq);
+void wake_up_all_io(wait_queue_t *wq);
 void sleep_on(wait_queue_t *wq);
 void wake_up_first(wait_queue_t *wq);
 

@@ -9,6 +9,9 @@
 #include "lib/timer.h"
 #include "view/view.h"
 #include "machine/apic.h"
+#include "machine/cpu.h"
+
+extern GLOBAL_CPU *cpus;
 
 /* 82579LM (PCH2) and QEMU's 82574L share these descriptor registers. */
 #define E1000_MMIO_BYTES 0x20000
@@ -115,9 +118,20 @@ static uint32_t reg_read(e1000e_device_t *dev, uint32_t offset);
 
 static void e1000e_irq(void)
 {
+    CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
+    uint64_t count = __atomic_add_fetch(&cpu->irq_net_count, 1,
+                                         __ATOMIC_RELAXED);
+    bool sample = (count & 63U) == 1;
+    uint64_t started = sample ? hpet_counter_now() : 0;
     uint32_t cause = nic.mmio ? reg_read(&nic, REG_ICR) : 0;
     if (cause & E1000E_RX_IRQS)
         net_irq_notify();
+    if (sample) {
+        uint64_t delta = hpet_elapsed_ticks(started, hpet_counter_now());
+        __atomic_fetch_add(&cpu->irq_net_sample_ticks, delta,
+                           __ATOMIC_RELAXED);
+        __atomic_fetch_add(&cpu->irq_net_samples, 1, __ATOMIC_RELAXED);
+    }
     set_EOI();
 }
 

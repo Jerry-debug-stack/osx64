@@ -5,12 +5,16 @@
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "machine/cpu.h"
+#include "machine/apic.h"
 #include "lib/io.h"
 #include "lib/timer.h"
 #include "fs/fs.h"
 #include "fs/pty.h"
 
 extern GLOBAL_CPU *cpus;
+
+#define RESCHED_WAKE_IDLE 1U
+#define RESCHED_WAKE_IO 2U
 
 extern void asm_task_start_go_out(void);
 extern void task_switch_unlock(pcb_t *old,pcb_t *new,spinlock_t *lock,
@@ -52,6 +56,9 @@ void init_task(void)
         publish_task(pcb_of_idle);
         item->idle = pcb_of_idle;
         item->now_running = pcb_of_idle;
+        __atomic_store_n(&item->idle_hint, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&item->resched_flags, 0, __ATOMIC_RELAXED);
+        item->io_preempt_used = 0;
     }
     /* 初始化init进程 */
     pcb_of_init = kernel_thread("init",init,NULL,-1,NULL);
@@ -99,6 +106,8 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->cr3 = (uint64_t)vir_ptable4;
     new_task->cpuid = 0;
     new_task->preempt_count = 0;
+    new_task->io_wakeup_sampled = 0;
+    new_task->io_wakeup_stamp = 0;
     new_task->tty_restore_pair = NULL;
     new_task->tty_restore_version = 0;
     new_task->fpu.used_fpu = false;
@@ -229,6 +238,33 @@ static void handle_fpu_sse(pcb_t *prev){
     write_cr0(cr0);
 }
 
+static void sample_io_wakeup_run(CPU_ITEM *cpu, pcb_t *task)
+{
+    if (!task->io_wakeup_sampled)
+        return;
+    task->io_wakeup_sampled = 0;
+    uint64_t delta = hpet_elapsed_ticks(task->io_wakeup_stamp,
+                                         hpet_counter_now());
+    __atomic_fetch_add(&cpu->io_wakeup_samples, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&cpu->io_wakeup_latency_ticks, delta,
+                       __ATOMIC_RELAXED);
+    uint64_t old = __atomic_load_n(&cpu->io_wakeup_latency_max_ticks,
+                                    __ATOMIC_RELAXED);
+    if (delta > old)
+        __atomic_store_n(&cpu->io_wakeup_latency_max_ticks, delta,
+                         __ATOMIC_RELAXED);
+}
+
+static void prepare_io_wakeup(pcb_t *task)
+{
+    CPU_ITEM *cpu = &cpus->items[task->cpuid];
+    uint64_t seen = __atomic_add_fetch(&cpu->io_wakeup_seen, 1,
+                                       __ATOMIC_RELAXED);
+    task->io_wakeup_sampled = (seen & 63U) == 1;
+    if (task->io_wakeup_sampled)
+        task->io_wakeup_stamp = hpet_counter_now();
+}
+
 void __schedule_locked(uint8_t intr){
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *item = &cpus->items[id];
@@ -244,8 +280,11 @@ void __schedule_locked(uint8_t intr){
     if (before_run != will_run)
         handle_fpu_sse(before_run);
     switch_cr3_if_needed(will_run);
+    sample_io_wakeup_run(item, will_run);
     will_run->cpuid = id;
     item->now_running = will_run;
+    __atomic_store_n(&item->idle_hint, will_run == item->idle,
+                     __ATOMIC_RELEASE);
     will_run->state = TASK_STATE_RUNNING;
     item->tss->rsp0 = (uint64_t)will_run + DEFAULT_PCB_SIZE;
     task_switch_unlock(before_run,will_run,&item->ready_list.lock,
@@ -271,8 +310,11 @@ void __schedule_other_locked(spinlock_t *wq_lock){
     if (before_run != will_run)
         handle_fpu_sse(before_run);
     switch_cr3_if_needed(will_run);
+    sample_io_wakeup_run(item, will_run);
     will_run->cpuid = id;
     item->now_running = will_run;
+    __atomic_store_n(&item->idle_hint, will_run == item->idle,
+                     __ATOMIC_RELEASE);
     will_run->state = TASK_STATE_RUNNING;
     item->tss->rsp0 = (uint64_t)will_run + DEFAULT_PCB_SIZE;
     task_switch_double_unlock(before_run,will_run,&item->ready_list.lock,&before_run->preempt_count,wq_lock);
@@ -343,6 +385,7 @@ void task_switch_complete_exit(pcb_t *old)
 _Noreturn void cpu_task_start(void){
     uint32_t id = get_logic_cpu_id();
     cpus->items[id].now_running = cpus->items[id].idle;
+    __atomic_store_n(&cpus->items[id].idle_hint, 1, __ATOMIC_RELEASE);
     asm_task_start(cpus->items[id].idle->rsp);
 }
 
@@ -476,14 +519,81 @@ pcb_t *get_current(void){
     return this_cpu->now_running;
 }
 
-void put_to_ready_list_first(pcb_t *task){
+void task_wakeup_notify(uint32_t cpu_id, bool io_completion)
+{
+    if (cpu_id >= cpus->total_num)
+        return;
+    CPU_ITEM *cpu = &cpus->items[cpu_id];
+    if (!io_completion &&
+        !__atomic_load_n(&cpu->idle_hint, __ATOMIC_ACQUIRE))
+        return;
+    uint32_t bit = io_completion ? RESCHED_WAKE_IO : RESCHED_WAKE_IDLE;
+    uint32_t old = __atomic_fetch_or(&cpu->resched_flags, bit,
+                                     __ATOMIC_ACQ_REL);
+    if (!(old & bit) && cpu_id != get_logic_cpu_id())
+        (void)apic_send_resched_ipi(cpu_id);
+}
+
+static void put_to_ready_list_first_kind(pcb_t *task, bool io_completion)
+{
     uint32_t cpuid = task->cpuid;
     CPU_ITEM *cpu = &cpus->items[cpuid];
+    if (io_completion)
+        prepare_io_wakeup(task);
     task->state = TASK_STATE_READY;
     spin_lock(&cpu->ready_list.lock);
     list_add(&task->ready_list_item,&cpu->ready_list.list);
     cpu->total_ready_num++;
     spin_unlock(&cpu->ready_list.lock);
+    /* The task and its queue entry are visible before notifying the CPU. */
+    task_wakeup_notify(cpuid, io_completion);
+}
+
+void put_to_ready_list_first(pcb_t *task)
+{
+    put_to_ready_list_first_kind(task, false);
+}
+
+void put_to_ready_list_first_io(pcb_t *task)
+{
+    put_to_ready_list_first_kind(task, true);
+}
+
+/* Called with interrupts disabled, after the hardware handler released its
+ * device locks and acknowledged the interrupt. */
+void irq_exit_resched(void)
+{
+    CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
+    pcb_t *current = cpu->now_running;
+    if (__atomic_load_n(&current->preempt_count, __ATOMIC_RELAXED) != 0)
+        return;
+    uint32_t flags = __atomic_exchange_n(&cpu->resched_flags, 0,
+                                          __ATOMIC_ACQ_REL);
+    if (!flags)
+        return;
+    if (current != cpu->idle && !(flags & RESCHED_WAKE_IO))
+        return;
+    if (current != cpu->idle && cpu->io_preempt_used) {
+        __atomic_fetch_or(&cpu->resched_flags, RESCHED_WAKE_IO,
+                          __ATOMIC_RELEASE);
+        return;
+    }
+    spin_lock(&cpu->ready_list.lock);
+    if (list_empty(&cpu->ready_list.list)) {
+        spin_unlock(&cpu->ready_list.lock);
+        return;
+    }
+    if (current != cpu->idle) {
+        cpu->io_preempt_used = 1;
+        __atomic_fetch_add(&cpu->io_preemptions, 1, __ATOMIC_RELAXED);
+        current->state = TASK_STATE_READY;
+        list_add_tail(&current->ready_list_item, &cpu->ready_list.list);
+        cpu->total_ready_num++;
+        /* Preserve the interrupted task's remaining ticks. */
+    } else {
+        __atomic_fetch_add(&cpu->idle_wakeups, 1, __ATOMIC_RELAXED);
+    }
+    __schedule_locked(0);
 }
 
 bool try_put_to_ready_list_first_irq(pcb_t *task)
@@ -491,6 +601,7 @@ bool try_put_to_ready_list_first_irq(pcb_t *task)
     CPU_ITEM *cpu = &cpus->items[task->cpuid];
     if (!spin_trylock(&cpu->ready_list.lock))
         return false;
+    prepare_io_wakeup(task);
     /* The caller holds the wait-queue lock until after this task is ready. */
     list_del_init(&task->wait_list_item);
     task->state = TASK_STATE_READY;

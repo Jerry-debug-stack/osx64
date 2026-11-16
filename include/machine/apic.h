@@ -18,6 +18,7 @@ int set_msi_handler(uint8_t vector, uint64_t addr);
 void disable_irq(uint16_t irq);
 void enable_irq(uint16_t irq);
 void set_EOI(void);
+int apic_send_resched_ipi(uint32_t target_cpu);
 
 enum irq_device_role {
     IRQ_DEVICE_AHCI,
@@ -29,6 +30,8 @@ uint32_t irq_cpu_for_device(enum irq_device_role role);
 #define MSI_VECTOR_FIRST 0x40
 #define MSI_VECTOR_COUNT 64
 #define IRQ_HANDLER_COUNT (MSI_VECTOR_FIRST + MSI_VECTOR_COUNT - IRQ_VECTOR_BASE)
+#define RESCHED_IPI_VECTOR 0xe0
+#define SPURIOUS_APIC_VECTOR 0xff
 
 #define LocalAPICId 8
 #define LocalAPICVersion 12

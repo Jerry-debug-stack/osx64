@@ -33,7 +33,7 @@ void irq_event_signal_irq(irq_event_t *event)
     __atomic_add_fetch(&event->sequence, 1, __ATOMIC_RELEASE);
     if (__atomic_load_n(&get_current()->preempt_count,
                         __ATOMIC_RELAXED) == 0)
-        wake_up_all(&event->wait);
+        wake_up_all_io(&event->wait);
     else
         __atomic_store_n(&event->pending_irq, 1, __ATOMIC_RELEASE);
 }
@@ -71,6 +71,9 @@ void irq_event_dispatch(uint64_t ticks)
         if (!pending)
             __atomic_add_fetch(&event->sequence, 1, __ATOMIC_RELEASE);
         event->last_wake_ticks = ticks;
-        wake_up_all(&event->wait);
+        if (pending)
+            wake_up_all_io(&event->wait);
+        else
+            wake_up_all(&event->wait);
     }
 }

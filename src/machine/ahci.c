@@ -10,7 +10,10 @@
 #include "lib/string.h"
 #include "lib/timer.h"
 #include "machine/apic.h"
+#include "machine/cpu.h"
 #include "lib/io.h"
+
+extern GLOBAL_CPU *cpus;
 
 static int check_type(hba_port_t *port);
 static int start_cmd(hba_port_t *port);
@@ -51,6 +54,11 @@ extern uint64_t *vir_ptable4;
  * callers. Contended scheduler locks and error recovery fall back to worker. */
 static void ahci_irq(void)
 {
+    CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
+    uint64_t count = __atomic_add_fetch(&cpu->irq_ahci_count, 1,
+                                         __ATOMIC_RELAXED);
+    bool sample = (count & 63U) == 1;
+    uint64_t started = sample ? hpet_counter_now() : 0;
     int handled = 0;
     for (unsigned h = 0; h < ahci_hba_count; h++) {
         hba_mem_t *hba = ahci_hbas[h];
@@ -84,6 +92,12 @@ static void ahci_irq(void)
     }
     if (handled && ahci_mgr.event_ready)
         irq_event_signal_irq(&ahci_mgr.event);
+    if (sample) {
+        uint64_t delta = hpet_elapsed_ticks(started, hpet_counter_now());
+        __atomic_fetch_add(&cpu->irq_ahci_sample_ticks, delta,
+                           __ATOMIC_RELAXED);
+        __atomic_fetch_add(&cpu->irq_ahci_samples, 1, __ATOMIC_RELAXED);
+    }
     set_EOI();
 }
 
@@ -101,7 +115,7 @@ static void ahci_finish_request(ahci_request_t *req, int status)
     while (!list_empty(&pending)) {
         list_head_t *first = pending.next;
         list_del_init(first);
-        put_to_ready_list_first(container_of(first, pcb_t, wait_list_item));
+        put_to_ready_list_first_io(container_of(first, pcb_t, wait_list_item));
     }
 }
 
@@ -118,8 +132,10 @@ static bool ahci_finish_request_irq(ahci_request_t *req, int status)
     }
     req->status = status;
     req->finished = 1;
+    uint32_t wake_cpu = UINT32_MAX;
     if (!list_empty(waiters)) {
         pcb_t *task = container_of(waiters->next, pcb_t, wait_list_item);
+        wake_cpu = task->cpuid;
         if (!try_put_to_ready_list_first_irq(task)) {
             req->finished = 0;
             spin_unlock(&req->wq.lock);
@@ -127,6 +143,8 @@ static bool ahci_finish_request_irq(ahci_request_t *req, int status)
         }
     }
     spin_unlock(&req->wq.lock);
+    if (wake_cpu != UINT32_MAX)
+        task_wakeup_notify(wake_cpu, true);
     return true;
 }
 

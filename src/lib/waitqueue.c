@@ -30,7 +30,7 @@ void sleep_on_locked(wait_queue_t *wq)
     io_set_intr(intr);
 }
 
-void wake_up_all(wait_queue_t *wq)
+static void wake_up_all_kind(wait_queue_t *wq, bool io_completion)
 {
     list_head_t pending;
     INIT_LIST_HEAD(&pending);
@@ -42,8 +42,21 @@ void wake_up_all(wait_queue_t *wq)
         list_head_t *pos = pending.next;
         list_del_init(pos);
         pcb_t *task = container_of(pos, pcb_t, wait_list_item);
-        put_to_ready_list_first(task);
+        if (io_completion)
+            put_to_ready_list_first_io(task);
+        else
+            put_to_ready_list_first(task);
     }
+}
+
+void wake_up_all(wait_queue_t *wq)
+{
+    wake_up_all_kind(wq, false);
+}
+
+void wake_up_all_io(wait_queue_t *wq)
+{
+    wake_up_all_kind(wq, true);
 }
 
 void wake_up_first(wait_queue_t *wq){

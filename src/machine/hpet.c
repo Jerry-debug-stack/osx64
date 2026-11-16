@@ -58,6 +58,16 @@ uint64_t hpet_counter_now(void)
     return hpet_read(HPET_MAIN_COUNTER);
 }
 
+uint64_t hpet_elapsed_ticks(uint64_t start, uint64_t end)
+{
+    return hpet_elapsed(start, end);
+}
+
+uint64_t hpet_counter_frequency_hz(void)
+{
+    return hpet_frequency_hz;
+}
+
 uint64_t hpet_elapsed_ms(uint64_t start, uint64_t end)
 {
     return hpet_elapsed(start, end) * 1000 / hpet_frequency_hz;

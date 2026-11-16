@@ -3,11 +3,13 @@
 #include "string.h"
 #include "machine/keyboard.h"
 #include "machine/apic.h"
+#include "machine/cpu.h"
 #include "lib/io.h"
 #include "view/view.h"
 #include <stdint.h>
 
 kbd_status_t *kbd_status;
+extern GLOBAL_CPU *cpus;
 
 
 static void handle_scancode(uint8_t scancode);
@@ -255,6 +257,8 @@ static const char scancode_to_ascii_shift[0x60] = {
 
 static void keyboard_handler_soft(void)
 {
+    __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].irq_keyboard_count,
+                       1, __ATOMIC_RELAXED);
     uint8_t scancode = io_inbyte(0x60);          // 读取键盘数据端口
     handle_scancode(scancode);
     set_EOI();
