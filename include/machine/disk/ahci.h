@@ -381,7 +381,8 @@ typedef struct ahci_request {
     int slot;
     int finished;
     int status;              // 0 成功，<0 错误码
-    uint64_t cr3;
+    uint16_t prdtl;
+    hba_prdt_entry_t prdt[8];       // Prepared before taking the device lock
     wait_queue_t wq;
     list_head_t list;
 } ahci_request_t;
@@ -395,6 +396,7 @@ typedef struct {
     uint32_t pending_is;             // IRQ top half latches PxIS without taking lock
     void *command_pages[3];         // Command list/FIS page and two table pages
     list_head_t req_queue;            // 等待处理的请求队列（链表头）
+    list_head_t completed;            // DMA done; IRQ or worker will wake caller
     ahci_request_t* active[32];       // 每个 slot 当前正在执行的请求
     spinlock_t lock;                  // 保护设备所有数据
     _Alignas(2) ahci_identify_t identify;

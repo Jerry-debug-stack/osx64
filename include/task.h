@@ -93,6 +93,8 @@ extern pcb_t *pcb_of_init;
 
 pcb_t *get_current(void);
 void put_to_ready_list_first(pcb_t *task);
+/* Caller holds the task's wait-queue lock. Never spins on a ready-list lock. */
+bool try_put_to_ready_list_first_irq(pcb_t *task);
 
 int kernel_thread_default(char *name, void *addr,void *arg);
 int kernel_thread_link_init(char *name, void *addr,void *arg);

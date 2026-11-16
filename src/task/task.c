@@ -486,6 +486,20 @@ void put_to_ready_list_first(pcb_t *task){
     spin_unlock(&cpu->ready_list.lock);
 }
 
+bool try_put_to_ready_list_first_irq(pcb_t *task)
+{
+    CPU_ITEM *cpu = &cpus->items[task->cpuid];
+    if (!spin_trylock(&cpu->ready_list.lock))
+        return false;
+    /* The caller holds the wait-queue lock until after this task is ready. */
+    list_del_init(&task->wait_list_item);
+    task->state = TASK_STATE_READY;
+    list_add(&task->ready_list_item, &cpu->ready_list.list);
+    cpu->total_ready_num++;
+    spin_unlock(&cpu->ready_list.lock);
+    return true;
+}
+
 extern int fd_close(pcb_t *proc, int fd);
 
 static void free_task(pcb_t *task){

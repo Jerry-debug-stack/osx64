@@ -66,7 +66,8 @@ void timer_intr_soft(void){
     CPU_ITEM *cpu = &cpus->items[id];
     set_EOI();
     pcb_t *current = cpu->now_running;
-    current->ticks--;
+    if (current != cpu->idle)
+        current->ticks--;
     if (cpu->time_intr_reenter){
         return;
     }
@@ -110,8 +111,17 @@ void timer_intr_soft(void){
         load_balance(id);
     }
     /* step 3 考虑是否需要调度 */
-    if (current->ticks > 0)
+    if (current == cpu->idle) {
+        /* An IRQ may have made a task ready while idle was halted. Do not
+         * make it wait out idle's full quantum; retry next tick if busy. */
         need_schedule = false;
+        if (spin_trylock(&cpu->ready_list.lock)) {
+            need_schedule = !list_empty(&cpu->ready_list.list);
+            spin_unlock(&cpu->ready_list.lock);
+        }
+    } else if (current->ticks > 0) {
+        need_schedule = false;
+    }
     cpu->time_intr_reenter--;
     if (need_schedule){
         current->ticks = DEFUALT_TICKS;

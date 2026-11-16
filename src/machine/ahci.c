@@ -20,7 +20,16 @@ static int ahci_wait_identify(hba_port_t *port);
 static void ahci_discard_device(ahci_device_t *dev);
 int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf,
               uint8_t command, uint32_t sector_bytes, int slot,
-              uint64_t pml4_vir);
+              const hba_prdt_entry_t *prdt, uint16_t prdtl);
+static int ahci_prepare_prdt(hba_prdt_entry_t *prdt, uint16_t *prdtl,
+                             void *buf, uint32_t count, uint32_t sector_bytes,
+                             uint64_t cr3);
+static int ahci_available_slot(ahci_device_t *dev, bool flush);
+static int ahci_issue_locked(ahci_device_t *dev, ahci_request_t *req, int slot);
+static void ahci_collect_completed_locked(ahci_device_t *dev, uint32_t issued);
+static void ahci_refill_locked(ahci_device_t *dev);
+static void ahci_wake_completed_locked(ahci_device_t *dev);
+static void ahci_wake_completed_irq_locked(ahci_device_t *dev);
 int find_cmdslot(hba_port_t *port);
 uint64_t ahci_device_uid(ahci_identify_t *data);
 static int ahci_register_block_device(ahci_device_t *adev);
@@ -38,8 +47,8 @@ extern uint64_t *vir_ptable4;
 #define AHCI_PORT_IRQS ((1U << 0) | AHCI_PORT_FATAL_IS)
 #define AHCI_PORT_PIO_IRQ (1U << 1)
 
-/* No device lock, allocation, or request completion in hard IRQ. The event
- * helper defers the worker wake if this IRQ interrupted a held spinlock. */
+/* The IRQ reuses completed slots from prebuilt PRDTs and tries to wake their
+ * callers. Contended scheduler locks and error recovery fall back to worker. */
 static void ahci_irq(void)
 {
     int handled = 0;
@@ -58,6 +67,19 @@ static void ahci_irq(void)
             }
         }
         hba->is = ports;
+        for (int i = 0; i < ahci_mgr.count; i++) {
+            ahci_device_t *dev = &ahci_mgr.dev[i];
+            if (dev->hba != hba || !(ports & (1U << dev->port_no)) ||
+                !spin_trylock(&dev->lock))
+                continue;
+            if (!((__atomic_load_n(&dev->pending_is, __ATOMIC_ACQUIRE) |
+                   dev->port->is) & AHCI_PORT_FATAL_IS)) {
+                ahci_collect_completed_locked(dev, dev->port->ci);
+                ahci_refill_locked(dev);
+                ahci_wake_completed_irq_locked(dev);
+            }
+            spin_unlock(&dev->lock);
+        }
         handled = 1;
     }
     if (handled && ahci_mgr.event_ready)
@@ -67,9 +89,45 @@ static void ahci_irq(void)
 
 static void ahci_finish_request(ahci_request_t *req, int status)
 {
+    list_head_t pending;
+    INIT_LIST_HEAD(&pending);
+    spin_lock(&req->wq.lock);
     req->status = status;
     req->finished = 1;
-    wake_up_all(&req->wq);
+    list_splice_init(&req->wq.list, &pending);
+    spin_unlock(&req->wq.lock);
+    /* The caller may free req as soon as it observes finished. Only the
+     * detached task nodes may be touched after releasing req->wq.lock. */
+    while (!list_empty(&pending)) {
+        list_head_t *first = pending.next;
+        list_del_init(first);
+        put_to_ready_list_first(container_of(first, pcb_t, wait_list_item));
+    }
+}
+
+/* A single waiter can be published from hard IRQ without blocking on either
+ * its wait-queue lock or its CPU's ready-list lock. */
+static bool ahci_finish_request_irq(ahci_request_t *req, int status)
+{
+    if (!spin_trylock(&req->wq.lock))
+        return false;
+    list_head_t *waiters = &req->wq.list;
+    if (!list_empty(waiters) && waiters->next->next != waiters) {
+        spin_unlock(&req->wq.lock);
+        return false;
+    }
+    req->status = status;
+    req->finished = 1;
+    if (!list_empty(waiters)) {
+        pcb_t *task = container_of(waiters->next, pcb_t, wait_list_item);
+        if (!try_put_to_ready_list_first_irq(task)) {
+            req->finished = 0;
+            spin_unlock(&req->wq.lock);
+            return false;
+        }
+    }
+    spin_unlock(&req->wq.lock);
+    return true;
 }
 
 /* -2 means DMA could still be active; callers must retain its buffers. */
@@ -104,6 +162,7 @@ static void ahci_register_device(hba_mem_t *hba, int port_no)
     d->port_no = port_no;
     spin_lock_init(&d->lock);
     INIT_LIST_HEAD(&d->req_queue);
+    INIT_LIST_HEAD(&d->completed);
     for (uint32_t i = 0; i < 32; i++)
     {
         d->active[i] = NULL;
@@ -116,8 +175,15 @@ static void ahci_register_device(hba_mem_t *hba, int port_no)
     }
     hba->ports[port_no].serr = UINT32_MAX;
     hba->ports[port_no].is = UINT32_MAX;
+    hba_prdt_entry_t identify_prdt[AHCI_PRDT_ENTRIES];
+    uint16_t identify_prdtl;
+    if (ahci_prepare_prdt(identify_prdt, &identify_prdtl, &d->identify, 1,
+                          512, (uint64_t)vir_ptable4)) {
+        ahci_discard_device(d);
+        return;
+    }
     if (ahci_send(d->port, 0, 1, &d->identify, COMMAND_IDENTIFY, 512, 0,
-                  (uint64_t)vir_ptable4) || ahci_wait_identify(d->port)) {
+                  identify_prdt, identify_prdtl) || ahci_wait_identify(d->port)) {
         wb_printf("[ AHCI  ] port %d IDENTIFY failed\n", port_no);
         ahci_discard_device(d);
         return;
@@ -193,6 +259,7 @@ void ahci_kernel_thread(void) {
             void *retired_pages[3] = {0};
 
             spin_lock(&dev->lock);
+            ahci_wake_completed_locked(dev);
 
             if (dev->failed) {
                 /* A stop can finish after the bounded recovery poll. Keep
@@ -263,60 +330,111 @@ void ahci_kernel_thread(void) {
             if (direct_status)
                 dev->port->is = direct_status;
 
-            // 检查完成
-            for (int s = 0; s < 32; s++) {
-                ahci_request_t *req = dev->active[s];
-                if (!req) continue;
-                if (!(issued & (1U << s))) {
-                    dev->active[s] = NULL;
-                    ahci_finish_request(req, 0);
-                }
-            }
-
-            /* A flush is a queue barrier: earlier writes must complete,
-             * and later requests cannot run until its completion. */
-            bool flush_active = false;
-            for (int s = 0; s < 32; s++)
-                if (dev->active[s] && dev->active[s]->flush)
-                    flush_active = true;
-            // 启动新请求
-            for (int s = 0; s < 32 && !flush_active; s++) {
-                if (dev->active[s]) continue;
-                if (list_empty(&dev->req_queue)) break;
-                
-                list_head_t *first = dev->req_queue.next;
-                ahci_request_t *req = container_of(first, ahci_request_t, list);
-                if (req->flush) {
-                    bool busy = false;
-                    for (int other = 0; other < 32; other++)
-                        if (dev->active[other]) busy = true;
-                    if (busy) break;
-                }
-                list_del_init(first);
-                dev->active[s] = req;
-                req->slot = s;
-                bool is_flush = req->flush;
-                if (ahci_send(
-                    dev->port, req->lba, req->count, req->buffer,
-                    req->flush ? COMMAND_FLUSH_CACHE_EXT :
-                    req->write ?
-                        (dev->dma_supported ? COMMAND_WRITE_DMA_LBA48 :
-                                              COMMAND_WRITE_LBA48) :
-                        (dev->dma_supported ? COMMAND_READ_DMA_LBA48 :
-                                              COMMAND_READ_LBA48),
-                    req->flush ? 0 : dev->logical_sector_bytes, s, req->cr3
-                ) != 0) {
-                    dev->active[s] = NULL;
-                    ahci_finish_request(req, -1);
-                }
-                if (is_flush) break;
-            }
+            ahci_collect_completed_locked(dev, issued);
+            ahci_refill_locked(dev);
+            ahci_wake_completed_locked(dev);
             spin_unlock(&dev->lock);
         }
         if (ahci_mgr.poll_fallback)
             sys_yield();
         else
             irq_event_wait(&ahci_mgr.event, &seen);
+    }
+}
+
+/* Called with dev->lock held. PxCI can lag behind an active-slot update, so
+ * both the software owner and the HBA issue bits must say the slot is free. */
+static int ahci_available_slot(ahci_device_t *dev, bool flush)
+{
+    if (dev->failed ||
+        ((__atomic_load_n(&dev->pending_is, __ATOMIC_ACQUIRE) |
+          dev->port->is) & AHCI_PORT_FATAL_IS))
+        return -1;
+    uint32_t issued = dev->port->ci | dev->port->sact;
+    for (int s = 0; s < 32; s++) {
+        if (dev->active[s]) {
+            if (flush || dev->active[s]->flush)
+                return -1;
+        }
+    }
+    if (flush && issued)
+        return -1;
+    for (int s = 0; s < 32; s++)
+        if (!dev->active[s] && !(issued & (1U << s)))
+            return s;
+    return -1;
+}
+
+static int ahci_issue_locked(ahci_device_t *dev, ahci_request_t *req, int slot)
+{
+    uint8_t command = req->flush ? COMMAND_FLUSH_CACHE_EXT :
+        req->write ? (dev->dma_supported ? COMMAND_WRITE_DMA_LBA48 :
+                                           COMMAND_WRITE_LBA48) :
+                     (dev->dma_supported ? COMMAND_READ_DMA_LBA48 :
+                                           COMMAND_READ_LBA48);
+    req->slot = slot;
+    dev->active[slot] = req;
+    if (ahci_send(dev->port, req->lba, req->count, req->buffer, command,
+                  req->flush ? 0 : dev->logical_sector_bytes, slot,
+                  req->prdt, req->prdtl)) {
+        dev->active[slot] = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+static void ahci_collect_completed_locked(ahci_device_t *dev, uint32_t issued)
+{
+    for (int s = 0; s < 32; s++) {
+        ahci_request_t *req = dev->active[s];
+        if (!req || (issued & (1U << s))) continue;
+        dev->active[s] = NULL;
+        req->status = 0;
+        list_add_tail(&req->list, &dev->completed);
+    }
+}
+
+static void ahci_refill_locked(ahci_device_t *dev)
+{
+    /* Queue order is also the flush barrier: a flush waits for every earlier
+     * command, and later commands wait while the flush owns its slot. */
+    while (!list_empty(&dev->req_queue)) {
+        list_head_t *first = dev->req_queue.next;
+        ahci_request_t *req = container_of(first, ahci_request_t, list);
+        int slot = ahci_available_slot(dev, req->flush);
+        if (slot < 0) break;
+        list_del_init(first);
+        bool is_flush = req->flush;
+        if (ahci_issue_locked(dev, req, slot)) {
+            req->status = -1;
+            list_add_tail(&req->list, &dev->completed);
+        }
+        if (is_flush) break;
+    }
+}
+
+static void ahci_wake_completed_locked(ahci_device_t *dev)
+{
+    while (!list_empty(&dev->completed)) {
+        list_head_t *first = dev->completed.next;
+        list_del_init(first);
+        ahci_request_t *req = container_of(first, ahci_request_t, list);
+        ahci_finish_request(req, req->status);
+    }
+}
+
+static void ahci_wake_completed_irq_locked(ahci_device_t *dev)
+{
+    list_head_t *pos = dev->completed.next;
+    while (pos != &dev->completed) {
+        list_head_t *next = pos->next;
+        ahci_request_t *req = container_of(pos, ahci_request_t, list);
+        int status = req->status;
+        list_del_init(pos);
+        /* A successful wake can let the caller free req immediately. */
+        if (!ahci_finish_request_irq(req, status))
+            list_add_tail(pos, &dev->completed);
+        pos = next;
     }
 }
 
@@ -336,26 +454,54 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
     req->buffer = buf;
     req->write = write;
     req->flush = flush;
-    req->cr3 = get_current()->cr3;
     req->finished = 0;
     init_wait_queue(&req->wq);
-
-    // 将请求加入设备队列（受设备锁保护）
-    spin_lock(&dev->lock);
-    if (dev->failed) {
-        spin_unlock(&dev->lock);
+    INIT_LIST_HEAD(&req->list);
+    if (!flush && ahci_prepare_prdt(req->prdt, &req->prdtl, buf, count,
+                                    dev->logical_sector_bytes,
+                                    get_current()->cr3)) {
         kfree(req);
         return -1;
     }
-    spin_lock(&req->wq.lock);
-    list_add_tail(&req->list, &dev->req_queue);
-    spin_unlock(&dev->lock);
-    if (ahci_mgr.event_ready)
-        irq_event_signal(&ahci_mgr.event);
-    
-    sleep_on_locked(&req->wq);
 
+    /* The short issue path needs IRQ exclusion for its device lock. A fast
+     * completion may run before this caller reaches its wait queue. */
+    uint8_t intr = io_cli();
+    spin_lock(&dev->lock);
+    if (dev->failed) {
+        spin_unlock(&dev->lock);
+        io_set_intr(intr);
+        kfree(req);
+        return -1;
+    }
+    int slot = list_empty(&dev->req_queue) ?
+               ahci_available_slot(dev, flush) : -1;
+    bool queued = slot < 0;
+    if (queued)
+        list_add_tail(&req->list, &dev->req_queue);
+    else if (ahci_issue_locked(dev, req, slot)) {
+        spin_unlock(&dev->lock);
+        io_set_intr(intr);
+        kfree(req);
+        return -1;
+    }
+    spin_unlock(&dev->lock);
+    io_set_intr(intr);
+    if (queued && ahci_mgr.event_ready)
+        irq_event_signal(&ahci_mgr.event);
+
+    /* Completion sets finished while holding this same lock. If it ran
+     * before the waiter arrived, do not sleep. Otherwise scheduling releases
+     * the lock only after this task is on the wait list. */
+    uint8_t wait_intr = io_cli();
+    spin_lock(&req->wq.lock);
+    if (!req->finished)
+        sleep_on_locked(&req->wq);
+    else
+        spin_unlock(&req->wq.lock);
     int status = req->status;
+    io_set_intr(wait_intr);
+
     kfree(req);
     return status;
 }
@@ -508,16 +654,46 @@ static int stop_cmd(hba_port_t *port)
     return ahci_wait_cmd_clear(port, HBA_PxCMD_FR);
 }
 
+static int ahci_prepare_prdt(hba_prdt_entry_t *prdt, uint16_t *prdtl,
+                             void *buf, uint32_t count, uint32_t sector_bytes,
+                             uint64_t cr3)
+{
+    uint64_t remaining = (uint64_t)count * sector_bytes;
+    uint64_t addr = (uint64_t)buf;
+    if (!prdt || !prdtl || !buf || !count ||
+        (sector_bytes != 512 && sector_bytes != 4096) ||
+        remaining + (addr & 0xfff) > AHCI_PRDT_BYTES)
+        return -1;
+    memset(prdt, 0, AHCI_PRDT_ENTRIES * sizeof(*prdt));
+    uint16_t entries = 0;
+    while (remaining) {
+        uint32_t bytes = 4096 - (addr & 0xfff);
+        if (bytes > remaining)
+            bytes = remaining;
+        uint64_t phy = mem_linear2phy_get(addr, cr3);
+        prdt[entries].dba = (uint32_t)phy;
+        prdt[entries].dbau = (uint32_t)(phy >> 32);
+        prdt[entries].dbc = bytes - 1;
+        prdt[entries].i = 1;
+        addr += bytes;
+        remaining -= bytes;
+        entries++;
+    }
+    *prdtl = entries;
+    return 0;
+}
+
 int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf,
               uint8_t command, uint32_t sector_bytes, int slot,
-              uint64_t pml4_vir)
+              const hba_prdt_entry_t *prdt, uint16_t prdtl)
 {
     bool flush = command == COMMAND_FLUSH_CACHE_EXT;
     uint64_t remaining = (uint64_t)count * sector_bytes;
     uint64_t addr = (uint64_t)buf;
     if (slot < 0 || slot >= 32 ||
-        (flush ? (count || buf || sector_bytes) :
-         (!count || !buf || (command == COMMAND_IDENTIFY ?
+        (flush ? (count || buf || sector_bytes || prdtl) :
+         (!count || !buf || !prdt || !prdtl ||
+          prdtl > AHCI_PRDT_ENTRIES || (command == COMMAND_IDENTIFY ?
           sector_bytes != 512 :
           (sector_bytes != 512 && sector_bytes != 4096)) ||
           remaining + (addr & 0xfff) > AHCI_PRDT_BYTES)))
@@ -532,21 +708,9 @@ int ahci_send(hba_port_t *port, uint64_t lba48, uint32_t count, void *buf,
         cmdheader->w = 0;
     hba_cmd_tbl_t *cmdtbl = easy_phy2linear(cmdheader->ctba | ((uint64_t)cmdheader->ctbau << 32));
     memset(cmdtbl, 0, sizeof(hba_cmd_tbl_t));
-    uint16_t entries = 0;
-    while (remaining) {
-        uint32_t bytes = 4096 - (addr & 0xfff);
-        if (bytes > remaining)
-            bytes = remaining;
-        uint64_t phy = mem_linear2phy_get(addr, pml4_vir);
-        cmdtbl->prdt_entry[entries].dba = (uint32_t)phy;
-        cmdtbl->prdt_entry[entries].dbau = (uint32_t)(phy >> 32);
-        cmdtbl->prdt_entry[entries].dbc = bytes - 1;
-        cmdtbl->prdt_entry[entries].i = 1;
-        addr += bytes;
-        remaining -= bytes;
-        entries++;
-    }
-    cmdheader->prdtl = entries;
+    if (prdtl)
+        memcpy(cmdtbl->prdt_entry, prdt, prdtl * sizeof(*prdt));
+    cmdheader->prdtl = prdtl;
     // Setup command
     fis_reg_h2d_t *cmdfis = (fis_reg_h2d_t *)(&cmdtbl->cfis);
     cmdfis->fis_type = FIS_TYPE_REG_H2D;
