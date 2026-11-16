@@ -688,8 +688,12 @@ int net_set_config(const net_ipv4_config_t *user_config)
             }
         }
         spin_unlock(&udp_lock);
+        /* Broadcast fanout can put the same datagram in several queues.
+         * Each removed queue entry releases only its own reference; a
+         * concurrent reader may still own another reference. */
         for (unsigned i = 0; i < discarded_count; i++)
-            kfree(discarded[i]);
+            if (atomic_dec_and_test(&discarded[i]->refs))
+                kfree(discarded[i]);
     }
     return 0;
 }
