@@ -42,6 +42,9 @@
 #define ICMP_ERROR_INTERVAL_MS 100
 #define TCP_SOCKETS_MAX 8
 #define TCP_LISTEN_BACKLOG 4
+/* Four user writes can queue while ACKs free space; one socket retains at
+ * most 64 KiB, independently of the 16 KiB per-call limit. */
+#define TCP_TX_BUFFER_BYTES (4U * TCP_SEND_MAX)
 #define TCP_RECEIVE_BYTES 8192
 #define TCP_FIN 0x01
 #define TCP_SYN 0x02
@@ -2908,7 +2911,7 @@ static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
 /* One bounded network-thread send action. TCP packet reception may advance
  * the ACK/window under tcp_lock. Return 2 when all accepted bytes are
  * acknowledged, 1 after a segment, 0 while waiting, -1 on failure. */
-static int tcp_tx_step(tcp_socket_t *sock)
+static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
 {
     tcp_tx_state_t *tx = &sock->tx;
     spin_lock(&tcp_lock);
@@ -2925,6 +2928,19 @@ static int tcp_tx_step(tcp_socket_t *sock)
     sock->fast_retransmit_pending = 0;
     spin_unlock(&tcp_lock);
     if (dead) return -1;
+    /* Keep confirmed bytes from pinning the front of the bounded send
+     * buffer. tx_busy excludes concurrent appends while the network thread
+     * compacts it; snd_nxt and snd_una remain absolute sequence numbers. */
+    if (unacked != tx->base) {
+        size_t confirmed = (size_t)(unacked - tx->base);
+        if (confirmed > tx->sent || confirmed > tx->length)
+            return -1;
+        memmove(tx->data, tx->data + confirmed, tx->length - confirmed);
+        tx->base = unacked;
+        tx->length -= confirmed;
+        tx->sent -= confirmed;
+        *space_freed = true;
+    }
     if (unacked == tx->base + tx->length) return 2;
 
     uint64_t now = hpet_counter_now();
@@ -3132,7 +3148,7 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
             return (int)length;
         }
         if (!dead && sock->sending == 2 && !sock->tx_busy &&
-            sock->tx.length + length <= TCP_SEND_MAX) {
+            sock->tx.length + length <= TCP_TX_BUFFER_BYTES) {
             memcpy(sock->tx.data + sock->tx.length, data, length);
             sock->tx.length += length;
             if (urgent) {
@@ -3149,7 +3165,7 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
         spin_unlock(&tcp_lock);
         if (dead) break;
         if (need_buffer) {
-            buffer = kmalloc(TCP_SEND_MAX);
+            buffer = kmalloc(TCP_TX_BUFFER_BYTES);
             if (!buffer) break;
             continue;
         }
@@ -3336,8 +3352,9 @@ static void tcp_drain_accepted(void)
         spin_unlock(&tcp_lock);
 
         int step = 0;
+        bool space_freed = false;
         for (unsigned action = 0; action < 16; action++) {
-            step = tcp_tx_step(sock);
+            step = tcp_tx_step(sock, &space_freed);
             if (step != 1) break;
         }
         uint8_t *finished_data = NULL;
@@ -3356,7 +3373,8 @@ static void tcp_drain_accepted(void)
         }
         sock->tx_busy = 0;
         spin_unlock(&tcp_lock);
-        if (notify && tcp_event_ready) irq_event_signal(&tcp_event);
+        if ((notify || space_freed) && tcp_event_ready)
+            irq_event_signal(&tcp_event);
         if (finished_data) kfree(finished_data);
     }
 }
