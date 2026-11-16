@@ -1353,6 +1353,32 @@ static bool tcp_sack_find_lost(const tcp_socket_t *sock,
     return *length != 0;
 }
 
+/* Estimate bytes still in the network during SACK recovery. Scan backwards
+ * once: the number of SACK runs and bytes above each hole supplies IsLost,
+ * while the retransmit bitmap accounts for copies sent during recovery.
+ * Cumulative ACKs alone release the retained data. */
+static uint32_t tcp_sack_pipe(const tcp_socket_t *sock)
+{
+    const tcp_tx_state_t *tx = &sock->tx;
+    uint32_t pipe = 0, sacked_bytes = 0;
+    unsigned runs = 0;
+    bool in_sack_run = false;
+    for (uint32_t at = sock->snd_nxt; at != sock->snd_una;) {
+        at--;
+        if (tcp_tx_bit(tx->sack_bitmap, at)) {
+            sacked_bytes++;
+            if (!in_sack_run) runs++;
+            in_sack_run = true;
+            continue;
+        }
+        in_sack_run = false;
+        if (runs < 3 && sacked_bytes <= 2U * sock->remote_mss)
+            pipe++;
+        if (tcp_tx_bit(tx->retransmit_bitmap, at)) pipe++;
+    }
+    return pipe;
+}
+
 static bool tcp_unread_data(const tcp_socket_t *sock)
 {
     if (sock->rx_count) return true;
@@ -1918,6 +1944,12 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                     sock->cwnd = TCP_CWND_MAX;
                 sock->ca_acked = 0;
                 sock->fast_recovery = 1;
+                /* A new recovery round starts with no retransmissions in
+                 * its pipe estimate. Old SACK hints still describe data
+                 * above the cumulative ACK. */
+                if (sock->sack_permitted && sock->tx.retransmit_bitmap)
+                    memset(sock->tx.retransmit_bitmap, 0,
+                           TCP_TX_BITMAP_BYTES);
                 sock->fast_retransmit_pending = 1;
                 sock->fast_retransmit_forced = 1;
                 sock->rtt_pending = 0; /* Karn: no sample across retries. */
@@ -3356,8 +3388,22 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
         }
         if (piece > sock->remote_window - offset)
             piece = sock->remote_window - offset;
+        bool sack_recovery = sock->fast_recovery && sock->sack_permitted &&
+                             tx->sack_bitmap &&
+                             (int32_t)(tx->sack_highest - sock->snd_una) > 0;
+        if (sack_recovery && !force_retransmit &&
+            tcp_sack_pipe(sock) + piece > sock->ssthresh) {
+            spin_unlock(&tcp_lock);
+            return 0;
+        }
         if (tx->retransmit_bitmap)
             tcp_tx_bitmap_fill(tx->retransmit_bitmap, first, piece, true);
+        if (sack_recovery) {
+            uint32_t next_loss, next_length;
+            if (tcp_sack_find_lost(sock, &next_loss, &next_length) &&
+                tcp_sack_pipe(sock) + next_length <= sock->ssthresh)
+                sock->fast_retransmit_pending = 1;
+        }
         spin_unlock(&tcp_lock);
         if (tcp_send_range(sock, tx->data, first, first + piece,
                            (size_t)(first - tx->base))) return -1;
@@ -3422,24 +3468,37 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
         if (sock->state == TCP_ESTABLISHED ||
             sock->state == TCP_CLOSE_WAIT) {
             uint32_t flight = sock->snd_nxt - sock->snd_una;
-            /* The first two duplicate ACKs may clock out one new MSS each
-             * beyond cwnd, but never beyond the advertised receive window. */
-            uint32_t congestion_limit = sock->cwnd +
+            /* In SACK recovery, confirmed out-of-order bytes no longer use
+             * congestion credit. The peer's right window edge still uses
+             * cumulative ACKs, so new data must satisfy both budgets.
+             * Without SACK, Limited Transmit may exceed cwnd by two MSS. */
+            bool sack_recovery = sock->fast_recovery &&
+                                 sock->sack_permitted && tx->sack_bitmap &&
+                                 (int32_t)(tx->sack_highest -
+                                           sock->snd_una) > 0;
+            uint32_t congestion_limit = sack_recovery ? sock->ssthresh :
+                sock->cwnd +
                 (uint32_t)sock->limited_transmit * sock->remote_mss;
-            uint32_t limit = congestion_limit < sock->remote_window ?
-                             congestion_limit : sock->remote_window;
+            uint32_t congestion_used = sack_recovery ?
+                tcp_sack_pipe(sock) : flight;
+            uint32_t available = congestion_limit > congestion_used ?
+                                 congestion_limit - congestion_used : 0;
+            uint32_t receiver_available =
+                sock->remote_window > flight ? sock->remote_window - flight : 0;
+            if (available > receiver_available)
+                available = receiver_available;
             if (!flight && sock->last_data_activity_at &&
                 hpet_elapsed_ms(sock->last_data_activity_at,
                                 hpet_counter_now()) >=
                     (sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS)) {
                 uint32_t restart = tcp_initial_cwnd(sock->remote_mss);
                 if (sock->cwnd > restart) sock->cwnd = restart;
-                if (limit > sock->cwnd) limit = sock->cwnd;
+                if (available > sock->cwnd) available = sock->cwnd;
             }
-            if (limit > flight && sock->remote_mss) {
+            if (available && sock->remote_mss) {
                 piece = tx->length - tx->sent;
                 if (piece > sock->remote_mss) piece = sock->remote_mss;
-                if (piece > limit - flight) piece = limit - flight;
+                if (piece > available) piece = available;
                 /* Nagle: while older data is in flight, hold a short
                  * segment until it can be joined with subsequent writes.
                  * Full MSS segments and TCP_NODELAY bypass this gate. */
