@@ -28,8 +28,8 @@ $(eval $(call user_program,reboot,usr/base/reboot.c,os/reboot,base))
 $(eval $(call user_program,poweroff,usr/base/poweroff.c,os/poweroff,base))
 
 # Preset-specific installed data does not require relinking the commands.
-$(STAGE_P1)/os/etc/base-version: usr/base/Makefile $(PRESET_FILE) $(STAGE_READY)
+$(STAGE_SYSTEM)/os/etc/base-version: usr/base/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	@printf '%s\n' '$(BASE_VERSION)' > $@
 
-PACKAGE_INSTALLED += $(STAGE_P1)/os/etc/base-version
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/os/etc/base-version

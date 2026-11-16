@@ -104,6 +104,7 @@ static bool extract_root_uuid(const char *cmdline, size_t length, char *uuid_buf
     const size_t prefix_length = sizeof(prefix) - 1;
     if (!cmdline || !uuid_buf || capacity < ROOT_UUID_LENGTH + 1)
         return false;
+    bool found = false;
 
     for (size_t start = 0; start < length;) {
         while (start < length && is_separator(cmdline[start]))
@@ -118,7 +119,7 @@ static bool extract_root_uuid(const char *cmdline, size_t length, char *uuid_buf
                 if (cmdline[start + i] != prefix[i])
                     is_root = false;
             if (is_root) {
-                if (end - start != prefix_length + ROOT_UUID_LENGTH)
+                if (found || end - start != prefix_length + ROOT_UUID_LENGTH)
                     return false;
                 const char *uuid = cmdline + start + prefix_length;
                 for (size_t i = 0; i < ROOT_UUID_LENGTH; i++) {
@@ -133,12 +134,12 @@ static bool extract_root_uuid(const char *cmdline, size_t length, char *uuid_buf
                     uuid_buf[i] = uuid[i] >= 'A' && uuid[i] <= 'F'
                         ? uuid[i] - 'A' + 'a' : uuid[i];
                 uuid_buf[ROOT_UUID_LENGTH] = '\0';
-                return true;
+                found = true;
             }
         }
         start = end;
     }
-    return false;
+    return found;
 }
 
 void parse_cmd_line(MULTIBOOT_INFO *info) {

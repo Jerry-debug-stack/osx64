@@ -58,8 +58,8 @@ KERNEL_DIR := target/build/$(BUILD_CONFIG)/kernel
 USER_OBJ_DIR := target/build/$(BUILD_CONFIG)/usr/obj
 USER_PKG_DIR := target/build/$(BUILD_CONFIG)/usr/pkg
 STAGE_DIR := target/stage/$(BUILD_CONFIG)/$(PRESET)
-STAGE_P1 := $(STAGE_DIR)/p1
-STAGE_P2 := $(STAGE_DIR)/p2
+STAGE_BOOT := $(STAGE_DIR)/boot
+STAGE_SYSTEM := $(STAGE_DIR)/system
 STAGE_READY := $(STAGE_DIR)/.prepared
 IMAGE := target/images/$(BUILD_CONFIG)/$(PRESET)/hdd.img
 target_elf := $(KERNEL_DIR)/kernel.elf
@@ -78,8 +78,8 @@ PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
 
 $(STAGE_READY): usr/pkglist $(PRESET_FILE) $(PACKAGE_MAKEFILES) makefile
 	@rm -f -- $@
-	@rm -rf -- $(STAGE_P1) $(STAGE_P2)
-	@mkdir -p $(STAGE_P1) $(STAGE_P2)
+	@rm -rf -- $(STAGE_BOOT) $(STAGE_SYSTEM)
+	@mkdir -p $(STAGE_BOOT) $(STAGE_SYSTEM)
 	@touch $@
 
 $(KERNEL_OBJ_DIR)/boot.o: src/boot.asm include/pm.inc makefile
@@ -109,16 +109,16 @@ $(target_elf): $(KERNEL_OBJS) linker.ld $(KERNEL_SOURCES_MARKER)
 $(target_bin): $(target_elf)
 	$(objcopy) -O binary -S $< $@
 
-# Called from each selected package Makefile: name, C sources, p1 path, owner.
+# Called from each selected package Makefile: name, C sources, system path, owner.
 define user_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
 $(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS)
 	@mkdir -p $$(dir $$@)
 	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
-$(STAGE_P1)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
+$(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $$(dir $$@)
 	cp -- $$< $$@
-PACKAGE_INSTALLED += $(STAGE_P1)/$(3)
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(3)
 endef
 
 include $(PACKAGE_MAKEFILES)
@@ -126,28 +126,32 @@ include $(PACKAGE_MAKEFILES)
 ifneq ($(words $(PACKAGE_INSTALLED)),$(words $(sort $(PACKAGE_INSTALLED))))
 $(error Two packages install to the same path)
 endif
-ifneq ($(filter-out $(STAGE_P1)/% $(STAGE_P2)/%,$(PACKAGE_INSTALLED)),)
+ifneq ($(filter-out $(STAGE_SYSTEM)/%,$(PACKAGE_INSTALLED)),)
 $(error Package installation escapes the staged partitions)
 endif
 -include $(KERNEL_C_OBJS:.o=.d) $(PUB_OBJS:.o=.d) $(USER_OBJS:.o=.d)
 
-$(STAGE_P1)/boot/kernel.elf: $(target_elf) $(STAGE_READY)
+$(STAGE_BOOT)/kernel.elf: $(target_elf) $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 
-$(STAGE_P1)/boot/grub/grub.cfg: grub.cfg $(STAGE_READY)
+$(STAGE_BOOT)/grub/grub.cfg: grub.cfg $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 
-STAGED_FILES := $(STAGE_P1)/boot/kernel.elf $(STAGE_P1)/boot/grub/grub.cfg $(PACKAGE_INSTALLED)
+$(STAGE_BOOT)/osx64-boot.marker: $(STAGE_READY)
+	@printf 'osx64 boot partition\n' > $@
+
+STAGED_FILES := $(STAGE_BOOT)/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
+    $(STAGE_BOOT)/osx64-boot.marker $(PACKAGE_INSTALLED)
 
 # The PXE module overlays /root/os in RAM during development boots.
 USER_BOOT_BUNDLE := $(USER_PKG_DIR)/boot-bundle-$(PRESET).tar
 $(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(PRESET_FILE) $(STAGE_READY)
-	@test -z "$(filter-out $(STAGE_P1)/os/%,$(PACKAGE_INSTALLED))" || { \
-	  echo 'PXE user bundle currently supports only p1/os package files' >&2; exit 1; }
+	@test -z "$(filter-out $(STAGE_SYSTEM)/os/%,$(PACKAGE_INSTALLED))" || { \
+  echo 'PXE user bundle currently supports only system/os package files' >&2; exit 1; }
 	@mkdir -p $(dir $@)
-	tar --format=ustar -cf $@.tmp -C $(STAGE_P1) os
+	tar --format=ustar -cf $@.tmp -C $(STAGE_SYSTEM) os
 	mv -- $@.tmp $@
 
 .PHONY: user-bundle pxe-stage
@@ -160,7 +164,7 @@ pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) $(PXE_SOURCE_CONFIG) pxe_stage.sh
 
 $(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
 	@mkdir -p $(dir $@)
-	bash ./makeiso.sh $(STAGE_P1) $(STAGE_P2) $@
+	bash ./makeiso.sh $(STAGE_BOOT) $(STAGE_SYSTEM) $@
 
 all: $(target_bin) $(img)
 
