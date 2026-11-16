@@ -25,7 +25,7 @@ int main(char *argv[])
         else if (result == -4)
             printf("resolve: name does not exist\n");
         else if (result == -5)
-            printf("resolve: response truncated; TCP DNS unavailable\n");
+            printf("resolve: DNS response remains truncated\n");
         else
             printf("resolve: lookup failed (%d)\n", result);
         exit(1);
