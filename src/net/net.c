@@ -54,6 +54,8 @@
 #define TCP_SWS_OVERRIDE_MS 200
 #define TCP_RX_UPDATE_THRESHOLD TCP_MSS_MAX
 #define TCP_DATA_FAILURE_MS 120000
+#define TCP_SYN_FAILURE_MS 180000
+#define TCP_CONNECT_CALL_MAX_MS 300000
 #define TCP_TIME_WAIT_MS 240000
 #define TCP_TIME_WAIT_SLOTS 512
 
@@ -1420,6 +1422,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         } else if ((flags & (TCP_SYN | TCP_ACK | TCP_RST)) ==
                    (TCP_SYN | TCP_ACK) && ack == sock->snd_nxt) {
             sock->snd_una = ack;
+            sock->rto_retries = 0;
             if (sock->rtt_pending &&
                 (int32_t)(ack - sock->rtt_seq) >= 0)
                 tcp_rto_sample(sock, hpet_counter_now());
@@ -2549,7 +2552,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     task->last_connect_error_valid = 0;
     if (!active_device || !user_buffer_accessible(task->cr3, user_peer,
                               sizeof(*user_peer), false) ||
-        !timeout_ms || timeout_ms > 10000) return -1;
+        !timeout_ms || timeout_ms > TCP_CONNECT_CALL_MAX_MS) return -1;
     udp_peer_t peer = *user_peer;
     if (!peer.port || peer.reserved) return -1;
     uint32_t generation, hop;
@@ -2641,6 +2644,9 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             if (icmp_failed) failure = NET_ERR_ICMP;
             goto failed;
         }
+        uint64_t elapsed = hpet_elapsed_ms(started, hpet_counter_now());
+        if (elapsed >= timeout_ms || elapsed >= TCP_SYN_FAILURE_MS)
+            break;
         if (current_generation != generation ||
             send_data_frame(frame, bytes, generation))
             break;
@@ -2663,20 +2669,29 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
                 goto failed;
             }
             uint64_t now = hpet_counter_now();
-            if (hpet_elapsed_ms(started, now) >= timeout_ms ||
+            uint64_t waited_ms = hpet_elapsed_ms(started, now);
+            if (waited_ms >= timeout_ms ||
+                waited_ms >= TCP_SYN_FAILURE_MS ||
                 hpet_elapsed_ms(sent, now) >= rto) break;
             tcp_wait_for_change(&seen);
         }
-        if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
+        elapsed = hpet_elapsed_ms(started, hpet_counter_now());
+        if (elapsed >= timeout_ms || elapsed >= TCP_SYN_FAILURE_MS)
             break;
+        bool advise = false;
         spin_lock(&tcp_lock);
         if (sock->state == TCP_SYN_SENT) {
             tcp_rto_backoff(sock);
+            if (sock->rto_retries != UINT32_MAX) sock->rto_retries++;
+            advise = sock->rto_retries == 3;
+            if (advise && sock->r1_warnings != UINT32_MAX)
+                sock->r1_warnings++;
             sock->syn_retransmitted = 1;
             rto = sock->rto_ms;
             retransmitted = true;
         }
         spin_unlock(&tcp_lock);
+        if (advise) route_negative_advice(peer.ip, generation);
     }
 failed:
     if (failure == NET_ERR_ICMP) {

@@ -80,6 +80,8 @@ int net_get_error(int fd, net_icmp_error_t *error);
 int net_get_info(net_interface_info_t *info);
 int net_set_config(const net_ipv4_config_t *config);
 int net_probe_address(uint32_t address, uint32_t netmask);
+/* The caller may wait up to 300000 ms. A timeout below the kernel's
+ * 180000 ms SYN failure deadline is an explicit early give-up. */
 int tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
 int tcp_listen(uint16_t port);
 int tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
