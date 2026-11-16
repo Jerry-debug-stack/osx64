@@ -65,6 +65,9 @@ int clock_gettime(utimespec_t *u);
 /* Elapsed-time deadlines use this clock; wall-time corrections do not move it. */
 int clock_getmonotonic(utimespec_t *u);
 int clock_settime(const utimespec_t *u);
+/* Returns 1..256 bytes, 0 for an empty request, or -1 if unavailable.
+ * Call again to fill larger buffers; no weak fallback is used. */
+int getrandom(void *buffer, size_t length);
 int sleep_ms(uint32_t milliseconds);
 int pipe(int pipe[2]);
 int fstat(int fd, stat_t *stat);

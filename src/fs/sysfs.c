@@ -434,6 +434,18 @@ int sysfs_populate_boot_info(void)
     if (!sysfs_add_text_locked(cpu, "model", number)) goto out;
     sysfs_decimal(number, stepping);
     if (!sysfs_add_text_locked(cpu, "stepping", number)) goto out;
+    uint64_t a, b, c, d;
+    cpuid(1, &a, &b, &c, &d);
+    sysfs_decimal(number, !!(c & (1ULL << 30)));
+    if (!sysfs_add_text_locked(cpu, "rdrand", number)) goto out;
+    cpuid(0, &a, &b, &c, &d);
+    if (a >= 7) {
+        cpuid(7, &a, &b, &c, &d);
+        sysfs_decimal(number, !!(b & (1ULL << 18)));
+    } else {
+        sysfs_decimal(number, 0);
+    }
+    if (!sysfs_add_text_locked(cpu, "rdseed", number)) goto out;
     for (uint32_t i = 0; i < cpus->total_num; i++) {
         sysfs_decimal(number, i);
         number[strlen(number) - 1] = '\0';

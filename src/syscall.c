@@ -40,6 +40,7 @@ int sys_reboot(int cmd);
 int sys_clock_gettime(void *addr);
 int sys_clock_getmonotonic(void *addr);
 int sys_clock_settime(const void *addr);
+int sys_getrandom(void *user, size_t requested);
 int sys_sleep_ms(uint32_t milliseconds);
 int sys_pipe(int pipe[2]);
 int sys_fstat(int fd, stat_t *stat);
@@ -341,4 +342,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     sys_tty_setpgrp,
     sys_clock_getmonotonic,
     sys_clock_settime,
+    sys_getrandom,
 };

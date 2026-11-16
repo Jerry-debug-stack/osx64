@@ -30,6 +30,7 @@ global reboot
 global clock_gettime
 global clock_getmonotonic
 global clock_settime
+global getrandom
 global pipe
 global fstat
 global uuid_config
@@ -277,6 +278,11 @@ section .text
 
     clock_settime:
         mov rax,70
+        int 0x80
+        ret
+
+    getrandom:
+        mov rax,71
         int 0x80
         ret
     
