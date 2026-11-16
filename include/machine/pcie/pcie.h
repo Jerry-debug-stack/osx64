@@ -27,9 +27,10 @@ uint32_t read_pcie(uint32_t addr);
 #define PCI_CMD_INTX_DISABLE 0x0400
 #define PCI_CMD_SERR_ENABLE 0x0100  // SERR# 使能
 
-/* One fixed-delivery MSI on the BSP, using the existing IRQ 16..23 stubs.
- * Returns the IRQ index, or -1 when this function has no MSI capability. */
-int pci_enable_msi(uint32_t pci_addr, void (*handler)(void));
+/* One fixed-delivery MSI, using a vector from the separate MSI pool.
+ * Returns the IDT vector, or -1 when this function has no MSI capability. */
+int pci_enable_msi(uint32_t pci_addr, void (*handler)(void),
+                   uint32_t target_cpu);
 
 /// @brief |31-24 Class Code|23-16 Sub Class|15-8 Prog IF|7-0 Revision ID|
 #define CLASSCODE_SUBCLASS_PROGIF_REVISIONID 0x8

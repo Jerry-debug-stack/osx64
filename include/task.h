@@ -98,6 +98,8 @@ bool try_put_to_ready_list_first_irq(pcb_t *task);
 
 int kernel_thread_default(char *name, void *addr,void *arg);
 int kernel_thread_link_init(char *name, void *addr,void *arg);
+int kernel_thread_link_init_on_cpu(char *name, void *addr, void *arg,
+                                   uint32_t cpu);
 
 int sys_waitpid(int pid, int *status);
 /* Returns 0 while a matching child still runs, -1 if none exists. */

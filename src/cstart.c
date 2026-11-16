@@ -86,9 +86,11 @@ void init(void){
     usb_scan_init();
     enumerate_pcie_devices();
 
-    kernel_thread_link_init("ahci",ahci_kernel_thread,NULL);
+    kernel_thread_link_init_on_cpu("ahci", ahci_kernel_thread, NULL,
+                                   irq_cpu_for_device(IRQ_DEVICE_AHCI));
     /* DHCP must receive broadcasts before the interface has an address. */
-    kernel_thread_link_init("net",net_poll_thread,NULL);
+    kernel_thread_link_init_on_cpu("net", net_poll_thread, NULL,
+                                   irq_cpu_for_device(IRQ_DEVICE_NET));
     kernel_thread_link_init("uhci",uhci_kernel_thread,NULL);
     kernel_thread_link_init("ehci",ehci_kernel_thread,NULL);
     

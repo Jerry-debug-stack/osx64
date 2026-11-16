@@ -563,6 +563,13 @@ int kernel_thread_link_init(char *name, void *addr,void *arg){
     return new->pid;
 }
 
+int kernel_thread_link_init_on_cpu(char *name, void *addr, void *arg,
+                                   uint32_t cpu)
+{
+    pcb_t *new = kernel_thread(name, addr, pcb_of_init, cpu, arg);
+    return new->pid;
+}
+
 #include "lib/elf.h"
 _Noreturn void asm_execv_out(uint64_t a,uint64_t b,uint64_t c,uint64_t d,
                              uint64_t e);

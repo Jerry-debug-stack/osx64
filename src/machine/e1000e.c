@@ -432,13 +432,15 @@ int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
     nic.netdev.link_up = e1000e_link_up;
     if (net_register_device(&nic.netdev))
         goto fail_dma;
-    int irq = pci_enable_msi(pci, e1000e_irq);
+    uint32_t target_cpu = irq_cpu_for_device(IRQ_DEVICE_NET);
+    int irq = pci_enable_msi(pci, e1000e_irq, target_cpu);
     if (irq >= 0) {
         (void)reg_read(&nic, REG_ICR);
         nic.netdev.irq_driven = 1;
         reg_write(&nic, REG_IMS, E1000E_RX_IRQS);
         (void)reg_read(&nic, REG_IMS);
-        wb_printf("[ E1000E] MSI IRQ %d, event-driven RX\n", irq);
+        wb_printf("[ E1000E] MSI vector %#x CPU %u, event-driven RX\n",
+                  irq, target_cpu);
     } else {
         wb_printf("[ E1000E] MSI unavailable; polling fallback\n");
     }

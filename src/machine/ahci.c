@@ -228,8 +228,9 @@ void *init_ahci_disk(int pcie_addr)
     }
     if (ahci_hba_count < sizeof(ahci_hbas) / sizeof(ahci_hbas[0])) {
         ahci_hbas[ahci_hba_count++] = hbamem;
+        uint32_t target_cpu = irq_cpu_for_device(IRQ_DEVICE_AHCI);
         int irq = ahci_mgr.event_ready ?
-                  pci_enable_msi(pcie_addr, ahci_irq) : -1;
+                  pci_enable_msi(pcie_addr, ahci_irq, target_cpu) : -1;
         if (irq >= 0) {
             hbamem->is = UINT32_MAX;
             for (int i = 0; i < ahci_mgr.count; i++) {
@@ -240,7 +241,8 @@ void *init_ahci_disk(int pcie_addr)
                                 (dev->dma_supported ? 0 : AHCI_PORT_PIO_IRQ);
             }
             hbamem->ghc |= 1U << 1;
-            wb_printf("[ AHCI  ] MSI IRQ %d, event-driven completion\n", irq);
+            wb_printf("[ AHCI  ] MSI vector %#x CPU %u, event-driven completion\n",
+                      irq, target_cpu);
         } else {
             ahci_mgr.poll_fallback = 1;
             wb_printf("[ AHCI  ] MSI unavailable; polling fallback\n");

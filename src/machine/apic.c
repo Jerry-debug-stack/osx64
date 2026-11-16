@@ -15,6 +15,15 @@ uint8_t bsp_apic_id(void)
     return (uint8_t)IoAPIC.BspApicId;
 }
 
+uint32_t irq_cpu_for_device(enum irq_device_role role)
+{
+    if (role == IRQ_DEVICE_AHCI && cpus->total_num >= 2)
+        return 1;
+    if (role == IRQ_DEVICE_NET && cpus->total_num >= 3)
+        return 2;
+    return 0;
+}
+
 static volatile uint32_t *current_local_apic(void)
 {
     return cpus->items[get_logic_cpu_id()].local_apic;
@@ -26,7 +35,7 @@ static void default_intr_soft(void);
 static void write_io_apic(uint64_t Register, uint64_t Data);
 static uint64_t read_io_apic(uint64_t Register);
 
-uint64_t intr_handler[IO_APIC_IRQ_COUNT];
+uint64_t intr_handler[IRQ_HANDLER_COUNT];
 
 uint64_t local_apic_physical_address(void) {
     uint64_t msr_value;
@@ -91,13 +100,13 @@ void init_apic_bsp(void)
         wb_printf("[ PANIC ] invalid IO APIC RTE count: %lu\n", IoAPIC.RTENumber);
         halt();
     }
+    for (unsigned i = 0; i < IRQ_HANDLER_COUNT; i++)
+        intr_handler[i] = (uint64_t)default_intr_soft;
     for (uint64_t i = 0; i < IoAPIC.RTENumber; i++) {
         write_io_apic(IO_APIC_REDIRECTION_TABLE_HIGH(i), IoAPIC.BspApicId << 24);
         // Only the first 24 IRQs have IDT stubs; mask every other RTE as well.
         write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(i), LVT_MASKED |
             (i < IO_APIC_IRQ_COUNT ? 0x20 + i : 0x20));
-        if (i < IO_APIC_IRQ_COUNT)
-            intr_handler[i] = (uint64_t)default_intr_soft;
     }
     /* 对时钟的初始化，直接通过ioapic进行广播 */
     write_io_apic(IO_APIC_REDIRECTION_TABLE_HIGH(2),0xff000000);
@@ -109,11 +118,18 @@ void init_apic_bsp(void)
 /// @param addr 处理程序地址
 void set_handler(uint64_t irq, uint64_t addr)
 {
-    /* MSI vectors use the same IDT stubs but do not consume an IOAPIC RTE. */
-    if (irq < IO_APIC_IRQ_COUNT &&
-        (irq >= 16 || irq < IoAPIC.RTENumber)){
+    if (irq < IO_APIC_IRQ_COUNT && irq < IoAPIC.RTENumber){
         intr_handler[irq] = addr;   
     }
+}
+
+int set_msi_handler(uint8_t vector, uint64_t addr)
+{
+    if (vector < MSI_VECTOR_FIRST ||
+        vector >= MSI_VECTOR_FIRST + MSI_VECTOR_COUNT || !addr)
+        return -1;
+    intr_handler[vector - IRQ_VECTOR_BASE] = addr;
+    return 0;
 }
 
 /// @brief 不允许某中断

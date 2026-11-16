@@ -14,9 +14,21 @@ void init_apic_ap(void);
 void init_apic_bsp(void);
 void init_ap(void);
 void set_handler(uint64_t irq, uint64_t addr);
+int set_msi_handler(uint8_t vector, uint64_t addr);
 void disable_irq(uint16_t irq);
 void enable_irq(uint16_t irq);
 void set_EOI(void);
+
+enum irq_device_role {
+    IRQ_DEVICE_AHCI,
+    IRQ_DEVICE_NET,
+};
+uint32_t irq_cpu_for_device(enum irq_device_role role);
+
+#define IRQ_VECTOR_BASE 0x20
+#define MSI_VECTOR_FIRST 0x40
+#define MSI_VECTOR_COUNT 64
+#define IRQ_HANDLER_COUNT (MSI_VECTOR_FIRST + MSI_VECTOR_COUNT - IRQ_VECTOR_BASE)
 
 #define LocalAPICId 8
 #define LocalAPICVersion 12

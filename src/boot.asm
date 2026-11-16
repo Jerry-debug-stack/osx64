@@ -15,6 +15,7 @@ global DoubleFault,CoprocessorSegmentOverRun,InvalidTSS,SegmentNotPresent,Genera
 global AlignmentCheck,MachineCheck,SIMDException,VirtualizationException,StackSegmentFault,Divide_Error
 global intr0,intr1,intr2,intr3,intr4,intr5,intr6,intr7,intr8,intr9,intr10,intr11,intr12,intr13,intr14,intr15,intr16,intr17,intr18,intr19,intr20,intr21,intr22,intr23
 global intr2_bsp
+global msi_intr_stubs:data
 global syscall_enter
 global task_switch_unlock,task_switch_double_unlock,asm_task_start,asm_task_start_go_out,asm_execv_out,asm_fork_child_back
 
@@ -222,7 +223,7 @@ section .text64high
     %endmacro
     %macro intr 1
         irq_err_save
-        call [rel intr_handler + %1 * 8]
+        call [rel intr_handler + (%1) * 8]
         go_out
     %endmacro
     %macro save 0
@@ -436,11 +437,28 @@ section .text64high
     intr22:intr 22
     align 16
     intr23:intr 23
+    %assign msi_index 0
+    %rep 64
+        align 16
+        msi_intr_%+msi_index:
+            intr (32 + msi_index)
+        %assign msi_index msi_index + 1
+    %endrep
     align 16
     intr2_bsp :
         save
         call timer_intr_soft_bsp
         go_out
+
+section .rodata
+    align 8
+    msi_intr_stubs:
+    %assign msi_index 0
+    %rep 64
+        dq msi_intr_%+msi_index
+        %assign msi_index msi_index + 1
+    %endrep
+section .text64high
 
     load_protect:
         lgdt [rdi]
