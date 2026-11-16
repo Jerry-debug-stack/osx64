@@ -15,6 +15,8 @@
 #define TCP_SOCKETS_MAX 32
 #define TCP_LISTEN_BACKLOG 16
 #define TCP_TX_BUFFER_BYTES (16U * TCP_SEND_MAX)
+/* One bit per retained byte for SACK and one for recovery retransmissions. */
+#define TCP_TX_BITMAP_BYTES (TCP_TX_BUFFER_BYTES / 8U)
 #define TCP_RECEIVE_BYTES 131072U
 #define TCP_FIN_WAIT2_SLOTS 128
 #define TCP_TIME_WAIT_SLOTS 512

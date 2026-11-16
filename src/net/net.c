@@ -58,6 +58,9 @@
 #define TCP_FIN_WAIT2_ORPHAN_MS 60000
 #define TCP_TIME_WAIT_MS 240000
 
+_Static_assert((TCP_TX_BUFFER_BYTES & (TCP_TX_BUFFER_BYTES - 1U)) == 0,
+               "TCP send buffer must be a power of two for SACK indexing");
+
 static net_device_t *active_device;
 static irq_event_t net_event;
 static uint8_t net_event_ready;
@@ -140,8 +143,9 @@ typedef enum tcp_state {
 
 typedef struct tcp_tx_state {
     uint8_t *data;
+    uint8_t *sack_bitmap, *retransmit_bitmap;
     size_t length, sent;
-    uint32_t base, observed_una, probe_interval;
+    uint32_t base, observed_una, probe_interval, sack_highest;
     uint64_t timer_started, zero_window_started, sws_started;
     uint64_t last_progress_at, last_reply_at;
 } tcp_tx_state_t;
@@ -174,6 +178,7 @@ typedef struct tcp_socket {
     uint8_t sack_permitted;
     uint8_t duplicate_acks, limited_transmit, fast_recovery;
     uint8_t fast_retransmit_pending;
+    uint8_t fast_retransmit_forced;
     net_icmp_error_t last_error;
     /* Preallocated so packet reception never allocates under tcp_lock. */
     struct tcp_socket *pending[TCP_LISTEN_BACKLOG];
@@ -286,6 +291,42 @@ static uint16_t tcp_checksum(uint32_t source, uint32_t destination,
     return (uint16_t)~sum;
 }
 
+static bool tcp_tx_bit(const uint8_t *bitmap, uint32_t sequence)
+{
+    uint32_t bit = sequence & (TCP_TX_BUFFER_BYTES - 1U);
+    return (bitmap[bit >> 3] & (1U << (bit & 7))) != 0;
+}
+
+static void tcp_tx_bitmap_fill(uint8_t *bitmap, uint32_t sequence,
+                               size_t length, bool value)
+{
+    while (length && (sequence & 7U)) {
+        uint32_t bit = sequence & (TCP_TX_BUFFER_BYTES - 1U);
+        uint8_t mask = 1U << (bit & 7);
+        if (value) bitmap[bit >> 3] |= mask;
+        else bitmap[bit >> 3] &= (uint8_t)~mask;
+        sequence++;
+        length--;
+    }
+    while (length >= 8) {
+        size_t at = (sequence & (TCP_TX_BUFFER_BYTES - 1U)) >> 3;
+        size_t bytes = length >> 3;
+        if (bytes > TCP_TX_BITMAP_BYTES - at)
+            bytes = TCP_TX_BITMAP_BYTES - at;
+        memset(bitmap + at, value ? 0xff : 0, bytes);
+        sequence += (uint32_t)(bytes << 3);
+        length -= bytes << 3;
+    }
+    while (length) {
+        uint32_t bit = sequence & (TCP_TX_BUFFER_BYTES - 1U);
+        uint8_t mask = 1U << (bit & 7);
+        if (value) bitmap[bit >> 3] |= mask;
+        else bitmap[bit >> 3] &= (uint8_t)~mask;
+        sequence++;
+        length--;
+    }
+}
+
 /* All fields are protected by tcp_lock. One original transmission is timed
  * per flight; a retransmission cancels its ambiguous sample (Karn's rule). */
 static void tcp_rto_sample(tcp_socket_t *sock, uint64_t now)
@@ -318,6 +359,14 @@ static void tcp_rto_backoff(tcp_socket_t *sock)
     sock->limited_transmit = 0;
     sock->fast_recovery = 0;
     sock->fast_retransmit_pending = 0;
+    sock->fast_retransmit_forced = 0;
+    /* A receiver may renege on a SACK. After an RTO, trust only cumulative
+     * ACKs and rebuild the scoreboard from new SACK options. */
+    if (sock->tx.sack_bitmap) {
+        memset(sock->tx.sack_bitmap, 0, TCP_TX_BITMAP_BYTES);
+        memset(sock->tx.retransmit_bitmap, 0, TCP_TX_BITMAP_BYTES);
+        sock->tx.sack_highest = sock->snd_una;
+    }
     uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
     sock->rto_ms = rto >= TCP_RTO_MAX_MS / 2 ?
                    TCP_RTO_MAX_MS : rto * 2;
@@ -1190,6 +1239,81 @@ static size_t tcp_sack_ack_frame(uint8_t *frame, const tcp_socket_t *sock)
     return 14 + 20 + header_bytes;
 }
 
+/* Incoming SACK blocks are hints. Ignore any range outside the bytes we
+ * retained and sent; only cumulative ACKs release the send buffer. */
+static void tcp_sack_update(tcp_socket_t *sock, const uint8_t *tcp,
+                            size_t header_bytes, uint32_t ack)
+{
+    tcp_tx_state_t *tx = &sock->tx;
+    if (!sock->sack_permitted || !sock->sending || !tx->sack_bitmap)
+        return;
+    for (size_t at = 20; at < header_bytes;) {
+        uint8_t kind = tcp[at];
+        if (!kind) break;
+        if (kind == 1) { at++; continue; }
+        if (at + 2 > header_bytes) break;
+        uint8_t length = tcp[at + 1];
+        if (length < 2 || at + length > header_bytes) break;
+        if (kind == TCP_OPT_SACK && length >= 10 &&
+            (length - 2) % 8 == 0) {
+            for (size_t offset = 2; offset < length; offset += 8) {
+                uint32_t left = be32(tcp + at + offset);
+                uint32_t right = be32(tcp + at + offset + 4);
+                if ((int32_t)(left - ack) < 0 ||
+                    (int32_t)(right - left) <= 0 ||
+                    (int32_t)(right - sock->snd_nxt) > 0 ||
+                    right - left > TCP_TX_BUFFER_BYTES)
+                    continue;
+                tcp_tx_bitmap_fill(tx->sack_bitmap, left, right - left, true);
+                if ((int32_t)(right - tx->sack_highest) > 0)
+                    tx->sack_highest = right;
+            }
+        }
+        at += length;
+    }
+}
+
+/* RFC 6675's loss evidence: three discontiguous SACK ranges above a hole,
+ * or more than two MSS worth of SACKed bytes. The retransmit bitmap prevents
+ * one recovery round from repeatedly choosing the same hole. */
+static bool tcp_sack_find_lost(const tcp_socket_t *sock,
+                               uint32_t *first, uint32_t *length)
+{
+    const tcp_tx_state_t *tx = &sock->tx;
+    if (!sock->sack_permitted || !tx->sack_bitmap || !sock->remote_mss)
+        return false;
+    uint32_t high = tx->sack_highest;
+    if ((int32_t)(high - sock->snd_una) <= 0) return false;
+    uint32_t candidate = sock->snd_una;
+    while ((int32_t)(high - candidate) > 0 &&
+           (tcp_tx_bit(tx->sack_bitmap, candidate) ||
+            tcp_tx_bit(tx->retransmit_bitmap, candidate)))
+        candidate++;
+    if ((int32_t)(high - candidate) <= 0) return false;
+    unsigned runs = 0;
+    uint32_t sacked_bytes = 0;
+    bool in_run = false;
+    for (uint32_t at = candidate + 1; (int32_t)(high - at) > 0; at++) {
+        bool sacked = tcp_tx_bit(tx->sack_bitmap, at);
+        if (sacked) {
+            sacked_bytes++;
+            if (!in_run) runs++;
+        }
+        in_run = sacked;
+        if (runs >= 3 || sacked_bytes > 2U * sock->remote_mss) break;
+    }
+    if (runs < 3 && sacked_bytes <= 2U * sock->remote_mss)
+        return false;
+    uint32_t end = candidate;
+    while ((int32_t)(high - end) > 0 && end - candidate < sock->remote_mss &&
+           !tcp_tx_bit(tx->sack_bitmap, end) &&
+           !tcp_tx_bit(tx->retransmit_bitmap, end))
+        end++;
+    *first = candidate;
+    *length = end - candidate;
+    return *length != 0;
+}
+
 static bool tcp_unread_data(const tcp_socket_t *sock)
 {
     if (sock->rx_count) return true;
@@ -1727,6 +1851,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         if (sock->sending)
             sock->tx.last_reply_at = hpet_counter_now();
         uint32_t previous = sock->snd_una;
+        tcp_sack_update(sock, tcp, tcp_header, ack);
         uint32_t advertised_window =
             (uint32_t)be16(tcp + 14) << sock->send_window_scale;
         /* A window update, a data-bearing ACK, or an ACK with no flight is
@@ -1755,6 +1880,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                 sock->ca_acked = 0;
                 sock->fast_recovery = 1;
                 sock->fast_retransmit_pending = 1;
+                sock->fast_retransmit_forced = 1;
                 sock->rtt_pending = 0; /* Karn: no sample across retries. */
             } else if (sock->fast_recovery &&
                        sock->cwnd < TCP_CWND_MAX) {
@@ -1785,6 +1911,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                                  sock->ssthresh : minimum;
                     sock->fast_recovery = 0;
                     sock->fast_retransmit_pending = 0;
+                    sock->fast_retransmit_forced = 0;
                     sock->ca_acked = 0;
                 } else {
                     uint32_t newly_acked = ack - previous;
@@ -1795,6 +1922,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                     sock->cwnd = reduced > sock->remote_mss ?
                                  reduced : sock->remote_mss;
                     sock->fast_retransmit_pending = 1;
+                    sock->fast_retransmit_forced = 1;
                 }
             } else {
                 tcp_cwnd_acked(sock, ack - previous);
@@ -1814,6 +1942,12 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         }
         if (sock->state == TCP_FIN_WAIT && ack == sock->snd_nxt)
             sock->fin_acked = 1;
+        if (sock->fast_recovery && sock->sack_permitted &&
+            !sock->fast_retransmit_pending) {
+            uint32_t first, length;
+            if (tcp_sack_find_lost(sock, &first, &length))
+                sock->fast_retransmit_pending = 1;
+        }
     }
     if ((flags & TCP_URG) && be16(tcp + 18)) {
         uint32_t end = seq + be16(tcp + 18);
@@ -2632,6 +2766,8 @@ static int tcp_release(inode_t *inode, file_t *file)
         if (!busy) {
             tx_data = sock->tx.data;
             sock->tx.data = NULL;
+            sock->tx.sack_bitmap = NULL;
+            sock->tx.retransmit_bitmap = NULL;
             sock->sending = 0;
         }
         spin_unlock(&tcp_lock);
@@ -3098,7 +3234,9 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
     uint32_t failure_ms = sock->data_failure_ms;
     uint64_t last_reply_at = tx->last_reply_at;
     bool fast_retransmit = sock->fast_retransmit_pending;
+    bool force_retransmit = sock->fast_retransmit_forced;
     sock->fast_retransmit_pending = 0;
+    sock->fast_retransmit_forced = 0;
     spin_unlock(&tcp_lock);
     if (dead) return -1;
     /* Keep confirmed bytes from pinning the front of the bounded send
@@ -3149,9 +3287,30 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
     }
     if (!window) tx->sws_started = 0;
     if (fast_retransmit && unacked != next && window) {
+        uint32_t first = unacked;
         uint32_t piece = mss < next - unacked ? mss : next - unacked;
-        if (tcp_send_range(sock, tx->data, unacked, unacked + piece,
-                           (size_t)(unacked - tx->base))) return -1;
+        spin_lock(&tcp_lock);
+        if (sock->snd_una != unacked || sock->snd_nxt != next) {
+            spin_unlock(&tcp_lock);
+            return 0;
+        }
+        bool sack_loss = tcp_sack_find_lost(sock, &first, &piece);
+        if (!sack_loss && !force_retransmit) {
+            spin_unlock(&tcp_lock);
+            return 0;
+        }
+        uint32_t offset = first - unacked;
+        if (offset >= sock->remote_window) {
+            spin_unlock(&tcp_lock);
+            return 0;
+        }
+        if (piece > sock->remote_window - offset)
+            piece = sock->remote_window - offset;
+        if (tx->retransmit_bitmap)
+            tcp_tx_bitmap_fill(tx->retransmit_bitmap, first, piece, true);
+        spin_unlock(&tcp_lock);
+        if (tcp_send_range(sock, tx->data, first, first + piece,
+                           (size_t)(first - tx->base))) return -1;
         tx->timer_started = hpet_counter_now();
         return 1;
     }
@@ -3301,9 +3460,13 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
         if (!dead && !sock->sending && !sock->tx_busy && buffer) {
             memcpy(buffer, data, length);
             sock->tx.data = buffer;
+            sock->tx.sack_bitmap = buffer + TCP_TX_BUFFER_BYTES;
+            sock->tx.retransmit_bitmap = sock->tx.sack_bitmap +
+                                         TCP_TX_BITMAP_BYTES;
             sock->tx.length = length;
             sock->tx.sent = 0;
             sock->tx.base = sock->snd_nxt;
+            sock->tx.sack_highest = sock->snd_nxt;
             sock->tx.observed_una = sock->snd_nxt;
             sock->tx.timer_started = 0;
             sock->tx.zero_window_started = 0;
@@ -3324,6 +3487,10 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
         }
         if (!dead && sock->sending == 2 && !sock->tx_busy &&
             sock->tx.length + length <= TCP_TX_BUFFER_BYTES) {
+            uint32_t added_at = sock->tx.base + (uint32_t)sock->tx.length;
+            tcp_tx_bitmap_fill(sock->tx.sack_bitmap, added_at, length, false);
+            tcp_tx_bitmap_fill(sock->tx.retransmit_bitmap, added_at,
+                               length, false);
             memcpy(sock->tx.data + sock->tx.length, data, length);
             sock->tx.length += length;
             if (urgent) {
@@ -3340,8 +3507,11 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
         spin_unlock(&tcp_lock);
         if (dead) break;
         if (need_buffer) {
-            buffer = kmalloc(TCP_TX_BUFFER_BYTES);
+            buffer = kmalloc(TCP_TX_BUFFER_BYTES +
+                             2U * TCP_TX_BITMAP_BYTES);
             if (!buffer) break;
+            memset(buffer + TCP_TX_BUFFER_BYTES, 0,
+                   2U * TCP_TX_BITMAP_BYTES);
             continue;
         }
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
@@ -3560,6 +3730,8 @@ static void tcp_drain_accepted(void)
             }
             finished_data = sock->tx.data;
             sock->tx.data = NULL;
+            sock->tx.sack_bitmap = NULL;
+            sock->tx.retransmit_bitmap = NULL;
             sock->sending = 0;
         }
         sock->tx_busy = 0;
