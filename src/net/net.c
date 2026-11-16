@@ -41,6 +41,7 @@
 #define ICMP_REASSEMBLY_TIMEOUT 1
 #define ICMP_ERROR_INTERVAL_MS 100
 #define TCP_SOCKETS_MAX 8
+#define TCP_LISTEN_BACKLOG 4
 #define TCP_RECEIVE_BYTES 8192
 #define TCP_FIN 0x01
 #define TCP_SYN 0x02
@@ -163,8 +164,8 @@ typedef struct tcp_socket {
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
     uint8_t duplicate_acks, fast_recovery, fast_retransmit_pending;
     net_icmp_error_t last_error;
-    /* A listener owns one unaccepted handshake/connection. */
-    struct tcp_socket *pending;
+    /* Preallocated so packet reception never allocates under tcp_lock. */
+    struct tcp_socket *pending[TCP_LISTEN_BACKLOG];
     uint64_t handshake_started;
     uint16_t rx_head, rx_count;
     uint8_t rx_pending[TCP_RECEIVE_BYTES / 8];
@@ -1248,13 +1249,16 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             candidate->local_port != local_port) continue;
         if (candidate->state == TCP_LISTEN) {
             listener = candidate;
-            tcp_socket_t *pending = candidate->pending;
-            if (pending && pending->state != TCP_CLOSED &&
-                pending->remote_ip == source_ip &&
-                pending->remote_port == source_port) {
-                sock = pending;
-                break;
+            for (unsigned j = 0; j < TCP_LISTEN_BACKLOG; j++) {
+                tcp_socket_t *pending = candidate->pending[j];
+                if (pending && pending->state != TCP_CLOSED &&
+                    pending->remote_ip == source_ip &&
+                    pending->remote_port == source_port) {
+                    sock = pending;
+                    break;
+                }
             }
+            if (sock) break;
         } else if (candidate->remote_ip == source_ip &&
                    candidate->remote_port == source_port) {
             sock = candidate;
@@ -1275,15 +1279,25 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     }
     if (!sock &&
         (flags & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN) {
-        tcp_socket_t *pending = listener ? listener->pending : NULL;
-        bool expired = pending && pending->state == TCP_SYN_RECEIVED &&
-            hpet_elapsed_ms(pending->handshake_started,
-                            hpet_counter_now()) >= 5000;
+        tcp_socket_t *pending = NULL;
+        if (listener) {
+            for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++) {
+                tcp_socket_t *candidate = listener->pending[i];
+                bool expired = candidate->state == TCP_SYN_RECEIVED &&
+                    hpet_elapsed_ms(candidate->handshake_started,
+                                    hpet_counter_now()) >= 5000;
+                if (candidate->state == TCP_CLOSED || expired) {
+                    pending = candidate;
+                    break;
+                }
+            }
+        }
         bool free_slot = false;
         for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
             if (!tcp_sockets[i]) free_slot = true;
-        if (pending && free_slot &&
-            (pending->state == TCP_CLOSED || expired)) {
+        /* A full listener drops the SYN so the peer can retry after an
+         * accept or a half-open handshake expires. */
+        if (pending && free_slot) {
             /* The ring contents are ignored while rx_count is zero. Reset
              * metadata and the one-kilobyte out-of-order bitmap. */
             memset(pending, 0, offsetof(tcp_socket_t, rx));
@@ -1309,7 +1323,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->state = TCP_SYN_RECEIVED;
             reply_bytes = tcp_frame(reply, pending, pending->snd_una,
                                     TCP_SYN | TCP_ACK, NULL, 0);
-        } else if (!(ip[-14] & 1))
+        } else if (!listener && !(ip[-14] & 1))
             reply_bytes = tcp_refuse_segment(reply, ip, tcp,
                                               tcp_header, bytes);
         goto tcp_received;
@@ -1657,54 +1671,60 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
         bool matched_tcp = false;
         spin_lock(&tcp_lock);
         for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
-            tcp_socket_t *sock = tcp_sockets[i];
-            if (!sock) continue;
-            if (sock->state == TCP_LISTEN) sock = sock->pending;
-            if (!sock || sock->state == TCP_CLOSED ||
-                sock->generation != generation ||
-                sock->local_ip != config->address ||
-                sock->remote_ip != destination ||
-                sock->local_port != source_port ||
-                sock->remote_port != destination_port ||
-                (uint32_t)(sequence - sock->snd_una) >=
-                (uint32_t)(sock->snd_nxt - sock->snd_una))
-                continue;
-            matched_tcp = true;
-            sock->last_error.type = type;
-            sock->last_error.code = code;
-            sock->last_error.next_hop_mtu =
-                type == ICMP_DEST_UNREACHABLE && code == 4 ?
-                be16(icmp + 6) : 0;
-            sock->last_error.peer.ip = destination;
-            sock->last_error.peer.port = destination_port;
-            sock->last_error.peer.reserved = 0;
-            sock->error_valid = 1;
-            if (type == ICMP_DEST_UNREACHABLE && code == 4) {
-                uint16_t mtu = sock->last_error.next_hop_mtu;
-                uint16_t quoted_bytes = be16(original + 2);
-                uint16_t current_mtu = 40U + sock->remote_mss;
-                if (sock->remote_mss && quoted_bytes > 68 &&
-                    quoted_bytes <= current_mtu) {
-                    if (!mtu)
-                        mtu = tcp_older_pmtu_step(quoted_bytes);
-                    if (mtu >= 68 && mtu < quoted_bytes &&
-                        mtu < current_mtu) {
-                        uint16_t old_mss = sock->remote_mss;
-                        sock->remote_mss = mtu - 40;
-                        if (sock->cwnd) {
-                            uint32_t adjusted = (uint64_t)sock->cwnd *
-                                sock->remote_mss / old_mss;
-                            sock->cwnd = adjusted < sock->remote_mss ?
-                                         sock->remote_mss : adjusted;
+            tcp_socket_t *entry = tcp_sockets[i];
+            if (!entry) continue;
+            for (unsigned j = 0;
+                 j < (entry->state == TCP_LISTEN ? TCP_LISTEN_BACKLOG : 1);
+                 j++) {
+                tcp_socket_t *sock = entry->state == TCP_LISTEN ?
+                    entry->pending[j] : entry;
+                if (!sock || sock->state == TCP_CLOSED ||
+                    sock->generation != generation ||
+                    sock->local_ip != config->address ||
+                    sock->remote_ip != destination ||
+                    sock->local_port != source_port ||
+                    sock->remote_port != destination_port ||
+                    (uint32_t)(sequence - sock->snd_una) >=
+                    (uint32_t)(sock->snd_nxt - sock->snd_una))
+                    continue;
+                matched_tcp = true;
+                sock->last_error.type = type;
+                sock->last_error.code = code;
+                sock->last_error.next_hop_mtu =
+                    type == ICMP_DEST_UNREACHABLE && code == 4 ?
+                    be16(icmp + 6) : 0;
+                sock->last_error.peer.ip = destination;
+                sock->last_error.peer.port = destination_port;
+                sock->last_error.peer.reserved = 0;
+                sock->error_valid = 1;
+                if (type == ICMP_DEST_UNREACHABLE && code == 4) {
+                    uint16_t mtu = sock->last_error.next_hop_mtu;
+                    uint16_t quoted_bytes = be16(original + 2);
+                    uint16_t current_mtu = 40U + sock->remote_mss;
+                    if (sock->remote_mss && quoted_bytes > 68 &&
+                        quoted_bytes <= current_mtu) {
+                        if (!mtu)
+                            mtu = tcp_older_pmtu_step(quoted_bytes);
+                        if (mtu >= 68 && mtu < quoted_bytes &&
+                            mtu < current_mtu) {
+                            uint16_t old_mss = sock->remote_mss;
+                            sock->remote_mss = mtu - 40;
+                            if (sock->cwnd) {
+                                uint32_t adjusted = (uint64_t)sock->cwnd *
+                                    sock->remote_mss / old_mss;
+                                sock->cwnd = adjusted < sock->remote_mss ?
+                                             sock->remote_mss : adjusted;
+                            }
                         }
                     }
+                } else if (type == ICMP_DEST_UNREACHABLE &&
+                           (code == 2 || code == 3)) {
+                    sock->icmp_hard = 1;
+                    sock->state = TCP_CLOSED;
                 }
-            } else if (type == ICMP_DEST_UNREACHABLE &&
-                       (code == 2 || code == 3)) {
-                sock->icmp_hard = 1;
-                sock->state = TCP_CLOSED;
+                break;
             }
-            break;
+            if (matched_tcp) break;
         }
         spin_unlock(&tcp_lock);
         if (matched_tcp && tcp_event_ready)
@@ -2226,7 +2246,9 @@ static int tcp_release(inode_t *inode, file_t *file)
     tcp_socket_t *sock = file->private_data;
     uint8_t frame[14 + 20 + 20];
     size_t bytes = 0;
-    tcp_socket_t *pending = NULL;
+    tcp_socket_t *pending[TCP_LISTEN_BACKLOG] = {0};
+    uint8_t pending_frames[TCP_LISTEN_BACKLOG][14 + 20 + 20];
+    size_t pending_bytes[TCP_LISTEN_BACKLOG] = {0};
     uint8_t *tx_data = NULL;
     uint32_t current_generation;
     (void)config_snapshot(&current_generation);
@@ -2237,14 +2259,16 @@ static int tcp_release(inode_t *inode, file_t *file)
         current_generation == sock->generation)
         tcp_time_wait_store(sock);
     if (sock->state == TCP_LISTEN) {
-        pending = sock->pending;
-        sock->pending = NULL;
-        if (pending && current_generation == pending->generation &&
-            (pending->state == TCP_SYN_RECEIVED ||
-             pending->state == TCP_ESTABLISHED ||
-             pending->state == TCP_CLOSE_WAIT))
-            bytes = tcp_frame(frame, pending, pending->snd_nxt,
-                              TCP_RST | TCP_ACK, NULL, 0);
+        for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++) {
+            pending[i] = sock->pending[i];
+            sock->pending[i] = NULL;
+            if (pending[i] && current_generation == pending[i]->generation &&
+                (pending[i]->state == TCP_SYN_RECEIVED ||
+                 pending[i]->state == TCP_ESTABLISHED ||
+                 pending[i]->state == TCP_CLOSE_WAIT))
+                pending_bytes[i] = tcp_frame(pending_frames[i], pending[i],
+                    pending[i]->snd_nxt, TCP_RST | TCP_ACK, NULL, 0);
+        }
     } else if (current_generation == sock->generation &&
         !(sock->fin_acked && sock->peer_fin) &&
         (sock->state != TCP_CLOSED ||
@@ -2268,8 +2292,13 @@ static int tcp_release(inode_t *inode, file_t *file)
         tcp_wait_for_change(&seen);
     }
     if (bytes) send_control_frame(frame, bytes, current_generation);
+    for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++)
+        if (pending_bytes[i])
+            send_control_frame(pending_frames[i], pending_bytes[i],
+                               current_generation);
     if (tx_data) kfree(tx_data);
-    if (pending) kfree(pending);
+    for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++)
+        if (pending[i]) kfree(pending[i]);
     kfree(sock);
     return 0;
 }
@@ -2290,22 +2319,28 @@ int net_tcp_listen(uint16_t port)
     if (fd < 0) return -1;
     file_t *file = kmalloc(sizeof(*file));
     tcp_socket_t *listener = kmalloc(sizeof(*listener));
-    tcp_socket_t *pending = kmalloc(sizeof(*pending));
-    if (!file || !listener || !pending) {
+    if (!file || !listener) {
         if (file) kfree(file);
         if (listener) kfree(listener);
-        if (pending) kfree(pending);
         return -1;
     }
     memset(file, 0, sizeof(*file));
     memset(listener, 0, sizeof(*listener));
-    memset(pending, 0, sizeof(*pending));
-    pending->state = TCP_CLOSED;
+    for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++) {
+        listener->pending[i] = kmalloc(sizeof(tcp_socket_t));
+        if (!listener->pending[i]) {
+            for (unsigned j = 0; j < i; j++) kfree(listener->pending[j]);
+            kfree(listener);
+            kfree(file);
+            return -1;
+        }
+        memset(listener->pending[i], 0, sizeof(tcp_socket_t));
+        listener->pending[i]->state = TCP_CLOSED;
+    }
     listener->local_ip = config.address;
     listener->local_port = port;
     listener->generation = generation;
     listener->state = TCP_LISTEN;
-    listener->pending = pending;
     spin_lock(&tcp_lock);
     int slot = -1;
     bool occupied = false;
@@ -2316,7 +2351,8 @@ int net_tcp_listen(uint16_t port)
     }
     if (slot < 0 || occupied) {
         spin_unlock(&tcp_lock);
-        kfree(pending);
+        for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++)
+            kfree(listener->pending[i]);
         kfree(listener);
         kfree(file);
         return -1;
@@ -2352,13 +2388,18 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
             !active_device->link_up(active_device->context)) return -1;
         spin_lock(&tcp_lock);
         bool listening = listener->state == TCP_LISTEN;
-        tcp_socket_t *pending = listener->pending;
-        bool ready = listening && pending &&
-            (pending->state == TCP_ESTABLISHED ||
-             pending->state == TCP_CLOSE_WAIT);
+        bool ready = false, free_slot = false;
+        for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++) {
+            tcp_socket_t *pending = listener->pending[i];
+            if (pending && (pending->state == TCP_ESTABLISHED ||
+                            pending->state == TCP_CLOSE_WAIT))
+                ready = true;
+        }
+        for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
+            if (!tcp_sockets[i]) free_slot = true;
         spin_unlock(&tcp_lock);
         if (!listening) return -1;
-        if (ready) break;
+        if (ready && free_slot) break;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return -3;
         tcp_wait_for_change(&seen);
@@ -2374,37 +2415,42 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
     memset(replacement, 0, sizeof(*replacement));
     replacement->state = TCP_CLOSED;
     spin_lock(&tcp_lock);
-    tcp_socket_t *accepted = listener->pending;
+    tcp_socket_t *accepted = NULL;
+    unsigned pending_slot = TCP_LISTEN_BACKLOG;
+    for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++) {
+        tcp_socket_t *candidate = listener->pending[i];
+        if (candidate && (candidate->state == TCP_ESTABLISHED ||
+                          candidate->state == TCP_CLOSE_WAIT) &&
+            (!accepted || candidate->handshake_started <
+                          accepted->handshake_started)) {
+            accepted = candidate;
+            pending_slot = i;
+        }
+    }
     int slot = -1;
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
         if (!tcp_sockets[i] && slot < 0) slot = i;
-    if (listener->state != TCP_LISTEN || !accepted) {
+    if (listener->state != TCP_LISTEN) {
         spin_unlock(&tcp_lock);
         kfree(file);
         kfree(replacement);
         return -1;
     }
-    if (accepted->state != TCP_ESTABLISHED &&
-        accepted->state != TCP_CLOSE_WAIT) {
+    if (!accepted) {
         spin_unlock(&tcp_lock);
         kfree(file);
         kfree(replacement);
         return -2;
     }
     if (slot < 0) {
-        uint8_t frame[14 + 20 + 20];
-        size_t bytes = tcp_frame(frame, accepted, accepted->snd_nxt,
-                                 TCP_RST | TCP_ACK, NULL, 0);
-        accepted->state = TCP_CLOSED;
         spin_unlock(&tcp_lock);
-        if (bytes) send_control_frame(frame, bytes, accepted->generation);
         kfree(file);
         kfree(replacement);
         return -2;
     }
     udp_peer_t peer = {.ip = accepted->remote_ip,
                        .port = accepted->remote_port};
-    listener->pending = replacement;
+    listener->pending[pending_slot] = replacement;
     tcp_sockets[slot] = accepted;
     spin_unlock(&tcp_lock);
     file->file_ops = &tcp_file_ops;
