@@ -517,6 +517,28 @@ static void drain_control_frames(void)
     }
 }
 
+/* The driver returns failure without taking ownership of the frame when
+ * another sender holds the TX lock or all descriptors are in flight. Give a
+ * task a short chance to retry instead of reporting a transient busy ring
+ * as a network failure. Never use this from the RX thread or a hard IRQ. */
+static int send_data_frame(const uint8_t *frame, size_t length,
+                           uint32_t generation)
+{
+    uint64_t started = hpet_counter_now();
+    for (;;) {
+        uint32_t current_generation;
+        (void)config_snapshot(&current_generation);
+        if (!active_device || current_generation != generation ||
+            !active_device->link_up(active_device->context))
+            return -1;
+        if (!active_device->send(active_device->context, frame, length))
+            return 0;
+        if (hpet_elapsed_ms(started, hpet_counter_now()) >= 20)
+            return -1;
+        sys_yield();
+    }
+}
+
 static int send_arp(uint16_t operation, const uint8_t *destination,
                     uint32_t target_ip, const uint8_t *target_mac,
                     const net_ipv4_config_t *config, uint32_t generation)
@@ -536,7 +558,7 @@ static int send_arp(uint16_t operation, const uint8_t *destination,
     put32(arp + 24, target_ip);
     if (operation == 2)
         return send_control_frame(frame, sizeof(frame), generation);
-    return active_device->send(active_device->context, frame, sizeof(frame));
+    return send_data_frame(frame, sizeof(frame), generation);
 }
 
 static void receive_arp(const uint8_t *frame, size_t length)
@@ -1251,7 +1273,7 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     (void)config_snapshot(&now_generation);
     if (now_generation != generation) return -1;
     ethernet_header(frame, mac, ETH_IPV4);
-    if (active_device->send(active_device->context, frame, 14 + 20 + 8 + length))
+    if (send_data_frame(frame, 14 + 20 + 8 + length, generation))
         return -1;
     return (int)length;
 }
@@ -1550,8 +1572,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         uint32_t current_generation;
         (void)config_snapshot(&current_generation);
         if (current_generation != generation ||
-            !active_device->link_up(active_device->context) ||
-            active_device->send(active_device->context, frame, bytes))
+            send_data_frame(frame, bytes, generation))
             break;
         uint64_t sent = hpet_counter_now();
         for (;;) {
@@ -1927,7 +1948,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
         echo.sent_ticks = hpet_counter_now();
         spin_unlock(&state_lock);
         result = -5;
-        if (active_device->send(active_device->context, frame, sizeof(frame)) == 0) {
+        if (send_data_frame(frame, sizeof(frame), generation) == 0) {
             result = -4;
             while (hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
                 sys_yield();
