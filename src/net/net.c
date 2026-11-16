@@ -967,6 +967,12 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             sock->state = TCP_CLOSED;
             goto tcp_received;
         }
+        if ((flags & TCP_ACK) && !(flags & (TCP_SYN | TCP_RST)) &&
+            seq == sock->rcv_nxt && ack != sock->snd_nxt) {
+            reply_bytes = tcp_refuse_segment(reply, ip, tcp,
+                                              tcp_header, bytes);
+            goto tcp_received;
+        }
         if (!(flags & TCP_ACK) || (flags & TCP_SYN) ||
             ack != sock->snd_nxt || seq != sock->rcv_nxt)
             goto tcp_received;
@@ -977,6 +983,12 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         sock->state = TCP_ESTABLISHED;
     }
     if (sock->state == TCP_SYN_SENT) {
+        if ((flags & TCP_ACK) && ack != sock->snd_nxt) {
+            if (!(flags & TCP_RST))
+                reply_bytes = tcp_refuse_segment(reply, ip, tcp,
+                                                  tcp_header, bytes);
+            goto tcp_received;
+        }
         if ((flags & TCP_RST) && (flags & TCP_ACK) &&
             ack == sock->snd_nxt) {
             sock->reset = 1;
