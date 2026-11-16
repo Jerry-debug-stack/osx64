@@ -1021,22 +1021,27 @@ static udp_socket_t *udp_unicast_socket(uint16_t port, uint32_t hash)
     return NULL;
 }
 
-/* -1: malformed datagram; 0: delivered or socket queue full;
- * 1: valid datagram for an unopened port. A full queue is not an unopened
- * port and must not cause an ICMP Port Unreachable response. */
-static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total,
-                       bool broadcast)
+/* A full queue is still a bound port and must not cause Port Unreachable. */
+typedef enum udp_delivery_result {
+    UDP_DELIVERY_INVALID = -1,
+    UDP_DELIVERY_HANDLED = 0,
+    UDP_DELIVERY_UNBOUND = 1,
+} udp_delivery_result_t;
+
+static udp_delivery_result_t receive_udp(const uint8_t *ip,
+                                         size_t header_bytes, size_t total,
+                                         bool broadcast)
 {
     const uint8_t *udp = ip + header_bytes;
     size_t available = total - header_bytes;
-    if (available < 8) return -1;
+    if (available < 8) return UDP_DELIVERY_INVALID;
     size_t length = be16(udp + 4);
     if (length < 8 || length > available || length - 8 > UDP_RECV_MAX)
-        return -1;
+        return UDP_DELIVERY_INVALID;
     uint32_t source_ip = be32(ip + 12);
     if (be16(udp + 6) &&
         udp_checksum(source_ip, be32(ip + 16), udp, length))
-        return -1;
+        return UDP_DELIVERY_INVALID;
 
     uint16_t port = be16(udp + 2);
     uint32_t hash = source_ip ^ be32(ip + 16) ^
@@ -1059,11 +1064,11 @@ static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total,
         space = sock && sock->count < UDP_QUEUE_DEPTH;
     }
     spin_unlock(&udp_lock);
-    if (!listening) return 1;
-    if (!space) return 0;
+    if (!listening) return UDP_DELIVERY_UNBOUND;
+    if (!space) return UDP_DELIVERY_HANDLED;
 
     udp_datagram_t *packet = kmalloc(sizeof(*packet) + length - 8);
-    if (!packet) return 0;
+    if (!packet) return UDP_DELIVERY_HANDLED;
     packet->source.ip = source_ip;
     packet->source.port = be16(udp);
     packet->source.reserved = 0;
@@ -1094,7 +1099,7 @@ static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total,
     spin_unlock(&udp_lock);
     if (queued && udp_event_ready) irq_event_signal(&udp_event);
     if (!queued) kfree(packet);
-    return 0;
+    return UDP_DELIVERY_HANDLED;
 }
 
 /* The right edge stays fixed as data arrives and advances only on a useful
@@ -2490,7 +2495,8 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         !udp_broadcast && !preconfigured_dhcp)
         return;
     if (ip[9] == IP_UDP) {
-        if (receive_udp(ip, header_bytes, total, udp_broadcast) == 1 &&
+        if (receive_udp(ip, header_bytes, total, udp_broadcast) ==
+                UDP_DELIVERY_UNBOUND &&
             destination == config.address)
             send_icmp_error(frame, header_bytes, total,
                             ICMP_DEST_UNREACHABLE,
