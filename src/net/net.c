@@ -308,6 +308,15 @@ static int on_link(const net_ipv4_config_t *config, uint32_t ip)
     return hosts <= 1 || ((ip & hosts) != 0 && (ip & hosts) != hosts);
 }
 
+static bool local_broadcast(const net_ipv4_config_t *config,
+                            uint32_t destination)
+{
+    if (destination == 0xffffffffU) return true;
+    if (!config->address || !config->netmask || ~config->netmask <= 1U)
+        return false;
+    return destination == (config->address | ~config->netmask);
+}
+
 static int next_hop(const net_ipv4_config_t *config,
                     uint32_t destination, uint32_t *hop)
 {
@@ -1099,10 +1108,10 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         return;
     if (fragment & 0x3fff) {
         bool local = config.address && destination == config.address;
-        bool possible_dhcp = ip[9] == IP_UDP &&
-            (destination == 0xffffffffU ||
+        bool possible_udp = ip[9] == IP_UDP &&
+            (local_broadcast(&config, destination) ||
              (!config.address && unicast_ip(destination)));
-        if (!local && !possible_dhcp) return;
+        if (!local && !possible_udp) return;
         ipv4_reassembled_t complete;
         if (ipv4_frag_push(frame, length, generation, &complete)) {
             receive_ipv4(complete.frame, complete.length);
@@ -1113,12 +1122,14 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     bool dhcp_reply = ip[9] == IP_UDP &&
                       total - header_bytes >= 8 &&
                       be16(ip + header_bytes + 2) == 68;
-    if (destination != config.address || !config.address) {
-        if (!dhcp_reply ||
-            (destination != 0xffffffffU &&
-             (config.address || !unicast_ip(destination))))
-            return;
-    }
+    bool udp_broadcast = ip[9] == IP_UDP &&
+                         (config.address || dhcp_reply) &&
+                         local_broadcast(&config, destination);
+    bool preconfigured_dhcp = !config.address && dhcp_reply &&
+                              unicast_ip(destination);
+    if ((!config.address || destination != config.address) &&
+        !udp_broadcast && !preconfigured_dhcp)
+        return;
     if (ip[9] == IP_UDP) {
         if (receive_udp(ip, header_bytes, total) == 1 &&
             destination == config.address)
@@ -1319,12 +1330,13 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     net_ipv4_config_t config = config_snapshot(&generation);
     bool dhcp_broadcast = sock->port == 68 && peer.port == 67 &&
                           peer.ip == 0xffffffffU;
+    bool broadcast = local_broadcast(&config, peer.ip);
     if (peer.reserved &&
         (!dhcp_broadcast || peer.reserved != UDP_SEND_SOURCE_ZERO))
         return -1;
     uint32_t hop;
-    if (!peer.port || (!dhcp_broadcast &&
-                       next_hop(&config, peer.ip, &hop))) return -1;
+    if (!peer.port || (broadcast && !config.address && !dhcp_broadcast) ||
+        (!broadcast && next_hop(&config, peer.ip, &hop))) return -1;
     /* INIT uses 0.0.0.0, but REBINDING broadcasts from the leased address. */
     uint32_t source_ip = dhcp_broadcast && peer.reserved ? 0 : config.address;
     uint8_t frame[14 + 20 + 8 + UDP_PAYLOAD_MAX] = {0};
@@ -1349,7 +1361,7 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     put32(ip + 16, peer.ip);
     put16(ip + 10, checksum(ip, 20));
     uint8_t mac[6];
-    if (dhcp_broadcast)
+    if (broadcast)
         memset(mac, 0xff, sizeof(mac));
     else if (resolve_mac(hop, mac, &config, generation))
         return -1;
