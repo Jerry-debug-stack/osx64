@@ -819,11 +819,11 @@ static uint16_t tcp_older_pmtu_step(uint16_t quoted_bytes)
     return 68;
 }
 
-/* A SYN to a closed or full endpoint must fail promptly for the caller.
- * Construct the RST without allocating a 4 KiB socket in the packet path. */
-static size_t tcp_refuse_syn(uint8_t *frame, const uint8_t *ip,
-                             uint16_t source_port, uint16_t local_port,
-                             uint32_t sequence)
+/* RFC 9293 CLOSED/LISTEN reset form. Do not allocate a socket in the packet
+ * path or answer a received reset with another reset. */
+static size_t tcp_refuse_segment(uint8_t *frame, const uint8_t *ip,
+                                 const uint8_t *incoming_tcp,
+                                 size_t incoming_header, size_t incoming_bytes)
 {
     uint32_t source_ip = be32(ip + 12), local_ip = be32(ip + 16);
     ethernet_header(frame, ip - 8, ETH_IPV4);
@@ -838,11 +838,19 @@ static size_t tcp_refuse_syn(uint8_t *frame, const uint8_t *ip,
     put32(out_ip + 16, source_ip);
     put16(out_ip + 10, checksum(out_ip, 20));
     uint8_t *out_tcp = out_ip + 20;
-    put16(out_tcp, local_port);
-    put16(out_tcp + 2, source_port);
-    put32(out_tcp + 8, sequence + 1);
+    put16(out_tcp, be16(incoming_tcp + 2));
+    put16(out_tcp + 2, be16(incoming_tcp));
     out_tcp[12] = 5 << 4;
-    out_tcp[13] = TCP_RST | TCP_ACK;
+    if (incoming_tcp[13] & TCP_ACK) {
+        put32(out_tcp + 4, be32(incoming_tcp + 8));
+        out_tcp[13] = TCP_RST;
+    } else {
+        uint32_t consumed = incoming_bytes - incoming_header;
+        if (incoming_tcp[13] & TCP_SYN) consumed++;
+        if (incoming_tcp[13] & TCP_FIN) consumed++;
+        put32(out_tcp + 8, be32(incoming_tcp + 4) + consumed);
+        out_tcp[13] = TCP_RST | TCP_ACK;
+    }
     put16(out_tcp + 16, tcp_checksum(local_ip, source_ip, out_tcp, 20));
     return 14 + 40;
 }
@@ -916,12 +924,19 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             pending->state = TCP_SYN_RECEIVED;
             reply_bytes = tcp_frame(reply, pending, pending->snd_una,
                                     TCP_SYN | TCP_ACK, NULL, 0);
-        } else
-            reply_bytes = tcp_refuse_syn(reply, ip, source_port,
-                                         local_port, seq);
+        } else if (!(ip[-14] & 1))
+            reply_bytes = tcp_refuse_segment(reply, ip, tcp,
+                                              tcp_header, bytes);
         goto tcp_received;
     }
-    if (!sock || sock->state == TCP_CLOSED) goto tcp_received;
+    if (!sock || sock->state == TCP_CLOSED) {
+        /* LISTEN discards a segment without ACK or SYN; CLOSED resets it. */
+        if (!(flags & TCP_RST) && !(ip[-14] & 1) &&
+            (sock || !listener || (flags & TCP_ACK)))
+            reply_bytes = tcp_refuse_segment(reply, ip, tcp,
+                                              tcp_header, bytes);
+        goto tcp_received;
+    }
     if (sock->state == TCP_SYN_RECEIVED) {
         if ((flags & TCP_SYN) && !(flags & TCP_ACK) &&
             seq + 1 == sock->rcv_nxt) {
