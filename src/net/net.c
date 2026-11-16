@@ -120,7 +120,7 @@ typedef struct tcp_socket {
     uint8_t remote_mac[6];
     uint32_t snd_una, snd_nxt, rcv_nxt;
     tcp_state_t state;
-    uint8_t sending, fin_acked, peer_fin, reset, error_valid;
+    uint8_t sending, fin_acked, peer_fin, reset, error_valid, icmp_hard;
     net_icmp_error_t last_error;
     /* A listener owns one unaccepted handshake/connection. */
     struct tcp_socket *pending;
@@ -1132,6 +1132,7 @@ static void receive_icmp_error(const uint8_t *icmp, size_t icmp_bytes,
                     sock->remote_mss = mtu - 40;
             } else if (type == ICMP_DEST_UNREACHABLE &&
                        (code == 2 || code == 3)) {
+                sock->icmp_hard = 1;
                 sock->state = TCP_CLOSED;
             }
             break;
@@ -1701,6 +1702,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
 int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
+    task->last_connect_error_valid = 0;
     if (!active_device || !user_buffer_accessible(task->cr3, user_peer,
                               sizeof(*user_peer), false) ||
         !timeout_ms || timeout_ms > 10000) return -1;
@@ -1779,7 +1781,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         for (;;) {
             spin_lock(&tcp_lock);
             tcp_state_t state = sock->state;
-            bool icmp_failed = sock->error_valid;
+            bool icmp_failed = sock->icmp_hard;
             spin_unlock(&tcp_lock);
             if (state == TCP_ESTABLISHED) return fd;
             if (state == TCP_CLOSED) {
@@ -1796,6 +1798,12 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         if (rto < 4000) rto *= 2;
     }
 failed:
+    if (failure == NET_ERR_ICMP) {
+        spin_lock(&tcp_lock);
+        task->last_connect_error = sock->last_error;
+        task->last_connect_error_valid = sock->error_valid;
+        spin_unlock(&tcp_lock);
+    }
     sys_close(fd);
     return failure;
 }
@@ -2184,10 +2192,15 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
 int net_get_error(int fd, net_icmp_error_t *user_error)
 {
     pcb_t *task = get_current();
-    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->files[fd] ||
-        !user_buffer_accessible(task->cr3, user_error,
+    if (!user_buffer_accessible(task->cr3, user_error,
                                 sizeof(*user_error), true))
         return -1;
+    if (fd == -1) {
+        if (!task->last_connect_error_valid) return 0;
+        *user_error = task->last_connect_error;
+        return 1;
+    }
+    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->files[fd]) return -1;
     file_t *file = task->files[fd];
     net_icmp_error_t error;
     bool valid = false;

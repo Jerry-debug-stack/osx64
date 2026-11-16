@@ -11,8 +11,9 @@ typedef struct udp_peer {
     uint16_t reserved;
 } udp_peer_t;
 
-/* A receive call may return this after a sent datagram receives an ICMP
- * error. net_get_error() supplies its type, code and quoted destination. */
+/* A receive or connect call may return this after a matched ICMP error.
+ * net_get_error(fd) supplies details for a live socket; use fd=-1 after a
+ * failed tcp_connect, since that operation did not return a socket. */
 #define NET_ERR_ICMP -6
 typedef struct net_icmp_error {
     uint8_t type;

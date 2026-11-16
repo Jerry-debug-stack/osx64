@@ -7,6 +7,7 @@
 #include "lib/safelist.h"
 #include "lib/wait_queue.h"
 #include "uterminal.h"
+#include "unet.h"
 
 struct pty_pair;
 
@@ -64,6 +65,9 @@ typedef struct pcb
     struct pty_pair *tty_restore_pair;
     termios_t tty_restore_settings;
     uint64_t tty_restore_version;
+    /* A failed tcp_connect has no fd on which to query its ICMP detail. */
+    net_icmp_error_t last_connect_error;
+    uint8_t last_connect_error_valid;
     
     enum task_state state;
     int exit_status;

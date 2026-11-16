@@ -110,6 +110,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->io_wakeup_stamp = 0;
     new_task->tty_restore_pair = NULL;
     new_task->tty_restore_version = 0;
+    new_task->last_connect_error_valid = 0;
     new_task->fpu.used_fpu = false;
     new_task->fpu.fpu_dirty = false;
     /* childs */
@@ -829,6 +830,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     }
     (void)io_cli();
     current->is_ker = false;
+    current->last_connect_error_valid = 0;
 
     current->fpu.used_fpu = false;
     current->fpu.fpu_dirty = false;

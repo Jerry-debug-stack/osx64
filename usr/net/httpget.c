@@ -68,6 +68,12 @@ int main(char *argv[])
     int fd = tcp_connect(&peer, 8000);
     if (fd < 0) {
         printf("httpget: connect failed (%d)\n", fd);
+        if (fd == NET_ERR_ICMP) {
+            net_icmp_error_t error;
+            if (net_get_error(-1, &error) == 1)
+                printf("httpget: ICMP error type %u code %u\n",
+                       error.type, error.code);
+        }
         exit(1);
     }
     int result = tcp_send(fd, request, request_bytes, 8000);

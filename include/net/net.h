@@ -35,6 +35,7 @@ int net_udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t leng
 int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                      uint32_t timeout_ms);
 /* UDP: last error returned by recvfrom. TCP: last matched ICMP error.
+ * fd=-1: this task's last failed tcp_connect ICMP error.
  * Returns 1 if present, 0 if none, -1 for bad fd/pointer. */
 int net_get_error(int fd, net_icmp_error_t *error);
 /* One in-flight write per connection. A matched hard ICMP error during
