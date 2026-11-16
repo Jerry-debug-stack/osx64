@@ -108,6 +108,8 @@ static uint16_t next_identifier = 1;
 static uint64_t last_icmp_error;
 static uint8_t icmp_error_sent;
 typedef struct udp_datagram {
+    /* Queue entries and readers each own one reference until consumed. */
+    atomic_t refs;
     udp_peer_t source;
     uint16_t length;
     uint8_t data[];
@@ -123,6 +125,7 @@ typedef struct udp_sent {
 
 typedef struct udp_socket {
     uint16_t port;
+    uint8_t reuse;
     uint8_t head, count;
     uint8_t sent_next, error_head, error_count, error_valid;
     udp_sent_t sent[UDP_SENT_HISTORY];
@@ -993,10 +996,26 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     return result;
 }
 
+/* Called with udp_lock held. A unicast flow stays on one socket in a reuse
+ * group; queue overflow drops that datagram instead of moving the flow. */
+static udp_socket_t *udp_unicast_socket(uint16_t port, uint32_t hash)
+{
+    unsigned count = 0;
+    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++)
+        if (udp_sockets[i] && udp_sockets[i]->port == port) count++;
+    if (!count) return NULL;
+    unsigned selected = hash % count;
+    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++)
+        if (udp_sockets[i] && udp_sockets[i]->port == port &&
+            !selected--) return udp_sockets[i];
+    return NULL;
+}
+
 /* -1: malformed datagram; 0: delivered or socket queue full;
  * 1: valid datagram for an unopened port. A full queue is not an unopened
  * port and must not cause an ICMP Port Unreachable response. */
-static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
+static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total,
+                       bool broadcast)
 {
     const uint8_t *udp = ip + header_bytes;
     size_t available = total - header_bytes;
@@ -1010,18 +1029,28 @@ static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
         return -1;
 
     uint16_t port = be16(udp + 2);
-    bool listening = false, full = false;
+    uint32_t hash = source_ip ^ be32(ip + 16) ^
+                    ((uint32_t)be16(udp) << 16) ^ port;
+    hash ^= hash >> 16;
+    hash *= 0x7feb352dU;
+    hash ^= hash >> 15;
+    bool listening = false, space = false;
     spin_lock(&udp_lock);
-    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
-        udp_socket_t *sock = udp_sockets[i];
-        if (!sock || sock->port != port) continue;
-        listening = true;
-        full = sock->count == UDP_QUEUE_DEPTH;
-        break;
+    if (broadcast) {
+        for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
+            udp_socket_t *sock = udp_sockets[i];
+            if (!sock || sock->port != port) continue;
+            listening = true;
+            if (sock->count < UDP_QUEUE_DEPTH) space = true;
+        }
+    } else {
+        udp_socket_t *sock = udp_unicast_socket(port, hash);
+        listening = sock != NULL;
+        space = sock && sock->count < UDP_QUEUE_DEPTH;
     }
     spin_unlock(&udp_lock);
     if (!listening) return 1;
-    if (full) return 0;
+    if (!space) return 0;
 
     udp_datagram_t *packet = kmalloc(sizeof(*packet) + length - 8);
     if (!packet) return 0;
@@ -1030,17 +1059,27 @@ static int receive_udp(const uint8_t *ip, size_t header_bytes, size_t total)
     packet->source.reserved = 0;
     packet->length = length - 8;
     memcpy(packet->data, udp + 8, packet->length);
+    atomic_set(&packet->refs, 0);
     bool queued = false;
     spin_lock(&udp_lock);
-    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
-        udp_socket_t *sock = udp_sockets[i];
-        if (!sock || sock->port != port) continue;
-        if (sock->count < UDP_QUEUE_DEPTH) {
+    if (broadcast) {
+        for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
+            udp_socket_t *sock = udp_sockets[i];
+            if (!sock || sock->port != port ||
+                sock->count == UDP_QUEUE_DEPTH) continue;
+            atomic_inc(&packet->refs);
             sock->queue[(sock->head + sock->count) % UDP_QUEUE_DEPTH] = packet;
             sock->count++;
             queued = true;
         }
-        break;
+    } else {
+        udp_socket_t *sock = udp_unicast_socket(port, hash);
+        if (sock && sock->count < UDP_QUEUE_DEPTH) {
+            atomic_inc(&packet->refs);
+            sock->queue[(sock->head + sock->count) % UDP_QUEUE_DEPTH] = packet;
+            sock->count++;
+            queued = true;
+        }
     }
     spin_unlock(&udp_lock);
     if (queued && udp_event_ready) irq_event_signal(&udp_event);
@@ -2326,7 +2365,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         !udp_broadcast && !preconfigured_dhcp)
         return;
     if (ip[9] == IP_UDP) {
-        if (receive_udp(ip, header_bytes, total) == 1 &&
+        if (receive_udp(ip, header_bytes, total, udp_broadcast) == 1 &&
             destination == config.address)
             send_icmp_error(frame, header_bytes, total,
                             ICMP_DEST_UNREACHABLE,
@@ -2413,7 +2452,9 @@ static int udp_release(inode_t *inode, file_t *file)
     }
     sock->head = sock->count = 0;
     spin_unlock(&udp_lock);
-    for (unsigned i = 0; i < discarded_count; i++) kfree(discarded[i]);
+    for (unsigned i = 0; i < discarded_count; i++)
+        if (atomic_dec_and_test(&discarded[i]->refs))
+            kfree(discarded[i]);
     kfree(sock);
     return 0;
 }
@@ -2428,9 +2469,10 @@ static udp_socket_t *udp_fd_socket(int fd)
     return file && file->file_ops == &udp_file_ops ? file->private_data : NULL;
 }
 
-int net_udp_open(uint16_t port)
+int net_udp_open_ex(uint16_t port, uint32_t flags)
 {
-    if (!active_device) return -1;
+    if (!active_device || (flags & ~UDP_OPEN_REUSE) ||
+        (!port && flags)) return NET_ERR_FAILURE;
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
@@ -2459,16 +2501,19 @@ int net_udp_open(uint16_t port)
             if (!used) { port = candidate; break; }
         }
     }
-    bool used = !port;
+    bool conflict = !port;
     for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++)
-        if (udp_sockets[i] && udp_sockets[i]->port == port) used = true;
-    if (slot < 0 || used) {
+        if (udp_sockets[i] && udp_sockets[i]->port == port &&
+            (!(flags & UDP_OPEN_REUSE) || !udp_sockets[i]->reuse))
+            conflict = true;
+    if (slot < 0 || conflict) {
         spin_unlock(&udp_lock);
         kfree(sock);
         kfree(file);
         return -1;
     }
     sock->port = port;
+    sock->reuse = (flags & UDP_OPEN_REUSE) != 0;
     udp_sockets[slot] = sock;
     spin_unlock(&udp_lock);
     file->file_ops = &udp_file_ops;
@@ -2478,6 +2523,11 @@ int net_udp_open(uint16_t port)
     mutex_init(&file->lock);
     task->files[fd] = file;
     return fd;
+}
+
+int net_udp_open(uint16_t port)
+{
+    return net_udp_open_ex(port, 0);
 }
 
 static int resolve_mac(uint32_t destination, uint8_t mac[6],
@@ -2675,12 +2725,12 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
                 /* The data is discarded, but callers still need the peer
                  * to decide whether this was their expected datagram. */
                 *user_peer = packet->source;
-                kfree(packet);
+                if (atomic_dec_and_test(&packet->refs)) kfree(packet);
                 return NET_UDP_ERR_TRUNCATED;
             }
             memcpy(user_data, packet->data, received);
             *user_peer = packet->source;
-            kfree(packet);
+            if (atomic_dec_and_test(&packet->refs)) kfree(packet);
             return received;
         }
         if (icmp_error) return NET_ERR_ICMP;

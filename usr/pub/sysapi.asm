@@ -38,6 +38,7 @@ global tty_setattr
 global tty_getsize
 global net_ping
 global udp_open
+global udp_open_ex
 global udp_sendto
 global udp_recvfrom
 global net_get_info
@@ -266,6 +267,11 @@ section .text
 
     udp_open:
         mov rax,38
+        int 0x80
+        ret
+
+    udp_open_ex:
+        mov rax,59
         int 0x80
         ret
 

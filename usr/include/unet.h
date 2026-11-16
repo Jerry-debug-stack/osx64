@@ -21,6 +21,10 @@ typedef struct udp_peer {
 /* UINT32_MAX waits without a caller deadline. Zero retains each operation's
  * current meaning: immediate poll for receive, invalid for connect/send. */
 #define NET_TIMEOUT_INFINITE UINT32_MAX
+/* All sockets sharing one UDP port must opt in. Broadcast datagrams go to
+ * every matching socket; unicast flows choose one socket by peer hash.
+ * IPv4 multicast is not yet supported. */
+#define UDP_OPEN_REUSE 1U
 /* ping has two additional results: no reply before its deadline, and a
  * failure to enqueue the echo request. */
 #define NET_PING_ERR_NO_REPLY -4
