@@ -140,6 +140,7 @@ typedef struct tcp_socket {
     tcp_state_t state;
     uint8_t sending, fin_acked, peer_fin, reset, error_valid, icmp_hard;
     uint8_t rtt_valid, rtt_pending, syn_retransmitted;
+    uint8_t duplicate_acks, fast_recovery, fast_retransmit_pending;
     net_icmp_error_t last_error;
     /* A listener owns one unaccepted handshake/connection. */
     struct tcp_socket *pending;
@@ -264,6 +265,9 @@ static void tcp_rto_sample(tcp_socket_t *sock, uint64_t now)
 static void tcp_rto_backoff(tcp_socket_t *sock)
 {
     sock->rtt_pending = 0;
+    sock->duplicate_acks = 0;
+    sock->fast_recovery = 0;
+    sock->fast_retransmit_pending = 0;
     uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
     sock->rto_ms = rto >= TCP_RTO_MAX_MS / 2 ?
                    TCP_RTO_MAX_MS : rto * 2;
@@ -1217,8 +1221,49 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     if ((int32_t)(ack - sock->snd_una) >= 0 &&
         (int32_t)(sock->snd_nxt - ack) >= 0) {
         uint32_t previous = sock->snd_una;
+        uint16_t advertised_window = be16(tcp + 14);
+        /* A window update, a data-bearing ACK, or an ACK with no flight is
+         * not evidence of a lost segment. */
+        bool duplicate = sock->sending && ack == previous &&
+            sock->snd_nxt != previous && bytes == tcp_header &&
+            !(flags & (TCP_SYN | TCP_FIN)) &&
+            advertised_window == sock->remote_window;
+        if (duplicate && sock->remote_mss) {
+            if (sock->duplicate_acks < 255) sock->duplicate_acks++;
+            if (sock->duplicate_acks == 3 && !sock->fast_recovery) {
+                uint32_t flight = sock->snd_nxt - previous;
+                uint32_t minimum = 2U * sock->remote_mss;
+                sock->ssthresh = flight / 2 > minimum ?
+                                  flight / 2 : minimum;
+                sock->cwnd = sock->ssthresh + 3U * sock->remote_mss;
+                if (sock->cwnd > TCP_CWND_MAX)
+                    sock->cwnd = TCP_CWND_MAX;
+                sock->fast_recovery = 1;
+                sock->fast_retransmit_pending = 1;
+                sock->rtt_pending = 0; /* Karn: no sample across retries. */
+            } else if (sock->fast_recovery &&
+                       sock->cwnd < TCP_CWND_MAX) {
+                sock->cwnd += sock->remote_mss;
+                if (sock->cwnd > TCP_CWND_MAX)
+                    sock->cwnd = TCP_CWND_MAX;
+            }
+        } else if (ack == previous) {
+            sock->duplicate_acks = 0;
+        }
         sock->snd_una = ack;
-        if (ack != previous) tcp_cwnd_acked(sock, ack - previous);
+        if (ack != previous) {
+            sock->duplicate_acks = 0;
+            if (sock->fast_recovery) {
+                /* Reno leaves recovery on the first new cumulative ACK.
+                 * Another loss in the same burst falls back to the RTO. */
+                sock->cwnd = sock->ssthresh;
+                sock->fast_recovery = 0;
+                sock->fast_retransmit_pending = 0;
+                sock->ca_acked = 0;
+            } else {
+                tcp_cwnd_acked(sock, ack - previous);
+            }
+        }
         if (ack != previous && sock->rtt_pending &&
             (int32_t)(ack - sock->rtt_seq) >= 0)
             tcp_rto_sample(sock, hpet_counter_now());
@@ -2374,6 +2419,9 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
             uint32_t unacked = sock->snd_una;
             bool dead = sock->state == TCP_CLOSED;
             uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
+            uint32_t mss = sock->remote_mss;
+            bool fast_retransmit = sock->fast_retransmit_pending;
+            sock->fast_retransmit_pending = 0;
             spin_unlock(&tcp_lock);
             if (dead) { result = -1; goto out; }
             if (unacked == end) break;
@@ -2383,6 +2431,18 @@ int net_tcp_send(int fd, const void *user_data, size_t length,
                  * from this ACK, not from the start of the whole burst. */
                 observed_una = unacked;
                 timer_started = now;
+            }
+            if (fast_retransmit) {
+                uint32_t piece = mss;
+                uint32_t remaining = end - unacked;
+                if (piece > remaining) piece = remaining;
+                if (tcp_send_range(sock, data, unacked, unacked + piece,
+                                   offset + (uint32_t)(unacked - first))) {
+                    result = -1;
+                    goto out;
+                }
+                timer_started = hpet_counter_now();
+                continue;
             }
             if (hpet_elapsed_ms(started, now) >= timeout_ms) goto out;
             if (hpet_elapsed_ms(timer_started, now) >= rto) {
