@@ -2403,6 +2403,9 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
         if (packet) {
             int received = packet->length;
             if ((size_t)received > capacity) {
+                /* The data is discarded, but callers still need the peer
+                 * to decide whether this was their expected datagram. */
+                *user_peer = packet->source;
                 kfree(packet);
                 return -2;
             }

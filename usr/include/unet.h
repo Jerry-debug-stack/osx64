@@ -69,11 +69,12 @@ typedef struct net_interface_info {
 } net_interface_info_t;
 
 /* The largest UDP payload in a 65535-byte IPv4 packet is 65507 bytes.
- * Larger sends use IPv4 fragmentation on the local Ethernet link. Datagram
+ * Larger sends use IPv4 fragmentation on the local Ethernet link.
  * Applications should normally stay within one frame because losing any
  * fragment loses the whole datagram. Delivery is best effort; sendto can
  * fail after some fragments leave.
- * recvfrom discards a datagram larger than its buffer and returns -2. */
+ * recvfrom discards a datagram larger than its buffer and returns -2, but
+ * still fills the source peer. The data buffer is left untouched. */
 #define UDP_SEND_MAX 65507
 #define UDP_SINGLE_FRAME_PAYLOAD_MAX 1472
 /* Compatibility with callers that used this name for a one-frame buffer. */

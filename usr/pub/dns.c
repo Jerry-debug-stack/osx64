@@ -275,9 +275,12 @@ static int query_one(int socket_fd, const char *name, uint32_t server,
             int size = udp_recvfrom(socket_fd, &source, response,
                                     sizeof(response), timeout - (now - started));
             if (size == -3) break;
-            if (size == -2)
+            if (size == -2) {
+                if (source.ip != server || source.port != DNS_PORT)
+                    continue;
                 return query_tcp(query, bytes, name, server, id,
                                  address, alias);
+            }
             if (size < 0) return -3;
             if (source.ip != server || source.port != DNS_PORT) continue;
             int result = parse_answer(response, size, id, name,
