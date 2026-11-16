@@ -298,7 +298,7 @@ static int acquire(int socket_fd, const uint8_t mac[6], uint32_t *xid,
         if (result == DHCP_EXCHANGE_NAK) continue;
         if (result || ack.address != offer.address) return -1;
         int conflict = net_probe_address(ack.address, ack.mask);
-        if (conflict > 0) {
+        if (conflict == NET_PROBE_CONFLICT) {
             uint8_t decline[DHCP_PACKET_BYTES];
             udp_peer_t broadcast = {
                 .ip = 0xffffffffU, .port = DHCP_SERVER_PORT,
@@ -310,7 +310,8 @@ static int acquire(int socket_fd, const uint8_t mac[6], uint32_t *xid,
             printf("dhcp: address conflict; declined offer\n");
             continue;
         }
-        if (conflict < 0 || bind_reply(&ack, NULL, sent_ms, lease)) return -1;
+        if (conflict != NET_PROBE_AVAILABLE ||
+            bind_reply(&ack, NULL, sent_ms, lease)) return -1;
         return 0;
     }
     return -1;

@@ -74,8 +74,9 @@ int main(char *argv[])
         (argc < 4 || !parse_ip(argv[3], &config.gateway)) &&
         (argc < 5 || !parse_ip(argv[4], &config.dns))) {
         int conflict = net_probe_address(config.address, config.netmask);
-        if (conflict) {
-            printf(conflict > 0 ? "netctl: address already in use\n" :
+        if (conflict != NET_PROBE_AVAILABLE) {
+            printf(conflict == NET_PROBE_CONFLICT ?
+                   "netctl: address already in use\n" :
                                   "netctl: could not verify address\n");
             exit(1);
         }

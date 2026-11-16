@@ -979,7 +979,7 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     spin_lock(&state_lock);
     if (probe.active || config_generation != generation) {
         spin_unlock(&state_lock);
-        return -2;
+        return NET_PROBE_BUSY;
     }
     probe.active = 1;
     probe.conflict = 0;
@@ -1000,7 +1000,7 @@ int net_probe_address(uint32_t address, uint32_t netmask)
         result = wait_probe(wait_ms, generation);
     }
     spin_lock(&state_lock);
-    if (probe.conflict) result = 1;
+    if (probe.conflict) result = NET_PROBE_CONFLICT;
     probe.active = 0;
     spin_unlock(&state_lock);
     return result;

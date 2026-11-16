@@ -35,6 +35,12 @@ typedef struct udp_peer {
  * net_get_error(fd) supplies details for a live socket; use fd=-1 after a
  * failed tcp_connect, since that operation did not return a socket. */
 #define NET_ERR_ICMP -6
+
+/* net_probe_address: zero is free, one is an ARP conflict. A probe already
+ * running returns BUSY; other failures use NET_ERR_FAILURE. */
+#define NET_PROBE_AVAILABLE 0
+#define NET_PROBE_CONFLICT 1
+#define NET_PROBE_BUSY -2
 typedef struct net_icmp_error {
     uint8_t type;
     uint8_t code;
