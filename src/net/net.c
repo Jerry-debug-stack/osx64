@@ -119,6 +119,7 @@ typedef struct tcp_socket {
     uint16_t local_port, remote_port, remote_window, remote_mss;
     uint8_t remote_mac[6];
     uint32_t snd_una, snd_nxt, rcv_nxt;
+    uint32_t snd_wl1, snd_wl2;
     tcp_state_t state;
     uint8_t sending, fin_acked, peer_fin, reset, error_valid, icmp_hard;
     net_icmp_error_t last_error;
@@ -954,6 +955,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             goto tcp_received;
         sock->snd_una = ack;
         sock->remote_window = be16(tcp + 14);
+        sock->snd_wl1 = seq;
+        sock->snd_wl2 = ack;
         sock->state = TCP_ESTABLISHED;
     }
     if (sock->state == TCP_SYN_SENT) {
@@ -966,6 +969,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
             sock->snd_una = ack;
             sock->rcv_nxt = seq + 1;
             sock->remote_window = be16(tcp + 14);
+            sock->snd_wl1 = seq;
+            sock->snd_wl2 = ack;
             sock->remote_mss = tcp_peer_mss(tcp, tcp_header);
             sock->state = TCP_ESTABLISHED;
             reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
@@ -989,10 +994,23 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         goto tcp_received;
     }
     if (!(flags & TCP_ACK) || (flags & TCP_SYN)) goto tcp_received;
+    if ((int32_t)(ack - sock->snd_nxt) > 0) {
+        /* This ACK claims data that we have not sent. Its payload and
+         * window advertisement are both invalid for this connection. */
+        reply_bytes = tcp_frame(reply, sock, sock->snd_nxt,
+                                TCP_ACK, NULL, 0);
+        goto tcp_received;
+    }
     if ((int32_t)(ack - sock->snd_una) >= 0 &&
         (int32_t)(sock->snd_nxt - ack) >= 0) {
         sock->snd_una = ack;
-        sock->remote_window = be16(tcp + 14);
+        if ((int32_t)(seq - sock->snd_wl1) > 0 ||
+            (seq == sock->snd_wl1 &&
+             (int32_t)(ack - sock->snd_wl2) >= 0)) {
+            sock->remote_window = be16(tcp + 14);
+            sock->snd_wl1 = seq;
+            sock->snd_wl2 = ack;
+        }
         if (sock->state == TCP_FIN_WAIT && ack == sock->snd_nxt)
             sock->fin_acked = 1;
     }
