@@ -1205,6 +1205,24 @@ static void report_fragment_timeout(const uint8_t *first_fragment,
                         ICMP_REASSEMBLY_TIMEOUT, &config, generation);
 }
 
+/* The generic IPv4 option format has one-byte EOL/NOP entries and otherwise
+ * a length that includes its type and length bytes. Ignore unknown options,
+ * but never pass a malformed option list to a transport or reassembly slot. */
+static bool valid_ipv4_options(const uint8_t *ip, size_t header_bytes)
+{
+    for (size_t at = 20; at < header_bytes;) {
+        uint8_t kind = ip[at];
+        if (kind == 0) return true;
+        if (kind == 1) { at++; continue; }
+        if (header_bytes - at < 2) return false;
+        uint8_t option_bytes = ip[at + 1];
+        if (option_bytes < 2 || option_bytes > header_bytes - at)
+            return false;
+        at += option_bytes;
+    }
+    return true;
+}
+
 static void receive_ipv4(const uint8_t *frame, size_t length)
 {
     if (length < 14 + 20)
@@ -1212,7 +1230,8 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     const uint8_t *ip = frame + 14;
     uint8_t header_bytes = (ip[0] & 15) * 4;
     if ((ip[0] >> 4) != 4 || header_bytes < 20 ||
-        length < 14U + header_bytes || checksum(ip, header_bytes) != 0)
+        length < 14U + header_bytes || checksum(ip, header_bytes) != 0 ||
+        !valid_ipv4_options(ip, header_bytes))
         return;
     uint16_t total = be16(ip + 2);
     uint32_t source = be32(ip + 12);
