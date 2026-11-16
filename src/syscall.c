@@ -321,4 +321,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     net_tcp_accept,
     net_get_error,
     net_tcp_set_failure_timeout,
+    net_tcp_get_status,
 };

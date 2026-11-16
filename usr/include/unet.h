@@ -22,6 +22,15 @@ typedef struct net_icmp_error {
     udp_peer_t peer;
 } net_icmp_error_t;
 
+/* R1 is reached on the third RTO retransmission of the same data.
+ * warning_count remains available after ACK progress; current_retries
+ * resets when the cumulative ACK moves forward. */
+typedef struct net_tcp_status {
+    uint32_t failure_timeout_ms;
+    uint32_t current_retries;
+    uint32_t warning_count;
+} net_tcp_status_t;
+
 /* Only DHCP INIT broadcasts may request an unspecified IPv4 source. */
 #define UDP_SEND_SOURCE_ZERO 1
 

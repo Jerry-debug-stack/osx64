@@ -154,6 +154,7 @@ typedef struct tcp_socket {
     uint32_t srtt_ms, rttvar_ms, rto_ms, rtt_seq;
     uint32_t cwnd, ssthresh, ca_acked;
     uint32_t data_failure_ms;
+    uint32_t rto_retries, r1_warnings;
     uint64_t rtt_sent_at;
     uint64_t last_data_activity_at;
     uint64_t rcv_update_pending_at;
@@ -798,6 +799,39 @@ static int send_arp(uint16_t operation, const uint8_t *destination,
     if (queued || operation == 2)
         return send_control_frame(frame, sizeof(frame), generation);
     return send_data_frame(frame, sizeof(frame), generation);
+}
+
+/* R1 negative advice: a failed redirected gateway falls back to the
+ * configured gateway. Otherwise revalidate the current next-hop MAC.
+ * Keep the old Ethernet MAC in already-built TCP frames until ARP replies. */
+static void route_negative_advice(uint32_t destination, uint32_t generation)
+{
+    uint32_t current_generation, hop;
+    net_ipv4_config_t config = config_snapshot(&current_generation);
+    if (current_generation != generation ||
+        next_hop(&config, generation, destination, &hop)) return;
+    spin_lock(&state_lock);
+    if (generation != config_generation) {
+        spin_unlock(&state_lock);
+        return;
+    }
+    redirect_route_t *redirect = redirect_find(destination, generation,
+                                               hpet_counter_now());
+    if (redirect) {
+        redirect->destination = 0;
+        hop = config.gateway;
+    }
+    arp_entry_t *entry = arp_find(hop);
+    if (entry) {
+        entry->valid = 0;
+        entry->requested = 0;
+    }
+    bool request = arp_request_due(hop, hpet_counter_now());
+    spin_unlock(&state_lock);
+    if (request) {
+        static const uint8_t broadcast[6] = {255,255,255,255,255,255};
+        send_arp(1, broadcast, hop, NULL, &config, generation, true);
+    }
 }
 
 static void receive_arp(const uint8_t *frame, size_t length)
@@ -1497,6 +1531,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                 sock->last_data_activity_at = hpet_counter_now();
             sock->duplicate_acks = 0;
             sock->limited_transmit = 0;
+            sock->rto_retries = 0;
             if (sock->fast_recovery) {
                 if ((int32_t)(ack - sock->recover_seq) >= 0) {
                     /* NewReno leaves recovery only after the flight that
@@ -2488,6 +2523,26 @@ int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms)
     return 0;
 }
 
+int net_tcp_get_status(int fd, net_tcp_status_t *user_status)
+{
+    tcp_socket_t *sock = tcp_fd_socket(fd);
+    if (!sock || !user_buffer_accessible(get_current()->cr3, user_status,
+                                         sizeof(*user_status), true)) return -1;
+    spin_lock(&tcp_lock);
+    if (sock->state == TCP_LISTEN || sock->state == TCP_SYN_SENT) {
+        spin_unlock(&tcp_lock);
+        return -1;
+    }
+    net_tcp_status_t status = {
+        .failure_timeout_ms = sock->data_failure_ms,
+        .current_retries = sock->rto_retries,
+        .warning_count = sock->r1_warnings,
+    };
+    spin_unlock(&tcp_lock);
+    *user_status = status;
+    return 0;
+}
+
 int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
@@ -2761,7 +2816,14 @@ static int tcp_tx_step(tcp_socket_t *sock)
         }
         uint32_t piece = sock->remote_mss;
         tcp_rto_backoff(sock);
+        if (sock->rto_retries != UINT32_MAX) sock->rto_retries++;
+        bool advise = sock->rto_retries == 3;
+        if (advise && sock->r1_warnings != UINT32_MAX)
+            sock->r1_warnings++;
+        uint32_t destination = sock->remote_ip;
+        uint32_t generation = sock->generation;
         spin_unlock(&tcp_lock);
+        if (advise) route_negative_advice(destination, generation);
         if (!piece) return -1;
         if (piece > next - unacked) piece = next - unacked;
         if (tcp_send_range(sock, tx->data, unacked, unacked + piece,
