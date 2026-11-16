@@ -19,8 +19,9 @@ client, connect with `ssh -tt root@<target-ip>`. The host key is retained on
 the target disk; do not regenerate it during an ordinary update.
 
 The server supports one root account, Ed25519 public-key authentication and
-one active PTY-backed interactive shell. A second simultaneous connection is
-closed; after the first session exits, another can log in. It does not offer
+up to eight simultaneous PTY-backed interactive shells. Each session opens
+`/dev/ptmx` to claim a separate numbered PTY; excess connections are closed.
+It does not offer
 passwords, remote commands, SFTP, forwarding or rekey. The PTY reports a
 fixed 80x25 size. A session is closed after one hour; the initial handshake
 has a one-minute deadline.

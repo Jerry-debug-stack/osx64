@@ -2,13 +2,13 @@
  * authenticated interactive root shell is supported in this stage. */
 #include "sysapi.h"
 #include "uconst.h"
+#include "uprintf.h"
 #include "ustring.h"
 #include "vendor/tinyssh/channel.h"
 #include "vendor/tinyssh/global.h"
 #include "vendor/tinyssh/purge.h"
 
-#define SSH_MASTER "/dev/pty_m9"
-#define SSH_SLAVE "/dev/pty_s9"
+#define SSH_MASTER "/dev/ptmx"
 #define SSH_SHELL "/root/os/bash"
 #define SSH_FD_LIMIT 64
 
@@ -63,7 +63,15 @@ int channel_openterminal(const char *term, crypto_uint32 columns,
     if (!channel.maxpacket || channel.pid || channel.flagterminal) return 0;
     int master = open(SSH_MASTER, O_RDWR | O_NOCTTY, 0);
     if (master < 0) return 0;
-    int slave = open(SSH_SLAVE, O_RDWR | O_NOCTTY, 0);
+    int index = pty_getindex(master);
+    char slave_path[32];
+    if (index < 0 ||
+        u_format(slave_path, sizeof(slave_path), "/dev/pty_s%d", index) >=
+            sizeof(slave_path)) {
+        close(master);
+        return 0;
+    }
+    int slave = open(slave_path, O_RDWR | O_NOCTTY, 0);
     if (slave < 0) { close(master); return 0; }
     channel.master = master;
     channel.slave = slave;
@@ -263,7 +271,7 @@ int ssh_channel_cleanup(void)
             if (child_done) break;
             sleep_ms(20);
         }
-        /* Never hand PTY 9 to a new login while an old shell can still run. */
+        /* Never free this PTY slot while an old shell can still run. */
         if (!child_done) return -1;
     }
     channel_init();

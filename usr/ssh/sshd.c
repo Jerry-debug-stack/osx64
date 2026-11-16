@@ -1,4 +1,4 @@
-/* One-account SSH server: one active interactive session at a time. */
+/* One-account SSH server with a bounded set of independent PTY sessions. */
 #include "sysapi.h"
 #include "uconst.h"
 #include "uprintf.h"
@@ -17,6 +17,7 @@
 #define SSH_KEY_DIR "/root/etc/ssh"
 #define SSH_PUBLIC_KEY SSH_KEY_DIR "/ed25519.pk"
 #define SSH_HANDSHAKE_TIMEOUT_MS 60000
+#define SSH_MAX_SESSIONS 8
 
 static struct buf message = {global_bspace1, 0, GLOBAL_BSIZE};
 static struct buf scratch = {global_bspace2, 0, GLOBAL_BSIZE};
@@ -137,27 +138,31 @@ static int handle_connection(int fd)
     }
 }
 
-static int reap_session(int *session)
+static int reap_sessions(int sessions[SSH_MAX_SESSIONS])
 {
-    if (*session <= 0) return 0;
-    int status = 0;
-    int result = waitpid_nonblock(*session, &status);
-    if (result == 0) return 0;
-    *session = 0;
-    /* Exit 112 means the old shell could not be reaped.  Keep PTY9 reserved
-     * by stopping the listener instead of accepting another login. */
-    return result < 0 || status == 112 ? -1 : 1;
+    for (int i = 0; i < SSH_MAX_SESSIONS; i++) {
+        if (sessions[i] <= 0) continue;
+        int status = 0;
+        int result = waitpid_nonblock(sessions[i], &status);
+        if (result == 0) continue;
+        sessions[i] = 0;
+        /* Exit 112 means an old shell could not be reaped. Stop accepting
+         * new sessions until that PTY lifetime has been investigated. */
+        if (result < 0 || status == 112) return -1;
+    }
+    return 0;
 }
 
-static int stop_session(int session)
+static int stop_sessions(int sessions[SSH_MAX_SESSIONS])
 {
-    if (session <= 0) return 0;
-    (void)kill(session, SIGTERM);
+    for (int i = 0; i < SSH_MAX_SESSIONS; i++)
+        if (sessions[i] > 0) (void)kill(sessions[i], SIGTERM);
+    int failed = 0;
     for (int n = 0; n < 100; n++) {
-        int status;
-        int result = waitpid_nonblock(session, &status);
-        if (result > 0) return status == 112 ? -1 : 0;
-        if (result < 0) return -1;
+        if (reap_sessions(sessions) < 0) failed = 1;
+        int live = 0;
+        for (int i = 0; i < SSH_MAX_SESSIONS; i++) live += sessions[i] > 0;
+        if (!live) return failed ? -1 : 0;
         sleep_ms(20);
     }
     return -1;
@@ -184,16 +189,19 @@ int main(char *argv[])
         return 1;
     }
     printf("sshd: listening on TCP 22\n");
-    int session = 0;
+    int sessions[SSH_MAX_SESSIONS] = {0};
     int failed = 0;
     while (!stop_requested) {
-        if (reap_session(&session) < 0) { failed = 1; break; }
+        if (reap_sessions(sessions) < 0) { failed = 1; break; }
         udp_peer_t peer;
         int fd = tcp_accept(listener, &peer, 1000);
         if (fd == NET_ERR_TIMEOUT || fd == NET_TCP_ERR_ACCEPT_RETRY) continue;
         if (fd < 0) break;
-        if (reap_session(&session) < 0) { close(fd); failed = 1; break; }
-        if (session) { close(fd); continue; }
+        if (reap_sessions(sessions) < 0) { close(fd); failed = 1; break; }
+        int slot = -1;
+        for (int i = 0; i < SSH_MAX_SESSIONS; i++)
+            if (!sessions[i]) { slot = i; break; }
+        if (slot < 0) { close(fd); continue; }
         int child = fork();
         if (child == 0) {
             close(listener);
@@ -207,10 +215,10 @@ int main(char *argv[])
         }
         close(fd);
         if (child < 0) { failed = 1; break; }
-        session = child;
+        sessions[slot] = child;
     }
     close(listener);
-    if (stop_session(session) < 0) failed = 1;
+    if (stop_sessions(sessions) < 0) failed = 1;
     global_purge();
     return failed || !stop_requested ? 1 : 0;
 }
