@@ -90,7 +90,7 @@ int main(char *argv[])
             sysinfo_read_attr(dir, "device", device, sizeof(device)) ||
             sysinfo_read_attr(dir, "class", class_code,
                               sizeof(class_code))) {
-            printf("%s unavailable\n", name);
+            dprintf(2, "lspci: %s unavailable\n", name);
             status = 1;
             continue;
         }

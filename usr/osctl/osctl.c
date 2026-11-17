@@ -119,7 +119,7 @@ static int write_all(int fd, const void *data, size_t length)
 static int select_release(const char *id)
 {
     if (!release_id_valid(id) || !release_ready(id)) {
-        printf("osctl: release %s is not complete\n", id);
+        dprintf(2, "osctl: release %s is not complete\n", id);
         return -1;
     }
     if (ensure_meta() != 0) return -1;
@@ -296,7 +296,7 @@ static int install(void)
 {
     const char *root = getenv("OS_ROOT");
     if (!root || strcmp(root, SOURCE_ROOT) != 0) {
-        printf("osctl: boot with user=module before installing\n");
+        dprintf(2, "osctl: boot with user=module before installing\n");
         return -1;
     }
     if (!regular_file(SOURCE_ROOT "/bin/bash")) return -1;
@@ -305,7 +305,7 @@ static int install(void)
     printf("osctl: copying %s to %s\n", SOURCE_ROOT, target);
     if (copy_tree(SOURCE_ROOT, target, 0) != 0 || sync() != 0 ||
         create_ready(target, id) != 0 || sync() != 0) {
-        printf("osctl: install incomplete; existing selection unchanged\n");
+        dprintf(2, "osctl: install incomplete; existing selection unchanged\n");
         return -1;
     }
     printf("osctl: installed %s; run 'osctl use %s' to select it\n", id, id);
@@ -326,9 +326,9 @@ static int install_archive(const char *source)
     printf("osctl: extracting %s to %s\n", source, target);
     if (archive_process(source, target, 1) != 0 || sync() != 0 ||
         create_ready(target, id) != 0 || sync() != 0) {
-        printf("osctl: install incomplete; existing selection unchanged\n");
+        dprintf(2, "osctl: install incomplete; existing selection unchanged\n");
         if (remove_tree(target, 0) != 0)
-            printf("osctl: incomplete directory %s needs removal\n", target);
+            dprintf(2, "osctl: incomplete directory %s needs removal\n", target);
         return -1;
     }
     printf("osctl: installed %s; run 'osctl use %s' to select it\n", id, id);
@@ -482,14 +482,14 @@ static int remove_release(const char *id)
     release_record_t record;
     for (unsigned i = 0; i < 2; i++)
         if (read_record(i, &record) == 0 && strcmp(record.id, id) == 0) {
-            printf("osctl: %s is referenced by a boot selector\n", id);
+            dprintf(2, "osctl: %s is referenced by a boot selector\n", id);
             return -1;
         }
     char path[80];
     if (path_join(path, sizeof(path), RELEASE_STORE, id) != 0) return -1;
     int fd = open(path, O_RDONLY, 0);
     if (fd < 0) {
-        printf("osctl: %s is not in the new release store\n", id);
+        dprintf(2, "osctl: %s is not in the new release store\n", id);
         return -1;
     }
     close(fd);

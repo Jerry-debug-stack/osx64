@@ -72,7 +72,7 @@ int main(char *argv[])
                               sizeof(block_size)) ||
             sysinfo_read_attr(dir, "blocks", blocks, sizeof(blocks)) ||
             sysinfo_read_attr(dir, "state", state, sizeof(state))) {
-            printf("%s unavailable\n", name);
+            dprintf(2, "lsblk: %s unavailable\n", name);
             status = 1;
             continue;
         }

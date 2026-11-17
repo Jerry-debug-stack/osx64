@@ -40,7 +40,7 @@ static int list_disks(void)
                               sizeof(product)) ||
             sysinfo_read_attr(dir, "speed_kbps", speed,
                               sizeof(speed))) {
-            printf("disk %s unavailable\n", name);
+            dprintf(2, "lsusb: disk %s unavailable\n", name);
             status = -1;
             continue;
         }

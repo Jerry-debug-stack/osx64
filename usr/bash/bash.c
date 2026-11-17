@@ -165,7 +165,7 @@ int main(char* argv[])
     char* prompt = interactive ? malloc(512) : NULL;
     shell_line_t *line = malloc(sizeof(*line));
     if (!buffer || !line || (interactive && (!path || !prompt))) {
-        printf("shell: out of memory\n");
+        dprintf(2, "bash: out of memory\n");
         exit(1);
     }
     shell_path_init();
@@ -173,12 +173,12 @@ int main(char* argv[])
     const char *inherited_path = getenv("PATH");
     if (inherited_path) {
         if (import_path(inherited_path, &command_path) != 0)
-            printf("shell: inherited PATH invalid; using default\n");
+            dprintf(2, "bash: inherited PATH invalid; using default\n");
     } else if (shell_path_load(&command_path) != 0) {
-        printf("shell: settings unavailable; using default PATH\n");
+        dprintf(2, "bash: settings unavailable; using default PATH\n");
     }
     if (export_path() != 0)
-        printf("shell: could not export PATH\n");
+        dprintf(2, "bash: could not export PATH\n");
     input_line_reader_t reader = {
         .fd = input_fd,
         /* A child command may read the same redirected fd 0. */
@@ -205,17 +205,17 @@ int main(char* argv[])
             continue;
         }
         if (ret == INPUT_LINE_ERROR) {
-            printf("bash: input read failed\n");
+            dprintf(2, "bash: input read failed\n");
             last_status = 1;
             break;
         }
         if (ret == INPUT_LINE_INVALID) {
-            printf("bash: input line too long or contains NUL\n");
+            dprintf(2, "bash: input line too long or contains NUL\n");
             last_status = 1;
             continue;
         }
         if (ret == INPUT_LINE_TTY_OVERFLOW) {
-            printf("bash: terminal input line too long\n");
+            dprintf(2, "bash: terminal input line too long\n");
             last_status = 1;
             continue;
         }
@@ -225,7 +225,7 @@ int main(char* argv[])
             continue;
         ret = shell_parse(buffer, line);
         if (ret == -1) {
-            printf("syntax error!\n");
+            dprintf(2, "bash: syntax error\n");
             last_status = 1;
         } else {
             last_status = run_line(line, last_status);
@@ -255,7 +255,7 @@ static int apply_redirections(const shell_command_t *command)
         int fd = open(command->input, O_RDONLY, 0);
         if (fd < 0 || dup2(fd, 0) < 0) {
             if (fd >= 0) close(fd);
-            printf("shell: cannot open input: %s\n", command->input);
+            dprintf(2, "bash: cannot open input: %s\n", command->input);
             return -1;
         }
         close(fd);
@@ -266,7 +266,7 @@ static int apply_redirections(const shell_command_t *command)
         int fd = open(command->output, flags, 0644);
         if (fd < 0 || dup2(fd, 1) < 0) {
             if (fd >= 0) close(fd);
-            printf("shell: cannot open output: %s\n", command->output);
+            dprintf(2, "bash: cannot open output: %s\n", command->output);
             return -1;
         }
         close(fd);
@@ -360,7 +360,7 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
     for (int i = 0; i < count; i++) {
         int next[2] = {-1, -1};
         if (i + 1 < count && pipe(next) < 0) {
-            printf("shell: pipe failed\n");
+            dprintf(2, "bash: pipe failed\n");
             result = 1;
             break;
         }
@@ -405,7 +405,7 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
         if (next[1] >= 0) close(next[1]);
         previous_read = next[0];
         if (pid < 0) {
-            printf("shell: fork failed\n");
+            dprintf(2, "bash: fork failed\n");
             result = 1;
             break;
         }
@@ -626,7 +626,7 @@ static int bash_kill(char* argv[], int length)
         printf("kill: sent SIGTERM to job %d\n", id);
         return 0;
     }
-    printf("kill: no such job: %d\n", id);
+    dprintf(2, "kill: no such job: %d\n", id);
     return 1;
 }
 
@@ -634,12 +634,11 @@ static int bash_cd(char* argv[], int length)
 {
     if (length == 1) {
         int ret = chdir(argv[0]);
-        if (ret)
-            printf("target failed!\n");
-        return ret;
+        if (ret) dprintf(2, "cd: %s failed (%d)\n", argv[0], ret);
+        return ret ? 1 : 0;
     } else {
-        printf("cd [dest]\nto go to where you want!\n");
-        return -1;
+        dprintf(2, "usage: cd path\n");
+        return 2;
     }
 }
 
@@ -651,15 +650,15 @@ static int bash_setname(char* argv[], int length)
     } else if (length == 1) {
         int len = strlen(argv[0]);
         if (len > 63) {
-            printf("name too long\n");
-            return -1;
+            dprintf(2, "setname: name too long\n");
+            return 2;
         } else {
             strcpy(&name[0], argv[0]);
             return 0;
         }
     } else {
-        printf("setname [name]\njust enter a name for this tty\n");
-        return -1;
+        dprintf(2, "usage: setname [name]\n");
+        return 2;
     }
 }
 
@@ -668,7 +667,7 @@ static int bash_path(char* argv[], int length)
     if (length == 1 && strcmp(argv[0], "reload") == 0) {
         shell_path_t loaded;
         if (shell_path_load(&loaded) != 0) {
-            printf("path: cannot load %s; keeping current PATH\n",
+            dprintf(2, "path: cannot load %s; keeping current PATH\n",
                    shell_path_config());
             return -1;
         }
