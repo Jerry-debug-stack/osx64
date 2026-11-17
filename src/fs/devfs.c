@@ -117,33 +117,33 @@ static int devfs_lookup(UNUSED struct inode *dir, UNUSED struct dentry *dentry)
 
 static int devfs_create(UNUSED struct inode *dir, UNUSED struct dentry *dentry, UNUSED int mode)
 {
-    return -1;  // 不允许创建文件
+    return OS_ERR_READ_ONLY;
 }
 
 static int devfs_unlink(UNUSED struct inode *dir, UNUSED struct dentry *dentry)
 {
-    return -1;  // 不允许删除
+    return OS_ERR_READ_ONLY;
 }
 
 static int devfs_mkdir(UNUSED struct inode *dir, UNUSED struct dentry *dentry, UNUSED int mode)
 {
-    return -1;  // 不允许创建子目录
+    return OS_ERR_READ_ONLY;
 }
 
 static int devfs_rmdir(UNUSED struct inode *dir, UNUSED struct dentry *dentry)
 {
-    return -1;  // 不允许删除目录
+    return OS_ERR_READ_ONLY;
 }
 
 static int devfs_rename(UNUSED struct inode *old_dir, UNUSED struct dentry *old_dentry,
                         UNUSED struct inode *new_dir, UNUSED const char *new_name)
 {
-    return -1;  // 不允许重命名
+    return OS_ERR_READ_ONLY;
 }
 
 static int devfs_setattr(UNUSED struct inode *inode, UNUSED struct iattr *attr)
 {
-    return -1;  // 不允许修改属性
+    return OS_ERR_READ_ONLY;
 }
 
 static int devfs_delete(UNUSED struct inode *inode)

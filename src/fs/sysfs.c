@@ -28,11 +28,11 @@ static dentry_t *sysfs_usb_disks_dir;
 static uint64_t next_ino = 1;
 
 static int deny_create(UNUSED inode_t *dir, UNUSED dentry_t *dentry,
-                       UNUSED int mode) { return -1; }
-static int deny_unlink(UNUSED inode_t *dir, UNUSED dentry_t *dentry) { return -1; }
+                       UNUSED int mode) { return OS_ERR_READ_ONLY; }
+static int deny_unlink(UNUSED inode_t *dir, UNUSED dentry_t *dentry) { return OS_ERR_READ_ONLY; }
 static int deny_rename(UNUSED inode_t *old_dir, UNUSED dentry_t *old_dentry,
-                       UNUSED inode_t *new_dir, UNUSED const char *name) { return -1; }
-static int deny_setattr(UNUSED inode_t *inode, UNUSED iattr_t *attr) { return -1; }
+                       UNUSED inode_t *new_dir, UNUSED const char *name) { return OS_ERR_READ_ONLY; }
+static int deny_setattr(UNUSED inode_t *inode, UNUSED iattr_t *attr) { return OS_ERR_READ_ONLY; }
 
 static void sysfs_attr_free(sysfs_attr_t *attr)
 {
@@ -63,7 +63,7 @@ static inode_operations_t sysfs_inode_ops = {
 static int sysfs_open(UNUSED inode_t *inode, file_t *file)
 {
     return ((file->flags & O_ACCMODE) == O_RDONLY &&
-            !(file->flags & (O_TRUNC | O_APPEND))) ? 0 : -1;
+            !(file->flags & (O_TRUNC | O_APPEND))) ? 0 : OS_ERR_READ_ONLY;
 }
 
 static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
@@ -72,8 +72,10 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     if (!count)
         return 0;
     sysfs_attr_t *attr = file->inode->private_data;
-    if (!attr || *ppos < 0)
-        return -1;
+    if (!attr)
+        return OS_ERR_BAD_FORMAT;
+    if (*ppos < 0)
+        return OS_ERR_INVALID;
     uint64_t pos = (uint64_t)*ppos;
     char state_text[2];
     char irq_text[768];
@@ -86,7 +88,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
             dev = ((partition_t *)dev)->parent;
         uint32_t state = __atomic_load_n(&dev->state, __ATOMIC_ACQUIRE);
         if (state > BLOCK_OFFLINE)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         state_text[0] = '0' + state;
         state_text[1] = '\n';
         text = state_text;
@@ -96,7 +98,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
         text = memory_text;
     } else if (attr->cpu_irq_stats) {
         if (attr->cpu_id >= cpus->total_num)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         CPU_ITEM *cpu = &cpus->items[attr->cpu_id];
         text_size = sprintf(irq_text,
             "timer %lu\nidle_timer %lu\nkeyboard %lu\nahci %lu\n"
