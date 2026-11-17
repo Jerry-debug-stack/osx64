@@ -183,9 +183,19 @@ int main(char *argv[])
         dprintf(2, "sshd: missing or invalid persistent Ed25519 host key\n");
         return 1;
     }
-    int listener = tcp_listen(22);
+    /* netmanager starts before us, but its DHCP child can finish later.
+     * Keep the service alive until an address and link are available. */
+    int listener = OS_ERR_UNAVAILABLE;
+    while (!stop_requested) {
+        listener = tcp_listen(22);
+        if (listener >= 0 || (listener != OS_ERR_NET_UNREACH &&
+                              listener != OS_ERR_UNAVAILABLE))
+            break;
+        if (sleep_ms(250) < 0 && stop_requested) break;
+    }
+    if (stop_requested) return 0;
     if (listener < 0) {
-        dprintf(2, "sshd: listen failed\n");
+        dprintf(2, "sshd: listen failed (%d)\n", listener);
         return 1;
     }
     printf("sshd: listening on TCP 22\n");
