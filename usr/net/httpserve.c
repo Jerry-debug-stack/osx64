@@ -90,12 +90,31 @@ static int request_status(int fd)
 static int serve_file(int fd, const char *path)
 {
     int file = open(path, O_RDONLY | O_NOFOLLOW, 0);
-    if (file < 0) return send_status(fd, 404, "Not Found", "not found\n");
-    stat_t stat;
-    if (fstat(file, &stat) != 0 || !S_ISREG(stat.mode) ||
-        stat.file_size > SERVE_MAX_BYTES) {
-        close(file);
+    if (file == OS_ERR_NOT_FOUND)
         return send_status(fd, 404, "Not Found", "not found\n");
+    if (file < 0) {
+        dprintf(2, "httpserve: open %s failed (%d)\n", path, file);
+        return send_status(fd, 500, "Internal Server Error",
+                           "file unavailable\n");
+    }
+    stat_t stat;
+    int result = fstat(file, &stat);
+    if (result < 0) {
+        close(file);
+        dprintf(2, "httpserve: fstat %s failed (%d)\n", path, result);
+        return send_status(fd, 500, "Internal Server Error",
+                           "file unavailable\n");
+    }
+    if (!S_ISREG(stat.mode)) {
+        close(file);
+        return send_status(fd, 403, "Forbidden", "not a regular file\n");
+    }
+    if (stat.file_size > SERVE_MAX_BYTES) {
+        close(file);
+        dprintf(2, "httpserve: file %s exceeds limit (%d)\n", path,
+                OS_ERR_TOO_LARGE);
+        return send_status(fd, 500, "Internal Server Error",
+                           "file too large\n");
     }
     char header[256];
     int used = u_format(header, sizeof(header),
@@ -106,7 +125,7 @@ static int serve_file(int fd, const char *path)
         close(file);
         return OS_ERR_TOO_LARGE;
     }
-    int result = send_all(fd, header, used);
+    result = send_all(fd, header, used);
     if (result < 0) {
         close(file);
         return result;
