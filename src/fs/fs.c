@@ -1248,7 +1248,7 @@ static void dentry_cache_task(void)
 
 int devfs_block_register(const char *name,int mode, struct file_operations *fops,block_device_t *bdev,uint64_t flags,bool locked)
 {
-    int ret = -1;
+    int ret = OS_ERR_UNAVAILABLE;
     if (!locked){
         write_lock(&vfs_mgr.mount_lock);
         write_lock(&vfs_mgr.namespace_lock);
@@ -1256,14 +1256,22 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
     if (!devfs_sb)
         goto out;
 
-    dentry_t *find = __vfs_lookup_locked(devfs_sb->root,name);
+    int lookup_result;
+    dentry_t *find = vfs_lookup_result_locked(devfs_sb->root, name,
+                                              &lookup_result);
     if (find){
         dentry_put(find);
+        ret = OS_ERR_EXISTS;
+        goto out;
+    }
+    if (lookup_result != VFS_LOOKUP_MISSING) {
+        ret = lookup_result;
         goto out;
     }
 
     inode_t *new_node = kmalloc(sizeof(inode_t));
     if (!new_node){
+        ret = OS_ERR_NO_MEMORY;
         goto out;
     }
 
@@ -1284,6 +1292,7 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
     dentry_t *new_dentry = dentry_create(name,new_node);
     if (!new_dentry){
         kfree(new_node);
+        ret = OS_ERR_NO_MEMORY;
         goto out;
     }
     block_get(bdev); /* inode owns this reference until its final delete */

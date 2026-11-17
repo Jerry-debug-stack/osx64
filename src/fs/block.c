@@ -84,14 +84,15 @@ int block_register(block_device_t *dev,bool locked)
         return ret;
     }
 
-    if (sysfs_block_register_locked(dev) != 0) {
+    ret = sysfs_block_register_locked(dev);
+    if (ret < 0) {
         if (__devfs_unregister_locked(dev->name) != 0)
             halt();
         if (!locked) {
             write_unlock(&vfs_mgr.namespace_lock);
             write_unlock(&vfs_mgr.mount_lock);
         }
-        return -1;
+        return ret;
     }
 
     /* devfs_block_register owns its inode reference; a partition also keeps
@@ -567,10 +568,11 @@ static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int inde
 
     sprintf(&part->device.name[0],"%s%d",18,&part->parent->name[0],index + 1);
 
-    if (block_register(&part->device,locked)) {
+    int registered = block_register(&part->device,locked);
+    if (registered < 0) {
         wb_printf("[  MBR  ] failed to register primary partition %d\n", index + 1);
         kfree(part);
-        return OS_ERR_UNCLASSIFIED;
+        return registered;
     }
 
     read_uuid(part);
@@ -656,10 +658,11 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
             part->device.write        = partition_write;
             part->device.private_data = part;
             sprintf(part->device.name,"%s%d",(uint32_t)sizeof(part->device.name),disk->name,partition_number);
-            if (block_register(&part->device,locked)) {
+            int registered = block_register(&part->device,locked);
+            if (registered < 0) {
                 wb_printf("[  MBR  ] failed to register logical partition %d\n", partition_number);
                 kfree(part);
-                return OS_ERR_UNCLASSIFIED;
+                return registered;
             }
 
             read_uuid(part);

@@ -472,12 +472,16 @@ out:
 
 int sysfs_block_register_locked(block_device_t *dev)
 {
-    if (!dev || !sysfs_block_dir ||
-        sysfs_find_child_locked(sysfs_block_dir, dev->name))
-        return -1;
+    if (!dev)
+        return OS_ERR_INVALID;
+    if (!sysfs_block_dir)
+        return OS_ERR_UNAVAILABLE;
+    if (sysfs_find_child_locked(sysfs_block_dir, dev->name))
+        return OS_ERR_EXISTS;
     dentry_t *dir = sysfs_add_dir_locked(sysfs_block_dir, dev->name);
     if (!dir)
-        return -1;
+        return OS_ERR_NO_MEMORY;
+    int error = OS_ERR_NO_MEMORY;
     char number[32];
     char controller[9];
     sysfs_decimal(number, dev->block_size);
@@ -541,8 +545,10 @@ int sysfs_block_register_locked(block_device_t *dev)
         goto rollback;
     if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_USB) {
         if (!sysfs_usb_disks_dir ||
-            sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name))
+            sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name)) {
+            error = !sysfs_usb_disks_dir ? OS_ERR_UNAVAILABLE : OS_ERR_EXISTS;
             goto rollback;
+        }
         dentry_t *usb = sysfs_add_dir_locked(sysfs_usb_disks_dir, dev->name);
         if (!usb) goto rollback;
         sysfs_hex(number, dev->vendor_id, 4);
@@ -565,7 +571,7 @@ usb_rollback:
                                                    dev->name));
 rollback:
     sysfs_remove_dir_locked(dir);
-    return -1;
+    return error;
 }
 
 int sysfs_block_unregister_locked(block_device_t *dev)
