@@ -77,6 +77,10 @@ typedef struct net_tcp_status {
     uint8_t peer_eof;
     uint8_t connection_closed;
     uint8_t failure_reason;
+    /* Last OS_ERR_* from a background data send; zero if none. A later peer
+     * error can supersede failure_reason without erasing this observation.
+     * OS_ERR_AGAIN here describes TX contention, not a retryable connection. */
+    int32_t local_error;
 } net_tcp_status_t;
 
 #define NET_TCP_FAIL_NONE 0
