@@ -1498,7 +1498,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
         ret += to_write;
     }
 
-    bool metadata_failed = false;
+    int metadata_error = 0;
     if (ret > 0 || dirty) {
         /* 更新文件大小 */
         if (pos > (loff_t)inode->size) {
@@ -1508,12 +1508,12 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
         struct ext2_inode *ei = (struct ext2_inode *)inode->private_data;
         ei->i_size = inode->size;
         ei->i_ctime = ei->i_mtime = get_time();
-        metadata_failed = ext2_write_inode(inode->sb, inode->ino, ei) < 0;
+        metadata_error = ext2_write_inode(inode->sb, inode->ino, ei);
     }
 
     if (ret > 0)
         *ppos = pos;
-    return metadata_failed ? OS_ERR_IO : ret;
+    return metadata_error < 0 ? metadata_error : ret;
 }
 
 static int ext2_open(UNUSED struct inode *inode,UNUSED struct file *file){
