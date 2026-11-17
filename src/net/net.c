@@ -3074,6 +3074,17 @@ static int tcp_release(inode_t *inode, file_t *file)
 
 static file_operations_t tcp_file_ops = {.release = tcp_release};
 
+/* Only classify a closed socket when the receive or transmit path recorded
+ * a cause. An ordinary local close has no failure reason to invent. */
+static int tcp_closed_error(const tcp_socket_t *sock)
+{
+    if (sock->icmp_hard) return OS_ERR_ICMP;
+    if (sock->reset) return OS_ERR_CONN_RESET;
+    if (sock->failure_reason == NET_TCP_FAIL_TIMEOUT) return OS_ERR_TIMEOUT;
+    if (sock->failure_reason == NET_TCP_FAIL_LOCAL) return OS_ERR_IO;
+    return OS_ERR_UNCLASSIFIED;
+}
+
 int net_tcp_listen(uint16_t port)
 {
     if (!port) return OS_ERR_INVALID;
@@ -3838,6 +3849,8 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     bool interrupted = false;
     bool no_memory = false;
+    bool connection_dead = false;
+    int closed_error = OS_ERR_UNCLASSIFIED;
     for (;;) {
         spin_lock(&tcp_lock);
         bool dead = sock->state != TCP_ESTABLISHED &&
@@ -3889,6 +3902,11 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
             return (int)length;
         }
         bool need_buffer = !dead && !sock->sending && !buffer;
+        if (dead) {
+            connection_dead = true;
+            closed_error = sock->state == TCP_CLOSED ?
+                           tcp_closed_error(sock) : OS_ERR_BROKEN_PIPE;
+        }
         spin_unlock(&tcp_lock);
         if (dead) break;
         if (need_buffer) {
@@ -3911,6 +3929,7 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
     if (buffer) kfree(buffer);
     if (interrupted) return NET_ERR_INTERRUPTED;
     if (no_memory) return OS_ERR_NO_MEMORY;
+    if (connection_dead) return closed_error;
     return timeout_ms != NET_TIMEOUT_INFINITE &&
            hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms ?
            NET_ERR_TIMEOUT : NET_ERR_FAILURE;
@@ -3966,12 +3985,13 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
             }
         }
         bool eof = sock->peer_fin, dead = sock->state == TCP_CLOSED;
+        int closed_error = dead ? tcp_closed_error(sock) : 0;
         spin_unlock(&tcp_lock);
         if (ack_bytes)
             send_control_frame(ack, ack_bytes, sock->generation);
         if (count) { memcpy(user_data, data, count); return count; }
         if (eof) return 0;
-        if (dead) return -1;
+        if (dead) return closed_error;
         uint32_t generation;
         (void)config_snapshot(&generation);
         if (generation != sock->generation ||
@@ -3996,9 +4016,11 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
         spin_lock(&tcp_lock);
         uint8_t sending = sock->sending;
         bool dead = sock->state == TCP_CLOSED;
+        int closed_error = dead ? tcp_closed_error(sock) : 0;
         spin_unlock(&tcp_lock);
         if (!sending) break;
-        if (dead || sending == 1) return -1;
+        if (dead) return closed_error;
+        if (sending == 1) return OS_ERR_BUSY;
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
@@ -4011,7 +4033,7 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
     spin_lock(&tcp_lock);
     if (sock->sending) {
         spin_unlock(&tcp_lock);
-        return -1;
+        return OS_ERR_BUSY;
     }
     if (sock->state == TCP_ESTABLISHED || sock->state == TCP_CLOSE_WAIT) {
         sock->active_closer = sock->state == TCP_ESTABLISHED;
@@ -4030,8 +4052,10 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
     } else if (sock->state == TCP_FIN_WAIT && sock->fin_acked) {
         sock->graceful_close = 1;
     } else {
+        int error = sock->state == TCP_CLOSED ?
+                    tcp_closed_error(sock) : OS_ERR_INVALID;
         spin_unlock(&tcp_lock);
-        return -1;
+        return error;
     }
     spin_unlock(&tcp_lock);
     if (bytes) {
@@ -4041,11 +4065,12 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
             spin_lock(&tcp_lock);
             bool acked = sock->fin_acked;
             bool dead = sock->state == TCP_CLOSED;
+            int closed_error = dead ? tcp_closed_error(sock) : 0;
             if (acked && !dead) sock->graceful_close = 1;
             uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
             spin_unlock(&tcp_lock);
             if (acked && !dead) return 0;
-            if (dead) return -1;
+            if (dead) return closed_error;
             uint64_t now = hpet_counter_now();
             if (timeout_ms != NET_TIMEOUT_INFINITE &&
                 hpet_elapsed_ms(started, now) >= timeout_ms)
