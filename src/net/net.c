@@ -2672,19 +2672,20 @@ static udp_socket_t *udp_fd_socket(int fd)
 
 int net_udp_open_ex(uint16_t port, uint32_t flags)
 {
-    if (!active_device || (flags & ~UDP_OPEN_REUSE) ||
-        (!port && flags)) return NET_ERR_FAILURE;
+    if ((flags & ~UDP_OPEN_REUSE) || (!port && flags))
+        return OS_ERR_INVALID;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
-    if (fd < 0) return -1;
+    if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     file_t *file = kmalloc(sizeof(*file));
     udp_socket_t *sock = kmalloc(sizeof(*sock));
     if (!file || !sock) {
         if (file) kfree(file);
         if (sock) kfree(sock);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     memset(file, 0, sizeof(*file));
     memset(sock, 0, sizeof(*sock));
@@ -2711,7 +2712,7 @@ int net_udp_open_ex(uint16_t port, uint32_t flags)
         spin_unlock(&udp_lock);
         kfree(sock);
         kfree(file);
-        return -1;
+        return slot < 0 ? OS_ERR_TOO_MANY_FILES : OS_ERR_ADDR_IN_USE;
     }
     sock->port = port;
     sock->reuse = (flags & UDP_OPEN_REUSE) != 0;
@@ -3063,16 +3064,18 @@ static file_operations_t tcp_file_ops = {.release = tcp_release};
 
 int net_tcp_listen(uint16_t port)
 {
-    if (!active_device || !port ||
-        !active_device->link_up(active_device->context)) return -1;
+    if (!port) return OS_ERR_INVALID;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!active_device->link_up(active_device->context))
+        return OS_ERR_NET_UNREACH;
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
-    if (!config.address) return -1;
+    if (!config.address) return OS_ERR_NET_UNREACH;
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
-    if (fd < 0) return -1;
+    if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     /* A listener reserves sixteen full receive buffers. Reject the common
      * duplicate-port/full-table cases before allocating about 2.4 MiB.
      * The registration check below still resolves concurrent listeners. */
@@ -3083,13 +3086,14 @@ int net_tcp_listen(uint16_t port)
         else if (tcp_sockets[i]->local_port == port) already_bound = true;
     }
     spin_unlock(&tcp_lock);
-    if (!available || already_bound) return -1;
+    if (!available || already_bound)
+        return already_bound ? OS_ERR_ADDR_IN_USE : OS_ERR_TOO_MANY_FILES;
     file_t *file = kmalloc(sizeof(*file));
     tcp_socket_t *listener = kmalloc(sizeof(*listener));
     if (!file || !listener) {
         if (file) kfree(file);
         if (listener) kfree(listener);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     memset(file, 0, sizeof(*file));
     memset(listener, 0, sizeof(*listener));
@@ -3099,7 +3103,7 @@ int net_tcp_listen(uint16_t port)
             for (unsigned j = 0; j < i; j++) kfree(listener->pending[j]);
             kfree(listener);
             kfree(file);
-            return -1;
+            return OS_ERR_NO_MEMORY;
         }
         memset(listener->pending[i], 0, sizeof(tcp_socket_t));
         listener->pending[i]->state = TCP_CLOSED;
@@ -3122,7 +3126,7 @@ int net_tcp_listen(uint16_t port)
             kfree(listener->pending[i]);
         kfree(listener);
         kfree(file);
-        return -1;
+        return occupied ? OS_ERR_ADDR_IN_USE : OS_ERR_TOO_MANY_FILES;
     }
     tcp_sockets[slot] = listener;
     spin_unlock(&tcp_lock);
@@ -3139,20 +3143,23 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
     tcp_socket_t *listener = tcp_fd_socket(listen_fd);
-    if (!listener || !user_peer || !timeout_ms ||
-        !user_buffer_accessible(task->cr3, user_peer,
-                                sizeof(*user_peer), true)) return -1;
+    if (!listener) return OS_ERR_BAD_FD;
+    if (!timeout_ms) return OS_ERR_INVALID;
+    if (!user_buffer_accessible(task->cr3, user_peer,
+                                sizeof(*user_peer), true))
+        return OS_ERR_BAD_ADDRESS;
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
-    if (fd < 0) return -1;
+    if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     for (;;) {
         uint32_t generation;
         (void)config_snapshot(&generation);
         if (generation != listener->generation ||
-            !active_device->link_up(active_device->context)) return -1;
+            !active_device->link_up(active_device->context))
+            return OS_ERR_NET_UNREACH;
         spin_lock(&tcp_lock);
         bool listening = listener->state == TCP_LISTEN;
         bool ready = false, free_slot = false;
@@ -3165,7 +3172,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
             if (!tcp_sockets[i]) free_slot = true;
         spin_unlock(&tcp_lock);
-        if (!listening) return -1;
+        if (!listening) return OS_ERR_INVALID;
         if (ready && free_slot) break;
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
@@ -3179,7 +3186,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
     if (!file || !replacement) {
         if (file) kfree(file);
         if (replacement) kfree(replacement);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     memset(file, 0, sizeof(*file));
     memset(replacement, 0, sizeof(*replacement));
@@ -3204,7 +3211,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         spin_unlock(&tcp_lock);
         kfree(file);
         kfree(replacement);
-        return -1;
+        return OS_ERR_INVALID;
     }
     if (!accepted) {
         spin_unlock(&tcp_lock);
@@ -4232,19 +4239,22 @@ void net_irq_notify(void)
 
 int net_ping(uint32_t destination, uint32_t timeout_ms)
 {
+    if (!timeout_ms) return OS_ERR_INVALID;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!active_device->link_up(active_device->context))
+        return OS_ERR_NET_UNREACH;
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
     uint32_t hop;
-    if (!active_device || !active_device->link_up(active_device->context) ||
-        next_hop(&config, generation, destination, &hop) ||
-        !timeout_ms)
-        return -1;
+    if (next_hop(&config, generation, destination, &hop))
+        return OS_ERR_NET_UNREACH;
     uint8_t mac[6];
     uint8_t have_mac = 0;
     spin_lock(&state_lock);
     if (echo.active || config_generation != generation) {
+        int error = echo.active ? OS_ERR_BUSY : OS_ERR_AGAIN;
         spin_unlock(&state_lock);
-        return NET_PING_ERR_UNAVAILABLE;
+        return error;
     }
     echo.active = 1;
     echo.answered = 0;
@@ -4309,7 +4319,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
                 sys_yield();
                 spin_lock(&state_lock);
                 if (config_generation != generation) {
-                    result = -1;
+                    result = OS_ERR_AGAIN;
                     spin_unlock(&state_lock);
                     break;
                 }
@@ -4335,13 +4345,14 @@ int net_get_error(int fd, net_icmp_error_t *user_error)
     pcb_t *task = get_current();
     if (!user_buffer_accessible(task->cr3, user_error,
                                 sizeof(*user_error), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     if (fd == -1) {
         if (!task->last_connect_error_valid) return 0;
         *user_error = task->last_connect_error;
         return 1;
     }
-    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->files[fd]) return -1;
+    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->files[fd])
+        return OS_ERR_BAD_FD;
     file_t *file = task->files[fd];
     net_icmp_error_t error;
     bool valid = false;
@@ -4358,7 +4369,7 @@ int net_get_error(int fd, net_icmp_error_t *user_error)
         if (valid) error = sock->last_error;
         spin_unlock(&tcp_lock);
     } else {
-        return -1;
+        return OS_ERR_INVALID;
     }
     if (!valid) return 0;
     *user_error = error;

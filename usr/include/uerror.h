@@ -38,6 +38,7 @@ enum os_error {
     OS_ERR_NOT_EMPTY     = -128,
     OS_ERR_CROSS_DEVICE  = -129,
     OS_ERR_BROKEN_PIPE   = -130,
+    OS_ERR_NO_REPLY      = -131,
 };
 
 #endif
