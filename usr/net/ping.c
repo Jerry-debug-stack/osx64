@@ -19,8 +19,12 @@ int main(char *argv[])
         int result = net_ping(destination, 2000);
         if (result >= 0)
             printf("reply from %s: time=%d ms\n", argv[0], result);
-        else {
+        else if (result == NET_PING_ERR_NO_REPLY) {
             dprintf(2, "ping: no reply from %s (error %d)\n", argv[0], result);
+            failed++;
+        } else {
+            dprintf(2, "ping: request to %s failed (%d)\n",
+                    argv[0], result);
             failed++;
         }
     }
