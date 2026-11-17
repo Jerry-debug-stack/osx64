@@ -49,6 +49,7 @@ typedef struct pty_pair {
     char s2m_buf[PTY_BUFSIZE];
     uint32_t s2m_head;
     uint32_t s2m_tail;
+    bool s2m_previous_cr;
     spinlock_t lock;
     struct line_discipline ldisc;
     wait_queue_t wq_s_r;
