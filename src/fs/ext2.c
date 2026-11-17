@@ -225,20 +225,20 @@ out_super_block:
 
 static int ext2_write_super(struct super_block *sb) {
     if (!sb || !sb->part || !sb->private_data)
-        return -1;
+        return OS_ERR_INVALID;
     return ext2_rw_super(sb, sb->private_data, false);
 }
 
 static int ext2_sync_fs(struct super_block *sb) {
     if (!sb || !sb->private_data)
-        return -1;
+        return OS_ERR_INVALID;
     ext2_fs_info_t *fsi = sb->private_data;
     uint32_t block_size = fsi->block_size;
     uint32_t descs_per_block = block_size / sizeof(struct ext2_group_desc);
     uint32_t first_desc_block = (block_size == 1024) ? 2 : 1;
     uint8_t *desc_block_buf = kmalloc(block_size);
     if (!desc_block_buf)
-        return -1;
+        return OS_ERR_NO_MEMORY;
     write_lock(&fsi->sync_gate);
     for (uint32_t first = 0; first < fsi->group_count; first += descs_per_block) {
         uint32_t block_idx = first_desc_block + first / descs_per_block;
@@ -265,7 +265,7 @@ static int ext2_sync_fs(struct super_block *sb) {
 out_error:
     write_unlock(&fsi->sync_gate);
     kfree(desc_block_buf);
-    return -1;
+    return OS_ERR_IO;
 }
 
 static void ext2_put_super(struct super_block *sb) {
@@ -2236,8 +2236,9 @@ static int ext2_dir_add_entry_locked(struct inode *dir, const char *name,
     // 更新目录大小
     dir->size += block_size;
     dir_ei->i_size = dir->size;
-    if (ext2_write_inode(dir->sb, dir->ino, dir_ei) < 0) {
-        error = OS_ERR_IO;
+    int written = ext2_write_inode(dir->sb, dir->ino, dir_ei);
+    if (written < 0) {
+        error = written;
         dir->size -= block_size;
         dir_ei->i_size = dir->size;
         ext2_rollback_dir_growth(dir, new_block_idx, phys_new_block,
