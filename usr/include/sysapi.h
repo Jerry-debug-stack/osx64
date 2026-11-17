@@ -46,6 +46,8 @@ int dup(int oldfd);
 int dup2(int oldfd, int newfd);
 int getcwd(char *buf, size_t size);
 int mount(const char *dev_path,const char *to_path);
+/* umount: 0 detached and flushed; negative OS_ERR_* means detachment failed;
+ * positive -OS_ERR_* means detached but device cache flush failed. */
 int umount(const char *target_path);
 int reload_partition(char *target);
 /* One directory entry per call: record bytes > 0, 0 at EOF, OS_ERR_* on failure. */

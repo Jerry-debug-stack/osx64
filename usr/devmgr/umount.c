@@ -8,6 +8,11 @@ int main(char *argv[])
         exit(2);
     }
     int result = umount(argv[0]);
+    if (result > 0) {
+        dprintf(2, "umount: %s unmounted, but device cache flush failed (%d)\n",
+                argv[0], -result);
+        exit(1);
+    }
     if (result < 0) {
         dprintf(2, "umount: %s failed (%d)\n", argv[0], result);
         exit(1);
