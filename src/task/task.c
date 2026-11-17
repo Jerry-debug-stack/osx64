@@ -756,18 +756,18 @@ static int exec_open_path(const char *path)
     while (length < USER_PATH_MAX_BYTES && path[length])
         length++;
     if (length == USER_PATH_MAX_BYTES)
-        return EXEC_ERR_PATH;
+        return OS_ERR_TOO_LARGE;
     char *snapshot = kmalloc(length + 1);
     if (!snapshot)
-        return EXEC_ERR_NO_MEMORY;
+        return OS_ERR_NO_MEMORY;
     memcpy(snapshot, path, length + 1);
     if (snapshot[length] != '\0') {
         kfree(snapshot);
-        return EXEC_ERR_PATH;
+        return OS_ERR_INVALID;
     }
     int fd = sys_open(snapshot, O_RDONLY, 0);
     kfree(snapshot);
-    return fd < 0 ? EXEC_ERR_PATH : fd;
+    return fd;
 }
 
 int sys_execv(const char* path, char* const argv[])
@@ -778,14 +778,14 @@ int sys_execv(const char* path, char* const argv[])
 int sys_execve(const char* path, char* const argv[], char* const envp[])
 {
     if (!path || !argv)
-        return EXEC_ERR_INVALID;
+        return OS_ERR_INVALID;
     char *temp = kmalloc(EXEC_ARG_PAGE_SIZE);
     if (!temp)
-        return EXEC_ERR_NO_MEMORY;
+        return OS_ERR_NO_MEMORY;
     char **new_argv, **new_envp;
     if (prepare_exec_args(temp, argv, envp, &new_argv, &new_envp) < 0) {
         kfree(temp);
-        return EXEC_ERR_ARGS;
+        return OS_ERR_TOO_LARGE;
     }
     pcb_t *current = get_current();
     int fd = exec_open_path(path);
@@ -793,11 +793,12 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         kfree(temp);
         return fd;
     }
-    elf_image_t* image = elf_file_executable(fd);
+    int image_error = OS_ERR_UNCLASSIFIED;
+    elf_image_t* image = elf_file_executable(fd, &image_error);
     if (!image) {
         sys_close(fd);
         kfree(temp);
-        return EXEC_ERR_FORMAT;
+        return image_error;
     }
 
     uint64_t cr3 = (uint64_t)kmalloc(4096);
@@ -805,7 +806,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         kfree(image);
         sys_close(fd);
         kfree(temp);
-        return EXEC_ERR_NO_MEMORY;
+        return OS_ERR_NO_MEMORY;
     }
     memset((void *)cr3, 0, 2048);
     memcpy((void *)(cr3 + 2048), (void *)((uint64_t)vir_ptable4 + 2048), 2048);

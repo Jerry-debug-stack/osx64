@@ -263,24 +263,26 @@ static int user_exec_vector_accessible(char *const vector[])
     for (size_t i = 0; i <= EXEC_MAX_ARGS; i++) {
         size_t offset = i * sizeof(char *);
         if (base > UINTPTR_MAX - offset)
-            return EXEC_ERR_ARGS;
+            return OS_ERR_BAD_ADDRESS;
         char *const *slot = (char *const *)(base + offset);
         if (!user_buffer_accessible(cr3, slot, sizeof(*slot), false))
-            return EXEC_ERR_ARGS;
+            return OS_ERR_BAD_ADDRESS;
         char *arg = *slot;
         if (!arg) return 0;
-        if (i == EXEC_MAX_ARGS ||
-            !user_cstring_accessible(cr3, arg, EXEC_ARG_BYTES_LIMIT))
-            return EXEC_ERR_ARGS;
+        if (i == EXEC_MAX_ARGS)
+            return OS_ERR_TOO_LARGE;
+        if (!user_cstring_accessible(cr3, arg, EXEC_ARG_BYTES_LIMIT))
+            return OS_ERR_BAD_ADDRESS;
     }
-    return EXEC_ERR_ARGS;
+    return OS_ERR_TOO_LARGE;
 }
 
 static int user_execv(const char *path, char *const argv[])
 {
     if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES)) return EXEC_ERR_INVALID;
-    if (user_exec_vector_accessible(argv) != 0) return EXEC_ERR_ARGS;
+                                 USER_PATH_MAX_BYTES)) return OS_ERR_BAD_ADDRESS;
+    int argument_error = user_exec_vector_accessible(argv);
+    if (argument_error < 0) return argument_error;
     return sys_execv(path, argv);
 }
 
@@ -288,9 +290,13 @@ static int user_execve(const char *path, char *const argv[],
                        char *const envp[])
 {
     if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES)) return EXEC_ERR_INVALID;
-    if (user_exec_vector_accessible(argv) != 0 ||
-        user_exec_vector_accessible(envp) != 0) return EXEC_ERR_ARGS;
+                                 USER_PATH_MAX_BYTES)) return OS_ERR_BAD_ADDRESS;
+    int argument_error = user_exec_vector_accessible(argv);
+    if (argument_error < 0) return argument_error;
+    if (envp) {
+        argument_error = user_exec_vector_accessible(envp);
+        if (argument_error < 0) return argument_error;
+    }
     return sys_execve(path, argv, envp);
 }
 

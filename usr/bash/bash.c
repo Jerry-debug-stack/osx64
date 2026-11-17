@@ -48,11 +48,14 @@ static int run_pipeline(shell_command_t *commands, int count, int background);
 static const char *exec_failure_text(int result)
 {
     switch (result) {
-    case EXEC_ERR_INVALID: return "invalid executable path";
-    case EXEC_ERR_NO_MEMORY: return "out of memory";
-    case EXEC_ERR_FORMAT: return "invalid executable format";
-    case EXEC_ERR_PATH: return "cannot open executable";
-    case EXEC_ERR_ARGS: return "invalid or oversized arguments";
+    case OS_ERR_INVALID: return "invalid executable path";
+    case OS_ERR_BAD_ADDRESS: return "invalid executable arguments";
+    case OS_ERR_NO_MEMORY: return "out of memory";
+    case OS_ERR_BAD_FORMAT: return "invalid executable format";
+    case OS_ERR_NOT_FOUND: return "executable not found";
+    case OS_ERR_NOT_DIR: return "executable path is not a directory";
+    case OS_ERR_TOO_LARGE: return "executable path or arguments too long";
+    case OS_ERR_IO: return "cannot read executable";
     default: return "unknown execution error";
     }
 }
@@ -396,7 +399,7 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
             int result = execv(resolved, commands[i].argv + 1);
             dprintf(2, "shell: %s: %s\n", commands[i].argv[0],
                     exec_failure_text(result));
-            exit(result == EXEC_ERR_PATH ? 127 : 126);
+            exit(result == OS_ERR_NOT_FOUND || result == OS_ERR_NOT_DIR ? 127 : 126);
         }
         if (previous_read >= 0) close(previous_read);
         if (next[1] >= 0) close(next[1]);

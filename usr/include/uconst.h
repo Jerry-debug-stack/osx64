@@ -7,15 +7,6 @@
 #define USER_IO_MAX_BYTES   (64UL * 1024 * 1024)
 #define USER_PATH_MAX_BYTES 4096
 
-/* execv/execve fail with one of these values. A successful exec does not
- * return. These codes belong to exec; other syscalls can assign different
- * meanings to the same negative numbers. */
-#define EXEC_ERR_INVALID   (-1) /* missing path or argument vector */
-#define EXEC_ERR_NO_MEMORY (-2)
-#define EXEC_ERR_FORMAT    (-3) /* file is not an executable ELF image */
-#define EXEC_ERR_PATH      (-4) /* path too long, changed, or cannot open */
-#define EXEC_ERR_ARGS      (-5) /* inaccessible or oversized argv/envp */
-
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
