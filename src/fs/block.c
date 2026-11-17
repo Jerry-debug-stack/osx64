@@ -514,7 +514,7 @@ static void read_uuid(partition_t *part){
 int write_uuid(partition_t *part, char uuid[37]){
     char *new_uuid = kmalloc(37);
     if (!new_uuid){
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     memcpy(new_uuid, uuid, 37);
     switch (part->part_type)
@@ -532,7 +532,7 @@ int write_uuid(partition_t *part, char uuid[37]){
         }
     default:
         kfree(new_uuid);
-        return -1;
+        return OS_ERR_UNSUPPORTED;
     }
 }
 

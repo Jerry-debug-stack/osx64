@@ -2503,34 +2503,56 @@ int sys_fstat(int fd, stat_t *stat){
 }
 
 int sys_uuid_config(char *path, char uuid[37], bool read){
-    if (!path || !uuid)
-        return -1;
-    if (!user_buffer_accessible(get_current()->cr3, uuid, 37, read))
-        return -1;
+    if (!path) return OS_ERR_INVALID;
+    if (!uuid) return OS_ERR_BAD_ADDRESS;
+    uint64_t cr3 = get_current()->cr3;
     char uuid_snapshot[37];
-    if (!read)
-        memcpy(uuid_snapshot, uuid, sizeof(uuid_snapshot));
-    int ret = -1;
+    if (read) {
+        if (!user_buffer_accessible(cr3, uuid, sizeof(uuid_snapshot), true))
+            return OS_ERR_BAD_ADDRESS;
+    } else {
+        /* Stop at an early NUL instead of probing past a short user string. */
+        for (size_t i = 0; i < sizeof(uuid_snapshot); i++) {
+            if (!user_buffer_accessible(cr3, uuid + i, 1, false))
+                return OS_ERR_BAD_ADDRESS;
+            uuid_snapshot[i] = uuid[i];
+            if (uuid_snapshot[i] == '\0' && i != sizeof(uuid_snapshot) - 1)
+                return OS_ERR_INVALID;
+        }
+        if (uuid_snapshot[sizeof(uuid_snapshot) - 1] != '\0')
+            return OS_ERR_INVALID;
+    }
+    int ret = OS_ERR_NOT_FOUND;
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
     dentry_t *cwd = get_current()->cwd;
-    dentry_t *dev = __vfs_lookup_locked(cwd,path);
-    if (!dev)
+    int lookup_result;
+    dentry_t *dev = vfs_lookup_result_locked(cwd, path, &lookup_result);
+    if (!dev) {
+        ret = lookup_result == VFS_LOOKUP_MISSING ? OS_ERR_NOT_FOUND :
+              lookup_result;
         goto out;
-    if (!(dev->flags & DENTRY_BLOCK_DEV))
+    }
+    if (!(dev->flags & DENTRY_BLOCK_DEV)) {
+        ret = OS_ERR_INVALID;
         goto out_put_dev;
+    }
     partition_t *part = dev->inode->private_data;
-    if (part->device.type != BLOCK_PARTITION)
+    if (part->device.type != BLOCK_PARTITION) {
+        ret = OS_ERR_INVALID;
         goto out_put_dev;
+    }
     /* Reading the cached UUID is safe while mounted; changing the on-disk
      * superblock UUID would leave the mounted filesystem's identity stale. */
-    if (!read && part->mounted_sb != NULL)
+    if (!read && part->mounted_sb != NULL) {
+        ret = OS_ERR_BUSY;
         goto out_put_dev;
+    }
     if (read){
         if (part->uuid){
             memcpy(uuid_snapshot, part->uuid, sizeof(uuid_snapshot));
             ret = 0;
-        }
+        } else ret = OS_ERR_BAD_FORMAT;
     } else{
         ret = write_uuid(part, uuid_snapshot);
     }

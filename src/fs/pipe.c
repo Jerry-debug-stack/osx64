@@ -181,20 +181,20 @@ int sys_pipe(int pipe_buf[2]){
     pcb_t *current = get_current();
     if (!user_buffer_accessible(current->cr3, pipe_buf,
                                 2 * sizeof(*pipe_buf), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     int a = fd_alloc(current);
     if (a < 0)
-        return -1;
+        return OS_ERR_TOO_MANY_FILES;
     /* fd_alloc found the lowest free slot; find the next without publishing
      * a temporary non-file pointer in the descriptor table. */
     int b = a + 1;
     while (b < NR_OPEN_DEFAULT && current->files[b])
         b++;
     if (b == NR_OPEN_DEFAULT)
-        return -1;
+        return OS_ERR_TOO_MANY_FILES;
     pipe_t *pipe = new_pipe();
     if (!pipe)
-        return -1;
+        return OS_ERR_NO_MEMORY;
     inode_t *inode = pipe_new_inode(pipe);
     if (!inode)
         goto out_pipe;
@@ -233,5 +233,5 @@ out_inode:
     kfree(inode);
 out_pipe:
     kfree(pipe);
-    return -1;
+    return OS_ERR_NO_MEMORY;
 }
