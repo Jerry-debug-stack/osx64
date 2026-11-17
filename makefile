@@ -14,6 +14,7 @@ u_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmo
 
 # Flags and tools that affect shared build artifacts determine their cache key.
 BUILD_CONFIG := o2-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '$(ld)' '$(gcc)' '$(objcopy)' | sha256sum | cut -c1-12)
+ABI_ASM_INC := target/build/$(BUILD_CONFIG)/abi.inc
 PRESET ?= default
 # PXE target settings are versioned with the build that consumes them.
 PXE_CONFIG ?= pxe/8570p.env
@@ -82,9 +83,13 @@ $(STAGE_READY): usr/pkglist $(PRESET_FILE) $(PACKAGE_MAKEFILES) makefile
 	@mkdir -p $(STAGE_BOOT) $(STAGE_SYSTEM)
 	@touch $@
 
-$(KERNEL_OBJ_DIR)/boot.o: src/boot.asm include/pm.inc makefile
+$(ABI_ASM_INC): usr/include/usyscall_nr.h usr/include/uerror.h host/gen_abi_asm.py src/syscall.c usr/pub/sysapi.asm src/boot.asm
 	@mkdir -p $(dir $@)
-	$(nasm) -f elf64 -g -I$(kinc) -o $@ $<
+	python3 host/gen_abi_asm.py --root . --output $@
+
+$(KERNEL_OBJ_DIR)/boot.o: src/boot.asm include/pm.inc $(ABI_ASM_INC) makefile
+	@mkdir -p $(dir $@)
+	$(nasm) -f elf64 -g -I$(kinc) -I$(dir $(ABI_ASM_INC)) -o $@ $<
 
 $(KERNEL_SOURCES_MARKER):
 	@mkdir -p $(dir $@)
@@ -98,9 +103,9 @@ $(USER_OBJ_DIR)/%.o: usr/%.c makefile | $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	$(gcc) $@ $(u_cflags) $<
 
-$(USER_OBJ_DIR)/%.o: usr/%.asm makefile | $(STAGE_READY)
+$(USER_OBJ_DIR)/%.o: usr/%.asm $(ABI_ASM_INC) makefile | $(STAGE_READY)
 	@mkdir -p $(dir $@)
-	$(nasm) -f elf64 -g -o $@ $<
+	$(nasm) -f elf64 -g -I$(dir $(ABI_ASM_INC)) -o $@ $<
 
 $(target_elf): $(KERNEL_OBJS) linker.ld $(KERNEL_SOURCES_MARKER)
 	@mkdir -p $(dir $@)
