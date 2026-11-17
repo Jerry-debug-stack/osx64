@@ -19,7 +19,7 @@ typedef struct sysfs_attr {
     uint8_t cpu_irq_stats;
     uint8_t cpu_id;
     uint8_t memory_free;
-    uint8_t clock_kind; /* 1: software wall clock, 2: hardware RTC */
+    uint8_t clock_kind; /* 1: software wall clock, 2: hardware RTC, 3: RTC sync trigger */
 } sysfs_attr_t;
 
 static super_block_t *sysfs_sb;
@@ -34,7 +34,14 @@ static int deny_create(UNUSED inode_t *dir, UNUSED dentry_t *dentry,
 static int deny_unlink(UNUSED inode_t *dir, UNUSED dentry_t *dentry) { return OS_ERR_READ_ONLY; }
 static int deny_rename(UNUSED inode_t *old_dir, UNUSED dentry_t *old_dentry,
                        UNUSED inode_t *new_dir, UNUSED const char *name) { return OS_ERR_READ_ONLY; }
-static int deny_setattr(UNUSED inode_t *inode, UNUSED iattr_t *attr) { return OS_ERR_READ_ONLY; }
+static int sysfs_setattr(inode_t *inode, iattr_t *change)
+{
+    sysfs_attr_t *attr = inode->private_data;
+    if (attr && attr->clock_kind == 3 && change->ia_valid == ATTR_SIZE &&
+        change->ia_size == 0)
+        return 0; /* Shell output redirection opens with O_TRUNC. */
+    return OS_ERR_READ_ONLY;
+}
 
 static void sysfs_attr_free(sysfs_attr_t *attr)
 {
@@ -58,14 +65,18 @@ static inode_operations_t sysfs_inode_ops = {
     .mkdir = deny_create,
     .rmdir = deny_unlink,
     .rename = deny_rename,
-    .setattr = deny_setattr,
+    .setattr = sysfs_setattr,
     .delete = sysfs_inode_delete,
 };
 
-static int sysfs_open(UNUSED inode_t *inode, file_t *file)
+static int sysfs_open(inode_t *inode, file_t *file)
 {
-    return ((file->flags & O_ACCMODE) == O_RDONLY &&
-            !(file->flags & (O_TRUNC | O_APPEND))) ? 0 : OS_ERR_READ_ONLY;
+    sysfs_attr_t *attr = inode->private_data;
+    if (attr && attr->clock_kind == 3)
+        return (file->flags & O_ACCMODE) == O_WRONLY &&
+               !(file->flags & O_APPEND) ? 0 : OS_ERR_READ_ONLY;
+    return (file->flags & O_ACCMODE) == O_RDONLY &&
+           !(file->flags & (O_TRUNC | O_APPEND)) ? 0 : OS_ERR_READ_ONLY;
 }
 
 static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
@@ -152,6 +163,26 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     return remaining;
 }
 
+static ssize_t sysfs_write(file_t *file, const char __user *buf, size_t count,
+                           int64_t *ppos)
+{
+    sysfs_attr_t *attr = file->inode->private_data;
+    if (!attr || attr->clock_kind != 3) return OS_ERR_READ_ONLY;
+    /* The shell's echo writes the value and trailing newline separately. */
+    if (*ppos == 1 && count == 1 && buf[0] == '\n') {
+        *ppos = 2;
+        return 1;
+    }
+    if (*ppos != 0 || (count != 1 && count != 2) || buf[0] != '1' ||
+        (count == 2 && buf[1] != '\n'))
+        return OS_ERR_INVALID;
+    int result = cmos_write_epoch_seconds(get_time());
+    if (result == -2) return OS_ERR_INVALID;
+    if (result) return OS_ERR_IO;
+    *ppos += count;
+    return count;
+}
+
 static int sysfs_readdir(file_t *file, struct dirent *dirp, unsigned int count)
 {
     dentry_t *child;
@@ -184,6 +215,7 @@ static file_operations_t sysfs_dir_ops = {
 static file_operations_t sysfs_attr_ops = {
     .open = sysfs_open,
     .read = sysfs_read,
+    .write = sysfs_write,
 };
 
 static inode_t *sysfs_new_inode(super_block_t *sb, uint32_t mode,
@@ -313,7 +345,8 @@ static dentry_t *sysfs_add_clock_locked(dentry_t *parent, const char *name,
     if (!attr) return NULL;
     memset(attr, 0, sizeof(*attr));
     attr->clock_kind = kind;
-    return sysfs_add_locked(parent, name, S_IFREG | 0444, attr, 0);
+    return sysfs_add_locked(parent, name,
+                            S_IFREG | (kind == 3 ? 0200 : 0444), attr, 0);
 }
 
 static void sysfs_cpu_identity(char vendor[16], char brand[52],
@@ -439,7 +472,8 @@ int sysfs_populate_boot_info(void)
     if (!cpu || !memory || !clock || !block || !pci || !usb)
         goto out;
     if (!sysfs_add_clock_locked(clock, "wall_seconds", 1) ||
-        !sysfs_add_clock_locked(clock, "rtc_seconds", 2))
+        !sysfs_add_clock_locked(clock, "rtc_seconds", 2) ||
+        !sysfs_add_clock_locked(clock, "rtc_sync", 3))
         goto out;
     sysfs_block_dir = block;
     sysfs_pci_dir = pci;

@@ -3,6 +3,7 @@
 #include "lib/atomic.h"
 #include "lib/safelist.h"
 #include "machine/cmos.h"
+#include "machine/acpi.h"
 #include "const.h"
 #include "view/view.h"
 
@@ -12,12 +13,33 @@ static uint8_t cmos_read_register(uint8_t reg) {
     return io_inbyte(0x71);
 }
 
+static void cmos_write_register(uint8_t reg, uint8_t value)
+{
+    io_outbyte(0x70, 0x80 | reg);
+    io_delay();
+    io_outbyte(0x71, value);
+}
+
+static uint8_t cmos_century_register(void)
+{
+    /* ACPI century lives in CMOS bank 0, outside the RTC register block. */
+    const struct acpi_sdt_header *fadt = acpi_find_table("FACP", 109, 0);
+    if (!fadt) return 0;
+    uint8_t index = ((const uint8_t *)fadt)[108];
+    return index >= 0x0e && index < 0x80 ? index : 0;
+}
+
 static inline int get_update_in_progress_flag(void) {
     return cmos_read_register(0x0A) & 0x80;   // 返回位7（UIP）
 }
 
 static uint8_t bcd_to_binary(uint8_t bcd) {
     return (bcd & 0x0F) + ((bcd >> 4) * 10);
+}
+
+static uint8_t binary_to_bcd(uint8_t value)
+{
+    return (uint8_t)(((value / 10) << 4) | (value % 10));
 }
 
 // 定义时间结构
@@ -160,6 +182,86 @@ static uint64_t rtc_time_to_timestamp(const rtc_time_t *tm) {
     seconds += tm->second;
 
     return seconds;
+}
+
+static int rtc_timestamp_to_time(uint64_t seconds, rtc_time_t *tm)
+{
+    if (seconds < 946684800ULL || seconds >= 4102444800ULL)
+        return -1; /* The unextended RTC year field is 00..99. */
+    uint64_t days = seconds / 86400;
+    uint32_t year = 1970;
+    while (days >= (uint64_t)(is_leap_year(year) ? 366 : 365))
+        days -= is_leap_year(year++) ? 366 : 365;
+    uint8_t month = 1;
+    while (month <= 12) {
+        uint8_t length = month_days[month - 1] +
+                         (month == 2 && is_leap_year(year));
+        if (days < length) break;
+        days -= length;
+        month++;
+    }
+    uint32_t day_seconds = seconds % 86400;
+    tm->year = year;
+    tm->month = month;
+    tm->day = days + 1;
+    tm->hour = day_seconds / 3600;
+    tm->minute = day_seconds / 60 % 60;
+    tm->second = day_seconds % 60;
+    return 0;
+}
+
+int cmos_write_epoch_seconds(uint64_t seconds)
+{
+    rtc_time_t tm;
+    if (rtc_timestamp_to_time(seconds, &tm)) return -2;
+    uint8_t century_index = cmos_century_register();
+    uint8_t intr = io_cli();
+    spin_lock(&cmos_lock);
+    if (cmos_wait_ready()) goto fail;
+    uint8_t control = cmos_read_register(0x0b);
+    if (control & 0x80) goto fail;
+    uint8_t sec = tm.second, min = tm.minute, hour = tm.hour;
+    uint8_t day = tm.day, month = tm.month, year = tm.year % 100;
+    uint8_t century = tm.year / 100;
+    if (!(control & 0x02)) {
+        bool afternoon = hour >= 12;
+        hour %= 12;
+        if (!hour) hour = 12;
+        if (!(control & 0x04)) hour = binary_to_bcd(hour);
+        if (afternoon) hour |= 0x80;
+    } else if (!(control & 0x04)) {
+        hour = binary_to_bcd(hour);
+    }
+    if (!(control & 0x04)) {
+        sec = binary_to_bcd(sec);
+        min = binary_to_bcd(min);
+        day = binary_to_bcd(day);
+        month = binary_to_bcd(month);
+        year = binary_to_bcd(year);
+        century = binary_to_bcd(century);
+    }
+    /* Freeze calendar updates while all fields are replaced. Preserve the
+     * firmware's data format, interrupt bits, and weekday register. */
+    cmos_write_register(0x0b, control | 0x80);
+    cmos_write_register(0x09, year);
+    cmos_write_register(0x08, month);
+    cmos_write_register(0x07, day);
+    cmos_write_register(0x04, hour);
+    cmos_write_register(0x02, min);
+    cmos_write_register(0x00, sec);
+    if (century_index) cmos_write_register(century_index, century);
+    cmos_write_register(0x0b, control);
+    rtc_time_t observed;
+    int result = cmos_read_rtc(&observed);
+    spin_unlock(&cmos_lock);
+    io_set_intr(intr);
+    if (result) return -1;
+    uint64_t actual = rtc_time_to_timestamp(&observed);
+    return actual >= seconds && actual - seconds <= 2 ? 0 : -1;
+fail:
+    spin_unlock(&cmos_lock);
+    io_set_intr(intr);
+    return -1;
 }
 
 int cmos_read_epoch_seconds(uint64_t *seconds)
