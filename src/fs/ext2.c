@@ -1323,41 +1323,47 @@ static int ext2_rollback_new_data(inode_t *inode, uint32_t logical_block,
     uint32_t index;
 
     if (ei->i_blocks < delta)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
 
     if (logical_block < EXT2_NDIR_BLOCKS) {
         if (ei->i_block[logical_block] != phys_block)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         ei->i_block[logical_block] = 0;
     } else if (logical_block < EXT2_NDIR_BLOCKS + per_block) {
         parent_block = ei->i_block[EXT2_IND_BLOCK];
         index = logical_block - EXT2_NDIR_BLOCKS;
-        if (!parent_block || ext2_rw_block(inode->sb, parent_block, scratch, true) < 0)
-            return -1;
+        if (!parent_block)
+            return OS_ERR_BAD_FORMAT;
+        if (ext2_rw_block(inode->sb, parent_block, scratch, true) < 0)
+            return OS_ERR_IO;
         if (entries[index] != phys_block)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         entries[index] = 0;
         if (ext2_rw_block(inode->sb, parent_block, scratch, false) < 0)
-            return -1;
+            return OS_ERR_IO;
     } else {
         uint32_t offset = logical_block - EXT2_NDIR_BLOCKS - per_block;
-        if (offset >= per_block * per_block || !ei->i_block[EXT2_DIND_BLOCK] ||
-            ext2_rw_block(inode->sb, ei->i_block[EXT2_DIND_BLOCK], scratch, true) < 0)
-            return -1;
+        if (offset >= per_block * per_block)
+            return OS_ERR_TOO_LARGE;
+        if (!ei->i_block[EXT2_DIND_BLOCK])
+            return OS_ERR_BAD_FORMAT;
+        if (ext2_rw_block(inode->sb, ei->i_block[EXT2_DIND_BLOCK], scratch, true) < 0)
+            return OS_ERR_IO;
         parent_block = entries[offset / per_block];
         index = offset % per_block;
-        if (!parent_block || ext2_rw_block(inode->sb, parent_block, scratch, true) < 0)
-            return -1;
+        if (!parent_block)
+            return OS_ERR_BAD_FORMAT;
+        if (ext2_rw_block(inode->sb, parent_block, scratch, true) < 0)
+            return OS_ERR_IO;
         if (entries[index] != phys_block)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         entries[index] = 0;
         if (ext2_rw_block(inode->sb, parent_block, scratch, false) < 0)
-            return -1;
+            return OS_ERR_IO;
     }
 
     ei->i_blocks -= delta;
-    ext2_free_block(inode->sb, phys_block);
-    return 0;
+    return ext2_free_block(inode->sb, phys_block);
 }
 
 /* Undo a directory growth before its inode size and new mapping are published. */
@@ -1373,21 +1379,29 @@ static int ext2_rollback_dir_growth(inode_t *dir, uint32_t logical_block,
     uint32_t *entries = (uint32_t *)scratch;
 
     if (phys_block) {
-        if (ext2_rollback_new_data(dir, logical_block, phys_block, scratch) < 0)
-            return -1;
-    } else if (ext2_bmap(dir, logical_block) != 0) {
-        /* A failed allocation may have left a pointer; do not free its block. */
-        return -1;
+        int ret = ext2_rollback_new_data(dir, logical_block, phys_block, scratch);
+        if (ret < 0)
+            return ret;
+    } else {
+        int mapped = ext2_bmap(dir, logical_block);
+        if (mapped < 0)
+            return mapped;
+        if (mapped != 0) {
+            /* A failed allocation may have left a pointer; do not free its block. */
+            return OS_ERR_BAD_FORMAT;
+        }
     }
 
     if (logical_block < EXT2_NDIR_BLOCKS)
         return 0;
     if (logical_block < EXT2_NDIR_BLOCKS + per_block) {
         if (!old_ind && ei->i_block[EXT2_IND_BLOCK]) {
+            if (ei->i_blocks < delta)
+                return OS_ERR_BAD_FORMAT;
             uint32_t new_ind = ei->i_block[EXT2_IND_BLOCK];
             ei->i_block[EXT2_IND_BLOCK] = 0;
             ei->i_blocks -= delta;
-            ext2_free_block(dir->sb, new_ind);
+            return ext2_free_block(dir->sb, new_ind);
         }
         return 0;
     }
@@ -1397,24 +1411,30 @@ static int ext2_rollback_dir_growth(inode_t *dir, uint32_t logical_block,
     if (!dind || (old_dind && old_mid))
         return 0;
     if (ext2_rw_block(dir->sb, dind, scratch, true) < 0)
-        return -1;
+        return OS_ERR_IO;
     uint32_t mid = entries[index];
     if (old_dind) {
         if (mid) {
+            if (ei->i_blocks < delta)
+                return OS_ERR_BAD_FORMAT;
             entries[index] = 0;
             if (ext2_rw_block(dir->sb, dind, scratch, false) < 0)
-                return -1;
+                return OS_ERR_IO;
             ei->i_blocks -= delta;
-            ext2_free_block(dir->sb, mid);
+            return ext2_free_block(dir->sb, mid);
         }
     } else {
+        if (ei->i_blocks < (mid ? 2U : 1U) * delta)
+            return OS_ERR_BAD_FORMAT;
         ei->i_block[EXT2_DIND_BLOCK] = 0;
         if (mid) {
             ei->i_blocks -= delta;
-            ext2_free_block(dir->sb, mid);
+            int ret = ext2_free_block(dir->sb, mid);
+            if (ret < 0)
+                return ret;
         }
         ei->i_blocks -= delta;
-        ext2_free_block(dir->sb, dind);
+        return ext2_free_block(dir->sb, dind);
     }
     return 0;
 }
@@ -1482,11 +1502,13 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
 
         /* 写回磁盘 */
         if (ext2_rw_block(inode->sb, phys_block, block_buf, false) < 0) {
+            int rollback = 0;
             if (new_data)
-                ext2_rollback_new_data(inode, logical_block, phys_block, block_buf);
+                rollback = ext2_rollback_new_data(inode, logical_block,
+                                                  phys_block, block_buf);
             kfree(block_buf);
             if (ret == 0)
-                ret = OS_ERR_IO;
+                ret = rollback < 0 ? rollback : OS_ERR_IO;
             break;
         }
 
@@ -2210,8 +2232,11 @@ static int ext2_dir_add_entry_locked(struct inode *dir, const char *name,
                                               &new_data);
     if ((int32_t)phys_new_block < 0) {
         error = (int32_t)phys_new_block;
-        ext2_rollback_dir_growth(dir, new_block_idx, 0, old_ind, old_dind,
-                                 old_mid, block_buf);
+        int rollback = ext2_rollback_dir_growth(dir, new_block_idx, 0,
+                                                old_ind, old_dind, old_mid,
+                                                block_buf);
+        if (rollback < 0)
+            error = rollback;
         goto fail;
     }
     if (!new_data) {
@@ -2228,8 +2253,11 @@ static int ext2_dir_add_entry_locked(struct inode *dir, const char *name,
 
     if (ext2_rw_block(dir->sb, phys_new_block, block_buf,false) < 0) {
         error = OS_ERR_IO;
-        ext2_rollback_dir_growth(dir, new_block_idx, phys_new_block,
-                                 old_ind, old_dind, old_mid, block_buf);
+        int rollback = ext2_rollback_dir_growth(dir, new_block_idx,
+                                                phys_new_block, old_ind,
+                                                old_dind, old_mid, block_buf);
+        if (rollback < 0)
+            error = rollback;
         goto fail;
     }
 
@@ -2241,8 +2269,11 @@ static int ext2_dir_add_entry_locked(struct inode *dir, const char *name,
         error = written;
         dir->size -= block_size;
         dir_ei->i_size = dir->size;
-        ext2_rollback_dir_growth(dir, new_block_idx, phys_new_block,
-                                 old_ind, old_dind, old_mid, block_buf);
+        int rollback = ext2_rollback_dir_growth(dir, new_block_idx,
+                                                phys_new_block, old_ind,
+                                                old_dind, old_mid, block_buf);
+        if (rollback < 0)
+            error = rollback;
         goto fail;
     }
     kfree(block_buf);
