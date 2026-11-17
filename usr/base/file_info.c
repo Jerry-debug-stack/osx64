@@ -5,23 +5,34 @@
 int main(char *argv[])
 {
     if (!argv || !argv[0] || argv[1]) {
-        printf("file_info [path]\nshow status about a file\n");
-        exit(1);
+        dprintf(2, "usage: file_info path\n");
+        exit(2);
     }
     stat_t st;
     int fd = open(argv[0], O_RDONLY, 0);
     if (fd < 0) {
-        printf("file not found:%s\n", argv[0]);
+        dprintf(2, "file_info: cannot open '%s'\n", argv[0]);
         exit(1);
     }
     if (fstat(fd, &st) != 0) {
-        printf("file fstat error:%s\n", argv[0]);
+        dprintf(2, "file_info: cannot stat '%s'\n", argv[0]);
         close(fd);
         exit(1);
     }
-    close(fd);
-    printf("file :%s\nsize:%ld\nread write unit:%ldbyte(s)\n",
-           argv[0], st.file_size * st.block_size, st.block_size);
+    if (close(fd) != 0) {
+        dprintf(2, "file_info: cannot close '%s'\n", argv[0]);
+        exit(1);
+    }
+    uint64_t bytes = st.file_size;
+    if (st.block_size > 1) {
+        if (bytes > UINT64_MAX / st.block_size) {
+            dprintf(2, "file_info: size overflow for '%s'\n", argv[0]);
+            exit(1);
+        }
+        bytes *= st.block_size;
+    }
+    printf("file: %s\nsize: %lu bytes\nread/write unit: %lu bytes\n",
+           argv[0], bytes, st.block_size);
     /* fstat returns S_IF* mode bits, while getdent uses DT_* values. */
     switch (st.mode & S_IFMT) {
     case S_IFBLK:  printf("type:block device\n"); break;
