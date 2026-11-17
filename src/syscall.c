@@ -241,24 +241,24 @@ static int user_exec_vector_accessible(char *const vector[])
     for (size_t i = 0; i <= EXEC_MAX_ARGS; i++) {
         size_t offset = i * sizeof(char *);
         if (base > UINTPTR_MAX - offset)
-            return -5;
+            return EXEC_ERR_ARGS;
         char *const *slot = (char *const *)(base + offset);
         if (!user_buffer_accessible(cr3, slot, sizeof(*slot), false))
-            return -5;
+            return EXEC_ERR_ARGS;
         char *arg = *slot;
         if (!arg) return 0;
         if (i == EXEC_MAX_ARGS ||
             !user_cstring_accessible(cr3, arg, EXEC_ARG_BYTES_LIMIT))
-            return -5;
+            return EXEC_ERR_ARGS;
     }
-    return -5;
+    return EXEC_ERR_ARGS;
 }
 
 static int user_execv(const char *path, char *const argv[])
 {
     if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES)) return -1;
-    if (user_exec_vector_accessible(argv) != 0) return -5;
+                                 USER_PATH_MAX_BYTES)) return EXEC_ERR_INVALID;
+    if (user_exec_vector_accessible(argv) != 0) return EXEC_ERR_ARGS;
     return sys_execv(path, argv);
 }
 
@@ -266,9 +266,9 @@ static int user_execve(const char *path, char *const argv[],
                        char *const envp[])
 {
     if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES)) return -1;
+                                 USER_PATH_MAX_BYTES)) return EXEC_ERR_INVALID;
     if (user_exec_vector_accessible(argv) != 0 ||
-        user_exec_vector_accessible(envp) != 0) return -5;
+        user_exec_vector_accessible(envp) != 0) return EXEC_ERR_ARGS;
     return sys_execve(path, argv, envp);
 }
 

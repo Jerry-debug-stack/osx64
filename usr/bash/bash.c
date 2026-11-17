@@ -45,6 +45,18 @@ static shell_function_t functions[] = {
 static int run_line(shell_line_t *line, int previous_status);
 static int run_pipeline(shell_command_t *commands, int count, int background);
 
+static const char *exec_failure_text(int result)
+{
+    switch (result) {
+    case EXEC_ERR_INVALID: return "invalid executable path";
+    case EXEC_ERR_NO_MEMORY: return "out of memory";
+    case EXEC_ERR_FORMAT: return "invalid executable format";
+    case EXEC_ERR_PATH: return "cannot open executable";
+    case EXEC_ERR_ARGS: return "invalid or oversized arguments";
+    default: return "unknown execution error";
+    }
+}
+
 char* non_argv[] = { 0 };
 char name[64];
 static shell_path_t command_path;
@@ -381,7 +393,10 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
                        commands[i].argv[0]);
                 exit(127);
             }
-            exit(execv(resolved, commands[i].argv + 1));
+            int result = execv(resolved, commands[i].argv + 1);
+            dprintf(2, "shell: %s: %s\n", commands[i].argv[0],
+                    exec_failure_text(result));
+            exit(result == EXEC_ERR_PATH ? 127 : 126);
         }
         if (previous_read >= 0) close(previous_read);
         if (next[1] >= 0) close(next[1]);

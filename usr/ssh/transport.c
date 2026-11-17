@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <stdint.h>
 #include "sysapi.h"
+#include "uconst.h"
 #include "unet.h"
 #include "transport.h"
 
@@ -74,7 +75,7 @@ ssize_t ssh_read(int fd, void *buffer, size_t count)
     if (fd == 0) return network_receive(buffer, count, 0);
     ssize_t n = read(fd, buffer, count);
     if (n >= 0) return n;
-    errno = n == -4 ? EINTR : EIO;
+    errno = n == USER_ERR_INTERRUPTED ? EINTR : EIO;
     return -1;
 }
 
@@ -93,7 +94,7 @@ ssize_t ssh_write(int fd, const void *buffer, size_t count)
     }
     ssize_t n = write(fd, buffer, count);
     if (n >= 0) return n;
-    errno = n == -4 ? EINTR : EIO;
+    errno = n == USER_ERR_INTERRUPTED ? EINTR : EIO;
     return -1;
 }
 

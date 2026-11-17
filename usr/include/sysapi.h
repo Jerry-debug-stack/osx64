@@ -58,6 +58,8 @@ int waitpid_nonblock(int pid, int *status);
 int terminate_child(int pid);
 int sync(void);
 int fork(void);
+/* On failure execv/execve return an EXEC_ERR_* code from uconst.h.
+ * On success they replace the caller and do not return. */
 int execv(const char* path, char* const argv[]);
 int execve(const char* path, char* const argv[], char* const envp[]);
 int reboot(int cmd);
