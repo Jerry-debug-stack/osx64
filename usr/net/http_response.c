@@ -115,7 +115,7 @@ static int parse_headers(const char *text, size_t size, http_body_t *body)
                    status, location);
         else
             dprintf(2, "httpget: HTTP status %d\n", status);
-        return OS_ERR_IO;
+        return OS_ERR_REMOTE_REJECTED;
     }
     if (status == 204 || status == 205) body->done = 1;
     if (body->has_length && !body->content_length) body->done = 1;

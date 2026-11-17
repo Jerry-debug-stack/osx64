@@ -18,7 +18,7 @@
  * The timeout value matches the UDP syscall result passed through here. */
 enum tftp_receive_result {
     TFTP_RECEIVE_TIMEOUT = NET_ERR_TIMEOUT,
-    TFTP_RECEIVE_SERVER_ERROR = OS_ERR_IO,
+    TFTP_RECEIVE_SERVER_ERROR = OS_ERR_REMOTE_REJECTED,
 };
 
 static uint16_t number(const unsigned char *p)
