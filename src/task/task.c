@@ -873,22 +873,22 @@ int fork_enter(unsigned long rsp)
 {
     pcb_t* current = get_current();
     if (current->is_ker)
-        return -1;
+        return OS_ERR_INVALID;
     uint64_t* cr3 = kmalloc(4096);
     if (!cr3)
-        return -1;
+        return OS_ERR_NO_MEMORY;
     memset(cr3, 0, 2048);
     memcpy(cr3 + 256, vir_ptable4 + 256, 2048);
 
     if (copy_pagetable_and_mem((uint64_t)cr3, current->cr3) < 0) {
         free_ptable_and_mem((uint64_t)cr3);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
 
     pcb_t *child = put_thread(current->name,NULL,current,false,NULL);
     if (!child) {
         free_ptable_and_mem((uint64_t)cr3);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     child->cr3 = (uint64_t)cr3;
     child->pgid = current->pgid;
