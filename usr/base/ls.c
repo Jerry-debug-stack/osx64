@@ -105,9 +105,17 @@ int main(char *argv[])
     }
     size_t prefix = strlen(path);
     int status = 0;
-    while (getdent(fd, (dirent_t *)record, sizeof(record)) == 0) {
+    for (;;) {
+        int bytes = getdent(fd, (dirent_t *)record, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) {
+                printf("ls: cannot read %s (%d)\n", path, bytes);
+                status = 1;
+            }
+            break;
+        }
         dirent_t *entry = (dirent_t *)record;
-        if (!entry_name_valid(entry, sizeof(record))) {
+        if (entry->d_reclen != bytes || !entry_name_valid(entry, bytes)) {
             status = 1;
             break;
         }

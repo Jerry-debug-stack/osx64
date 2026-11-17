@@ -137,8 +137,13 @@ static void clear_dir(const char *path)
     if (fd < 0) return;
     _Alignas(dirent_t) char record[512];
     dirent_t *entry = (dirent_t *)record;
-    while (getdent(fd, entry, sizeof(record)) == 0) {
-        if (!valid_entry(entry, sizeof(record)) ||
+    for (;;) {
+        int bytes = getdent(fd, entry, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) log_event("manager", "request cleanup read failed");
+            break;
+        }
+        if (entry->d_reclen != bytes || !valid_entry(entry, bytes) ||
             !strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         char full[256];
         u_format(full, sizeof(full), "%s/%s", path, entry->d_name);
@@ -276,8 +281,20 @@ static void scan_directory(const char *directory, const char *prefix)
     if (fd < 0) return;
     _Alignas(dirent_t) char record[512];
     dirent_t *entry = (dirent_t *)record;
-    while (getdent(fd, entry, sizeof(record)) == 0) {
-        if (!valid_entry(entry, sizeof(record))) continue;
+    for (;;) {
+        int bytes = getdent(fd, entry, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) {
+                load_errors++;
+                log_event("manager", "unit directory read failed");
+            }
+            break;
+        }
+        if (entry->d_reclen != bytes || !valid_entry(entry, bytes)) {
+            load_errors++;
+            log_event("manager", "invalid unit directory entry");
+            break;
+        }
         size_t length = strlen(entry->d_name);
         if (length < 9 || strcmp(entry->d_name + length - 8, ".service"))
             continue;
@@ -865,8 +882,13 @@ static void poll_requests(void)
     if (fd < 0) return;
     _Alignas(dirent_t) char record[512];
     dirent_t *entry = (dirent_t *)record;
-    while (getdent(fd, entry, sizeof(record)) == 0) {
-        if (!valid_entry(entry, sizeof(record)) ||
+    for (;;) {
+        int bytes = getdent(fd, entry, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) log_event("manager", "request directory read failed");
+            break;
+        }
+        if (entry->d_reclen != bytes || !valid_entry(entry, bytes) ||
             entry->d_name[0] == '.') continue;
         char request[160], body[257], reply[8192];
         if (u_format(request, sizeof(request), "%s/%s", SVC_REQUESTS,

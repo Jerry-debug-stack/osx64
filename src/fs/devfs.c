@@ -168,14 +168,14 @@ static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned i
             size_t namelen = strlen(child->name) + 1;
             if (namelen > sizeof(buf) - sizeof(*ud) ||
                 sizeof(*ud) + namelen > count)
-                return -1;
+                return OS_ERR_INVALID;
             ud->d_reclen = (uint16_t)(sizeof(*ud) + namelen);
             memcpy(ud->d_name,child->name,namelen);
             memcpy(dirp, ud, ud->d_reclen);
             file->pos++;
-            return 0;
+            return ud->d_reclen;
         }
         i++;
     }
-    return -1;
+    return 0;
 }

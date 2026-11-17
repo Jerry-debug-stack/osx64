@@ -143,7 +143,7 @@ typedef struct file_operations {
     ssize_t (*write)(struct file *file, const char __user *buf,
                      size_t len, int64_t *ppos);
     int     (*fsync)(struct file *file);
-    /* Write one record into a kernel buffer, at most count bytes. */
+    /* Write at most count bytes: positive d_reclen, zero EOF, negative OS_ERR_*. */
     int     (*readdir)(struct file *file, struct dirent *dirp, unsigned int count);
 } file_operations_t;
 

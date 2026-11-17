@@ -5,20 +5,21 @@
 
 int sysinfo_next_dir(int fd, char *name, size_t capacity)
 {
-    if (!name || !capacity) return -1;
+    if (!name || !capacity) return OS_ERR_INVALID;
     _Alignas(dirent_t) char bytes[300];
     for (;;) {
-        if (getdent(fd, (dirent_t *)bytes, sizeof(bytes))) return 0;
+        int result = getdent(fd, (dirent_t *)bytes, sizeof(bytes));
+        if (result <= 0) return result;
         dirent_t *entry = (dirent_t *)bytes;
         size_t header = offsetof(dirent_t, d_name);
-        if (entry->d_reclen <= header || entry->d_reclen > sizeof(bytes))
-            return -1;
+        if (entry->d_reclen <= header || entry->d_reclen != result)
+            return OS_ERR_BAD_FORMAT;
         size_t length = entry->d_reclen - header;
         size_t n = 0;
         while (n < length && entry->d_name[n]) n++;
-        if (n == length || !n) return -1;
+        if (n == length || !n) return OS_ERR_BAD_FORMAT;
         if (entry->d_type != DT_DIR) continue;
-        if (n >= capacity) return -1;
+        if (n >= capacity) return OS_ERR_INVALID;
         memcpy(name, entry->d_name, n + 1);
         return 1;
     }

@@ -2229,18 +2229,19 @@ out:
 int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count)
 {
     pcb_t *current = get_current();
-    if (count > USER_IO_MAX_BYTES ||
-        !user_buffer_accessible(current->cr3, dirp, count, true))
-        return -1;
+    if (count < sizeof(struct dirent) + 1 || count > USER_IO_MAX_BYTES)
+        return OS_ERR_INVALID;
+    if (!user_buffer_accessible(current->cr3, dirp, count, true))
+        return OS_ERR_BAD_ADDRESS;
     struct file *file = fd_get(current, fd);
     if (!file)
-        return -1;
+        return OS_ERR_BAD_FD;
 
     if (!file->inode || !S_ISDIR(file->inode->mode))
-        return -1;
+        return OS_ERR_NOT_DIR;
 
     if (!file->file_ops || !file->file_ops->readdir)
-        return -1;
+        return OS_ERR_UNSUPPORTED;
 
     /* Backends emit one bounded record. Stage it while the namespace and
      * inode are locked, then touch the potentially lazy user page afterward. */
@@ -2253,12 +2254,13 @@ int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count)
     read_unlock(&file->inode->i_meta_lock);
     mutex_unlock(&file->lock);
     read_unlock(&vfs_mgr.namespace_lock);
-    if (ret != 0)
+    if (ret <= 0)
         return ret;
     struct dirent *entry = (struct dirent *)record;
-    if (entry->d_reclen < sizeof(*entry) || entry->d_reclen > capacity)
-        return -1;
-    return copy_to_user(dirp, entry, entry->d_reclen);
+    if (entry->d_reclen < sizeof(*entry) + 1 ||
+        entry->d_reclen != ret || entry->d_reclen > capacity)
+        return OS_ERR_BAD_FORMAT;
+    return copy_to_user(dirp, entry, ret) == 0 ? ret : OS_ERR_BAD_ADDRESS;
 }
 
 int sys_sync(void){

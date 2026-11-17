@@ -48,6 +48,7 @@ int getcwd(char *buf, size_t size);
 int mount(const char *dev_path,const char *to_path);
 int umount(const char *target_path);
 int reload_partition(char *target);
+/* One directory entry per call: record bytes > 0, 0 at EOF, OS_ERR_* on failure. */
 int getdent(int fd, struct dirent *dirp, unsigned int count);
 _Noreturn void exit(int exit_status);
 void yield(void);

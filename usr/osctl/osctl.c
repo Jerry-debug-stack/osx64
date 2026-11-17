@@ -214,8 +214,12 @@ static int copy_tree(const char *source, const char *target, unsigned depth)
     _Alignas(dirent_t) char record[4096];
     dirent_t *de = (dirent_t *)record;
     int result = 0;
-    while (getdent(fd, de, sizeof(record)) == 0) {
-        if (!valid_entry(de, sizeof(record))) { result = -1; break; }
+    for (;;) {
+        int bytes = getdent(fd, de, sizeof(record));
+        if (bytes <= 0) { if (bytes < 0) result = -1; break; }
+        if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+            result = -1; break;
+        }
         if (strcmp(de->d_name, ".") == 0 ||
             strcmp(de->d_name, "..") == 0) continue;
         char child_source[256], child_target[256];
@@ -252,8 +256,12 @@ static int next_id_from_store(const char *path, uint32_t *candidate)
     if (store < 0) return 0;
     _Alignas(dirent_t) char entry[4096];
     dirent_t *de = (dirent_t *)entry;
-    while (getdent(store, de, sizeof(entry)) == 0) {
-        if (!valid_entry(de, sizeof(entry))) { close(store); return -1; }
+    for (;;) {
+        int bytes = getdent(store, de, sizeof(entry));
+        if (bytes <= 0) { if (bytes < 0) { close(store); return -1; } break; }
+        if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+            close(store); return -1;
+        }
         uint32_t number = id_number(de->d_name);
         if (number >= *candidate) *candidate = number + 1;
     }
@@ -346,8 +354,12 @@ static int status_store(const char *store, const char *label)
     if (fd < 0) return 0;
     _Alignas(dirent_t) char buffer[4096];
     dirent_t *de = (dirent_t *)buffer;
-    while (getdent(fd, de, sizeof(buffer)) == 0) {
-        if (!valid_entry(de, sizeof(buffer))) { close(fd); return -1; }
+    for (;;) {
+        int bytes = getdent(fd, de, sizeof(buffer));
+        if (bytes <= 0) { if (bytes < 0) { close(fd); return -1; } break; }
+        if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+            close(fd); return -1;
+        }
         if (release_id_valid(de->d_name) && de->d_name[0] == 'v') {
             char root[80];
             printf("%s %s: %s\n", label, de->d_name,
@@ -389,8 +401,12 @@ static int list_store(const char *store, const char *selected,
     if (fd < 0) return 0;
     _Alignas(dirent_t) char buffer[4096];
     dirent_t *de = (dirent_t *)buffer;
-    while (getdent(fd, de, sizeof(buffer)) == 0) {
-        if (!valid_entry(de, sizeof(buffer))) { close(fd); return -1; }
+    for (;;) {
+        int bytes = getdent(fd, de, sizeof(buffer));
+        if (bytes <= 0) { if (bytes < 0) { close(fd); return -1; } break; }
+        if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+            close(fd); return -1;
+        }
         if (de->d_name[0] == 'v' && release_id_valid(de->d_name))
             list_entry(de->d_name, selected, running);
     }
@@ -442,8 +458,12 @@ static int remove_tree(const char *path, unsigned depth)
         dirent_t *de = (dirent_t *)record;
         char child[256] = {0};
         int result = 0;
-        while (getdent(fd, de, sizeof(record)) == 0) {
-            if (!valid_entry(de, sizeof(record))) { result = -1; break; }
+        for (;;) {
+            int bytes = getdent(fd, de, sizeof(record));
+            if (bytes <= 0) { if (bytes < 0) result = -1; break; }
+            if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+                result = -1; break;
+            }
             if (strcmp(de->d_name, ".") == 0 ||
                 strcmp(de->d_name, "..") == 0) continue;
             result = path_join(child, sizeof(child), path, de->d_name);

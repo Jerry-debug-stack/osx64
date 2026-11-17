@@ -223,9 +223,17 @@ static int copy_entry(const char *src, const char *dst)
 
     _Alignas(dirent_t) char record[4096];
     dirent_t *dir = (dirent_t *)record;
-    /* This OS returns zero for one entry, nonzero for end or error. */
-    while (getdent(src_fd, dir, sizeof(record)) == 0) {
-        if (!valid_entry_name(dir, sizeof(record))) {
+    for (;;) {
+        int bytes = getdent(src_fd, dir, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) {
+                printf("cp: cannot read directory '%s' (%d)\n", src, bytes);
+                close(src_fd);
+                return -1;
+            }
+            break;
+        }
+        if (dir->d_reclen != bytes || !valid_entry_name(dir, bytes)) {
             printf("cp: invalid directory entry\n");
             close(src_fd);
             return -1;

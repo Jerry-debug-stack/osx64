@@ -1449,7 +1449,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
     uint32_t cur = 0;                        // 当前已扫描的有效目录项计数
     uint32_t block_idx;
     uint8_t *buf = kmalloc(block_size);
-    if (!buf) return -1;
+    if (!buf) return OS_ERR_NO_MEMORY;
 
     #ifndef NOATIME
     ext2_inode_t *inode_ei = inode->private_data;
@@ -1461,7 +1461,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
         uint32_t phys = ext2_bmap(inode, block_idx);
         if (phys == (uint32_t)-1) {
             kfree(buf);
-            return -1;
+            return OS_ERR_IO;
         }
         if (phys == 0) {
             // 空洞块，跳过（目录不应有空洞）
@@ -1469,13 +1469,13 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
         }
         if (ext2_rw_block(inode->sb, phys, buf,true) < 0) {
             kfree(buf);
-            return -1;
+            return OS_ERR_IO;
         }
         uint32_t offset = 0;
         while (offset < block_size) {
             if (!ext2_dir_entry_valid(buf, block_size, offset)) {
                 kfree(buf);
-                return -1;
+                return OS_ERR_BAD_FORMAT;
             }
             struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)(buf + offset);
             if (de->inode != 0) {
@@ -1484,7 +1484,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
                     uint16_t reclen = sizeof(struct dirent) + name_len + 1;
                     if (reclen > count) {
                         kfree(buf);
-                        return -1;
+                        return OS_ERR_INVALID;
                     }
                 
                     // 先写固定头部（d_ino, d_reclen, d_type）
@@ -1510,7 +1510,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
                 
                     file->pos = target + 1;
                     kfree(buf);
-                    return 0;
+                    return reclen;
                 
                 }
                 cur++;
@@ -1519,7 +1519,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
         }
     }
     kfree(buf);
-    return -1;  // 无更多目录项
+    return 0;  // 无更多目录项
 }
 
 static int ext2_release(UNUSED struct inode *inode, UNUSED struct file *file){

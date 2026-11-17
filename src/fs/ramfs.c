@@ -546,12 +546,12 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
             size_t name_len = strlen(de->name);
             if (name_len > MAX_NAME) {
                 spin_unlock(&dir_node->lock);
-                return -1;
+                return OS_ERR_BAD_FORMAT;
             }
             reclen = sizeof(struct dirent) + name_len + 1;
             if (reclen > count) {
                 spin_unlock(&dir_node->lock);
-                return -1;
+                return OS_ERR_INVALID;
             }
             child_ino = de->ino;
             strcpy(ud->d_name, de->name);
@@ -562,12 +562,12 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
     }
     spin_unlock(&dir_node->lock);
     if (!found)
-        return -1;
+        return 0;
 
     // 根据子节点 inode 号获取节点，以确定文件类型
     ramfs_node_t *child_node = ramfs_find_node(sb, child_ino);
     if (!child_node) {
-        return -1;
+        return OS_ERR_IO;
     }
 
     ud->d_ino = child_ino;
@@ -582,7 +582,7 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
     memcpy(dirp, ud, reclen);
 
     file->pos++;
-    return 0;
+    return reclen;
 }
 
 struct file_operations ramfs_file_ops = {

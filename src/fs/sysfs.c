@@ -148,7 +148,7 @@ static int sysfs_readdir(file_t *file, struct dirent *dirp, unsigned int count)
         size_t length = strlen(child->name) + 1;
         size_t bytes = sizeof(*dirp) + length;
         if (bytes > count || bytes > VFS_DIRENT_MAX_BYTES)
-            return -1;
+            return OS_ERR_INVALID;
         _Alignas(struct dirent) char staged[VFS_DIRENT_MAX_BYTES] = {0};
         struct dirent *entry = (void *)staged;
         entry->d_ino = child->inode->ino;
@@ -157,9 +157,9 @@ static int sysfs_readdir(file_t *file, struct dirent *dirp, unsigned int count)
         memcpy(entry->d_name, child->name, length);
         memcpy(dirp, entry, bytes);
         file->pos++;
-        return 0;
+        return bytes;
     }
-    return -1;
+    return 0;
 }
 
 static file_operations_t sysfs_dir_ops = {

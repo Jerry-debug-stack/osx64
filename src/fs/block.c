@@ -493,7 +493,7 @@ static int block_file_fsync(UNUSED struct file *file){
 }
 
 static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp, UNUSED unsigned int count){
-    return -1;
+    return OS_ERR_NOT_DIR;
 }
 
 static void read_uuid(partition_t *part){
