@@ -7,6 +7,6 @@ int main(char *argv[])
         printf("clear\nclear the screen\n");
         exit(1);
     }
-    printf("\f");
+    printf("\033[2J\033[H");
     exit(0);
 }
