@@ -15,6 +15,7 @@ typedef void (*signal_handler_t)(int);
 signal_handler_t signal(int signum, signal_handler_t handler);
 int kill(int pid, int signum);
 int getpid(void);
+int getppid(void);
 int getpgrp(void);
 int setpgid(int pid, int pgid);
 int tcgetpgrp(int fd);

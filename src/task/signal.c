@@ -108,6 +108,16 @@ int sys_getpid(void)
     return get_current()->pid;
 }
 
+int sys_getppid(void)
+{
+    /* Reparenting and parent reclamation are serialized by parent_lock. */
+    spin_lock(&task_manager.parent_lock);
+    pcb_t *parent = get_current()->parent;
+    int pid = parent ? parent->pid : 0;
+    spin_unlock(&task_manager.parent_lock);
+    return pid;
+}
+
 int sys_getpgrp(void)
 {
     return __atomic_load_n(&get_current()->pgid, __ATOMIC_ACQUIRE);

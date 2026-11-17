@@ -51,6 +51,40 @@ typedef struct dhcp_lease {
     uint64_t t1_ms, t2_ms, expiry_ms;
 } dhcp_lease_t;
 
+static int managed_parent;
+static uint32_t dns_override;
+
+static int parse_ip(const char *text, uint32_t *out)
+{
+    uint32_t parts[4] = {0};
+    int field = 0, digits = 0;
+    if (!text || !*text) return -1;
+    for (; *text; text++) {
+        if (*text == '.') {
+            if (!digits || field == 3) return -1;
+            field++;
+            digits = 0;
+        } else if (*text >= '0' && *text <= '9') {
+            if (++digits > 3) return -1;
+            parts[field] = parts[field] * 10 + *text - '0';
+            if (parts[field] > 255) return -1;
+        } else return -1;
+    }
+    if (field != 3 || !digits) return -1;
+    *out = parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3];
+    return 0;
+}
+
+static int owner_alive(void)
+{
+    if (!managed_parent) return 1;
+    if (getppid() != managed_parent) return 0;
+    int manual = open("/run/network/manual", O_RDONLY, 0);
+    if (manual < 0) return 1;
+    close(manual);
+    return 0;
+}
+
 static uint32_t get32(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
@@ -264,11 +298,12 @@ static int bind_reply(const dhcp_reply_t *ack, const dhcp_lease_t *old,
     if (ack->has_mask) config.netmask = ack->mask;
     if (ack->has_router) config.gateway = ack->router;
     if (ack->has_dns) config.dns = ack->dns;
+    if (dns_override) config.dns = dns_override;
     uint64_t remaining = (duration - (now - sent_ms)) / 1000;
     if (!remaining) return -1;
     config.lease_seconds = ack->lease == UINT32_MAX ? UINT32_MAX :
                            (uint32_t)remaining;
-    if (net_set_config(&config)) return -1;
+    if (!owner_alive() || net_set_config(&config)) return -1;
 
     uint64_t t1 = ack->has_t1 ? (uint64_t)ack->t1 * 1000 : duration / 2;
     uint64_t t2 = ack->has_t2 ? (uint64_t)ack->t2 * 1000 : duration * 7 / 8;
@@ -358,17 +393,19 @@ static void manage_lease(int socket_fd, const uint8_t mac[6],
     for (;;) {
         uint64_t now;
         net_interface_info_t info;
+        if (!owner_alive()) break;
         if (uptime_ms(&now) || net_get_info(&info)) break;
         if (info.ipv4.address == lease.config.address &&
             !info.ipv4.lease_seconds) break;
         if (now >= lease.expiry_ms) {
             if (info.ipv4.address == lease.config.address) {
                 net_ipv4_config_t empty = {0};
-                net_set_config(&empty);
+                if (owner_alive()) net_set_config(&empty);
             }
             printf("dhcp: lease expired; requesting a new address\n");
             for (;;) {
-                if (net_get_info(&info) || info.ipv4.address) goto done;
+                if (!owner_alive() || net_get_info(&info) ||
+                    info.ipv4.address) goto done;
                 if (info.link_up && !acquire(socket_fd, mac, &xid, &lease)) {
                     print_lease(&lease, "reacquired");
                     next_request = lease.t1_ms;
@@ -398,7 +435,7 @@ static void manage_lease(int socket_fd, const uint8_t mac[6],
         }
         if (result == DHCP_EXCHANGE_NAK) {
             net_ipv4_config_t empty = {0};
-            net_set_config(&empty);
+            if (owner_alive()) net_set_config(&empty);
             lease.expiry_ms = 0;
             continue;
         }
@@ -431,10 +468,17 @@ static int publish_ready(void)
 
 int main(char *argv[])
 {
-    int foreground = argv && argv[0] && !strcmp(argv[0], "--foreground") &&
-                     !argv[1];
-    if (argv && argv[0] && !foreground) {
-        printf("usage: dhcp [--foreground]\n");
+    int foreground = 0;
+    if (argv && argv[0] && !strcmp(argv[0], "--foreground") && !argv[1])
+        foreground = 1;
+    else if (argv && argv[0] && !strcmp(argv[0], "--managed") &&
+             (!argv[1] || (argv[1] && !argv[2] &&
+              !parse_ip(argv[1], &dns_override) && dns_override))) {
+        foreground = 1;
+        managed_parent = getppid();
+        if (managed_parent <= 1) exit(1);
+    } else if (argv && argv[0]) {
+        printf("usage: dhcp [--foreground|--managed [DNS]]\n");
         exit(1);
     }
     net_interface_info_t info;

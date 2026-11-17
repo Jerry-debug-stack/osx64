@@ -1,4 +1,5 @@
 #include "sysapi.h"
+#include "uconst.h"
 #include "uprintf.h"
 #include "ustring.h"
 
@@ -30,6 +31,14 @@ static void print_ip(uint32_t address)
 {
     printf("%u.%u.%u.%u", address >> 24, (address >> 16) & 255,
            (address >> 8) & 255, address & 255);
+}
+
+static void manual_override(void)
+{
+    /* Keep an active netmanager from taking back an explicit netctl change. */
+    (void)mkdir("/run/network", 0755);
+    int fd = open("/run/network/manual", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) close(fd);
 }
 
 static int show(void)
@@ -66,6 +75,7 @@ int main(char *argv[])
             printf("netctl: could not clear network configuration\n");
             exit(1);
         }
+        manual_override();
         exit(show() ? 1 : 0);
     }
     uint32_t destination;
@@ -98,6 +108,7 @@ int main(char *argv[])
             printf("netctl: invalid address, mask, or gateway\n");
             exit(1);
         }
+        manual_override();
         exit(show() ? 1 : 0);
     }
     printf("usage: netctl [show|clear|mtu IP|static IP MASK [GATEWAY [DNS]]]\n");

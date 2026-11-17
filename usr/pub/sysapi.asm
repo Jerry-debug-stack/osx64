@@ -65,6 +65,7 @@ global net_get_error
 global signal
 global kill
 global getpid
+global getppid
 global getpgrp
 global setpgid
 global tcgetpgrp
@@ -89,6 +90,11 @@ section .text
 
     getpid:
         mov eax,64
+        int 0x80
+        ret
+
+    getppid:
+        mov eax,73
         int 0x80
         ret
 
