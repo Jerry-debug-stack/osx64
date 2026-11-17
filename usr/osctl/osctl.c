@@ -54,6 +54,9 @@ static int read_exact_file(const char *path, void *buffer, size_t size)
 static int read_record(unsigned slot, release_record_t *record)
 {
     const char *path = slot ? RELEASE_SELECT_1 : RELEASE_SELECT_0;
+    if (read_exact_file(path, record, sizeof(*record)) == 0 &&
+        release_record_valid(record)) return 0;
+    path = slot ? RELEASE_OLD_SELECT_1 : RELEASE_OLD_SELECT_0;
     return read_exact_file(path, record, sizeof(*record)) == 0 &&
            release_record_valid(record) ? 0 : -1;
 }
@@ -68,19 +71,44 @@ static int regular_file(const char *path)
     return result;
 }
 
-static int release_ready(const char *id)
+static int release_ready_in(const char *store, const char *id, char root[80])
 {
-    if (strcmp(id, "legacy") == 0) return regular_file("/root/os/bash");
-    if (!release_id_valid(id)) return 0;
-    char root[80], path[100], marker[RELEASE_ID_LENGTH + 1];
-    if (path_join(root, sizeof(root), RELEASE_STORE, id) != 0 ||
+    char path[100], marker[RELEASE_ID_LENGTH + 1];
+    if (path_join(root, 80, store, id) != 0 ||
         path_join(path, sizeof(path), root, ".release-ready") != 0 ||
         read_exact_file(path, marker, sizeof(marker)) != 0 ||
         memcmp(marker, id, RELEASE_ID_LENGTH) != 0 ||
         marker[RELEASE_ID_LENGTH] != '\n' ||
-        path_join(path, sizeof(path), root, "bash") != 0)
+        path_join(path, sizeof(path), root, "bin/bash") != 0)
         return 0;
+    if (regular_file(path)) return 1;
+    if (path_join(path, sizeof(path), root, "bash") != 0) return 0;
     return regular_file(path);
+}
+
+static int release_root(const char *id, char root[80])
+{
+    if (strcmp(id, "legacy") == 0) {
+        strcpy(root, "/root/os");
+        return regular_file("/root/os/bin/bash") ||
+               regular_file("/root/os/bash");
+    }
+    if (!release_id_valid(id)) return 0;
+    return release_ready_in(RELEASE_STORE, id, root) ||
+           release_ready_in(RELEASE_OLD_STORE, id, root);
+}
+
+static int release_ready(const char *id)
+{
+    char root[80];
+    return release_root(id, root);
+}
+
+static int ensure_meta(void)
+{
+    int fd = open(RELEASE_META, O_RDONLY | O_DIRECTORY, 0);
+    if (fd >= 0) { close(fd); return 0; }
+    return mkdir(RELEASE_META, 0755);
 }
 
 static int write_all(int fd, const void *data, size_t length)
@@ -101,6 +129,7 @@ static int select_release(const char *id)
         printf("osctl: release %s is not complete\n", id);
         return -1;
     }
+    if (ensure_meta() != 0) return -1;
     release_record_t old[2];
     int valid[2] = {read_record(0, &old[0]) == 0,
                     read_record(1, &old[1]) == 0};
@@ -224,23 +253,31 @@ static int create_ready(const char *root, const char *id)
     return result;
 }
 
-static int new_release(char id[16], char target[80])
+static int next_id_from_store(const char *path, uint32_t *candidate)
 {
-    int store = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
-    if (store < 0) {
-        if (mkdir(RELEASE_STORE, 0755) != 0) return -1;
-    } else close(store);
-    uint32_t candidate = 1;
-    store = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
-    if (store < 0) return -1;
+    int store = open(path, O_RDONLY | O_DIRECTORY, 0);
+    if (store < 0) return 0;
     _Alignas(dirent_t) char entry[4096];
     dirent_t *de = (dirent_t *)entry;
     while (getdent(store, de, sizeof(entry)) == 0) {
         if (!valid_entry(de, sizeof(entry))) { close(store); return -1; }
         uint32_t number = id_number(de->d_name);
-        if (number >= candidate) candidate = number + 1;
+        if (number >= *candidate) *candidate = number + 1;
     }
     close(store);
+    return 0;
+}
+
+static int new_release(char id[16], char target[80])
+{
+    if (ensure_meta() != 0) return -1;
+    int store = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
+    if (store < 0) {
+        if (mkdir(RELEASE_STORE, 0755) != 0) return -1;
+    } else close(store);
+    uint32_t candidate = 1;
+    if (next_id_from_store(RELEASE_STORE, &candidate) != 0 ||
+        next_id_from_store(RELEASE_OLD_STORE, &candidate) != 0) return -1;
     if (!candidate) return -1;
     while (candidate) {
         format_id(id, candidate);
@@ -311,6 +348,25 @@ static const char *disk_selection(const release_record_t record[2],
     return "legacy";
 }
 
+static int status_store(const char *store, const char *label)
+{
+    int fd = open(store, O_RDONLY | O_DIRECTORY, 0);
+    if (fd < 0) return 0;
+    _Alignas(dirent_t) char buffer[4096];
+    dirent_t *de = (dirent_t *)buffer;
+    while (getdent(fd, de, sizeof(buffer)) == 0) {
+        if (!valid_entry(de, sizeof(buffer))) { close(fd); return -1; }
+        if (release_id_valid(de->d_name) && de->d_name[0] == 'v') {
+            char root[80];
+            printf("%s %s: %s\n", label, de->d_name,
+                   release_ready_in(store, de->d_name, root) ?
+                   "ready" : "incomplete");
+        }
+    }
+    close(fd);
+    return 0;
+}
+
 static int status(void)
 {
     release_record_t record[2];
@@ -322,31 +378,33 @@ static int status(void)
             printf("selector %u: %s generation %u %s\n", i,
                    record[i].id, record[i].generation,
                    release_ready(record[i].id) ? "ready" : "incomplete");
-    int fd = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) return 0;
-    _Alignas(dirent_t) char buffer[4096];
-    dirent_t *de = (dirent_t *)buffer;
-    while (getdent(fd, de, sizeof(buffer)) == 0)
-        if (valid_entry(de, sizeof(buffer)) &&
-            release_id_valid(de->d_name))
-            printf("release %s: %s\n", de->d_name,
-                   release_ready(de->d_name) ? "ready" : "incomplete");
-    close(fd);
-    return 0;
+    return status_store(RELEASE_STORE, "release") == 0 &&
+           status_store(RELEASE_OLD_STORE, "old release") == 0 ? 0 : -1;
 }
 
 static void list_entry(const char *id, const char *selected,
                        const char *running)
 {
-    if (!release_ready(id)) return;
     char path[80];
-    const char *root = "/root/os";
-    if (strcmp(id, "legacy") != 0) {
-        if (path_join(path, sizeof(path), RELEASE_STORE, id) != 0) return;
-        root = path;
-    }
+    if (!release_root(id, path)) return;
     printf("%s %s%s\n", strcmp(id, selected) == 0 ? "*" : " ", id,
-           running && strcmp(root, running) == 0 ? " (running)" : "");
+           running && strcmp(path, running) == 0 ? " (running)" : "");
+}
+
+static int list_store(const char *store, const char *selected,
+                      const char *running)
+{
+    int fd = open(store, O_RDONLY | O_DIRECTORY, 0);
+    if (fd < 0) return 0;
+    _Alignas(dirent_t) char buffer[4096];
+    dirent_t *de = (dirent_t *)buffer;
+    while (getdent(fd, de, sizeof(buffer)) == 0) {
+        if (!valid_entry(de, sizeof(buffer))) { close(fd); return -1; }
+        if (de->d_name[0] == 'v' && release_id_valid(de->d_name))
+            list_entry(de->d_name, selected, running);
+    }
+    close(fd);
+    return 0;
 }
 
 static int list(void)
@@ -358,17 +416,8 @@ static int list(void)
     const char *running = getenv("OS_ROOT");
     printf("available disk releases (* next disk boot):\n");
     list_entry("legacy", selected, running);
-    int fd = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) return 0;
-    _Alignas(dirent_t) char buffer[4096];
-    dirent_t *de = (dirent_t *)buffer;
-    while (getdent(fd, de, sizeof(buffer)) == 0) {
-        if (!valid_entry(de, sizeof(buffer))) { close(fd); return -1; }
-        if (de->d_name[0] == 'v' && release_id_valid(de->d_name))
-            list_entry(de->d_name, selected, running);
-    }
-    close(fd);
-    return 0;
+    return list_store(RELEASE_STORE, selected, running) == 0 &&
+           list_store(RELEASE_OLD_STORE, selected, running) == 0 ? 0 : -1;
 }
 
 static int rollback(void)
@@ -428,6 +477,12 @@ static int remove_release(const char *id)
         }
     char path[80];
     if (path_join(path, sizeof(path), RELEASE_STORE, id) != 0) return -1;
+    int fd = open(path, O_RDONLY, 0);
+    if (fd < 0) {
+        printf("osctl: %s is not in the new release store\n", id);
+        return -1;
+    }
+    close(fd);
     const char *running = getenv("OS_ROOT");
     if (running && strcmp(running, path) == 0) return -1;
     if (remove_tree(path, 0) != 0 || sync() != 0) return -1;

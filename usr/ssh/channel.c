@@ -4,12 +4,13 @@
 #include "uconst.h"
 #include "uprintf.h"
 #include "ustring.h"
+#include "uenv.h"
 #include "vendor/tinyssh/channel.h"
 #include "vendor/tinyssh/global.h"
 #include "vendor/tinyssh/purge.h"
 
 #define SSH_MASTER "/dev/ptmx"
-#define SSH_SHELL "/root/os/bash"
+#define SSH_LEGACY_SHELL "/root/os/bash"
 #define SSH_FD_LIMIT 64
 
 struct channel channel;
@@ -115,8 +116,18 @@ int channel_exec(const char *command)
         if (channel.slave > 2) close(channel.slave);
         for (int fd = 3; fd < SSH_FD_LIMIT; fd++) close(fd);
         chdir("/root");
+        char path[128];
+        const char *root = getenv("OS_ROOT");
+        const char *shell = SSH_LEGACY_SHELL;
+        if (root && root[0] == '/' &&
+            u_format(path, sizeof(path), "%s/bin/bash", root) < sizeof(path)) {
+            int fd = open(path, O_RDONLY, 0);
+            if (fd >= 0) { close(fd); shell = path; }
+            else if (u_format(path, sizeof(path), "%s/bash", root) <
+                     sizeof(path)) shell = path;
+        }
         char *argv[] = {0}; /* osx64 argv excludes the executable name */
-        execv(SSH_SHELL, argv);
+        execv(shell, argv);
         exit(111);
     }
     close(channel.slave);

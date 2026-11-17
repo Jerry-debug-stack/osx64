@@ -4,9 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RELEASE_STORE "/root/os-versions"
-#define RELEASE_SELECT_0 "/root/.os-select-0"
-#define RELEASE_SELECT_1 "/root/.os-select-1"
+#define RELEASE_META "/root/.os"
+#define RELEASE_STORE RELEASE_META "/releases"
+#define RELEASE_SELECT_0 RELEASE_META "/select-0"
+#define RELEASE_SELECT_1 RELEASE_META "/select-1"
+/* Read-only compatibility for disks made before the grouped layout. */
+#define RELEASE_OLD_STORE "/root/os-versions"
+#define RELEASE_OLD_SELECT_0 "/root/.os-select-0"
+#define RELEASE_OLD_SELECT_1 "/root/.os-select-1"
 #define RELEASE_MAGIC 0x3152534fU /* OSR1 */
 #define RELEASE_ID_LENGTH 9
 

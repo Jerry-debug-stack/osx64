@@ -199,8 +199,10 @@ static int parse_unit(unit_t *unit)
                     const char *base = !strncmp(unit->id, "user:", 5)
                         ? "/root" : os_root;
                     if (!safe_relative(equal) ||
-                        u_format(unit->exec, sizeof(unit->exec), "%s/%s", base,
-                                 equal) >= sizeof(unit->exec)) return -1;
+                        u_format(unit->exec, sizeof(unit->exec),
+                                 !strncmp(unit->id, "system:", 7) &&
+                                 !strchr(equal, '/') ? "%s/bin/%s" : "%s/%s",
+                                 base, equal) >= sizeof(unit->exec)) return -1;
                 }
             } else if (!strcmp(line, "Arg")) {
                 if (unit->args_count == SVC_MAX_ARGS || strlen(equal) > 255)

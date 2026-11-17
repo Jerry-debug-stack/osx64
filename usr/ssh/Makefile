@@ -32,16 +32,16 @@ $(SSH_VENDOR_OBJECTS): usr/ssh/Makefile
 $(SSH_SERVER_PORT_OBJS): private u_cflags := -Iusr/ssh/vendor/tinyssh -Iusr/ssh/vendor/tinyssh/cryptoint -ffunction-sections -fdata-sections $(u_cflags)
 $(SSH_SERVER_PORT_OBJS): usr/ssh/Makefile
 
-$(eval $(call user_program,ssh-keygen,$(SSH_KEYGEN_SRCS),os/ssh-keygen,ssh))
+$(eval $(call user_program,ssh-keygen,$(SSH_KEYGEN_SRCS),os/bin/ssh-keygen,ssh))
 
 USER_OBJS += $(SSH_SERVER_VENDOR_OBJS) $(SSH_SERVER_PORT_OBJS)
 $(USER_PKG_DIR)/sshd: $(SSH_SERVER_VENDOR_OBJS) $(SSH_SERVER_PORT_OBJS) $(PUB_OBJS)
 	@mkdir -p $(dir $@)
 	$(ld) -m elf_x86_64 --entry=_user_start --gc-sections -o $@ $^
-$(STAGE_SYSTEM)/os/sshd: $(USER_PKG_DIR)/sshd usr/ssh/Makefile $(PRESET_FILE) $(STAGE_READY)
+$(STAGE_SYSTEM)/os/bin/sshd: $(USER_PKG_DIR)/sshd usr/ssh/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
-PACKAGE_INSTALLED += $(STAGE_SYSTEM)/os/sshd
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/os/bin/sshd
 
 $(eval $(call package_file,usr/ssh/vendor/tinyssh/LICENSE.md,os/licenses/tinyssh-LICENSE,ssh))
 $(eval $(call package_file,usr/ssh/vendor/tinyssh/cryptoint/LICENSE,os/licenses/cryptoint-LICENSE,ssh))

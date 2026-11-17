@@ -162,7 +162,7 @@ static int launch_dhcp(const policy_t *policy)
 {
     const char *root = getenv("OS_ROOT");
     char path[128], dns[20];
-    if (!root || u_format(path, sizeof(path), "%s/dhcp", root) >= sizeof(path))
+    if (!root || u_format(path, sizeof(path), "%s/bin/dhcp", root) >= sizeof(path))
         return -1;
     ip_text(dns, sizeof(dns), policy->ipv4.dns);
     int pid = fork();

@@ -4,6 +4,7 @@
 #include "uenv.h"
 #include "uinput.h"
 #include "uio.h"
+#include "uprintf.h"
 #include "ustring.h"
 #include "vendor/lua.h"
 
@@ -397,8 +398,17 @@ static int resolve_command(const char *command, char path[USER_PATH_MAX_BYTES])
         return 0;
     }
     const char *paths = getenv("PATH");
+    char fallback[128];
     if (!paths || !*paths)
-        paths = "/root/os";
+    {
+        const char *root = getenv("OS_ROOT");
+        if (!root || root[0] != '/' ||
+            u_format(fallback, sizeof(fallback), "%s/bin", root) >=
+            sizeof(fallback))
+            paths = "/root/os/bin";
+        else
+            paths = fallback;
+    }
     while (*paths)
     {
         const char *end = strchr(paths, ':');

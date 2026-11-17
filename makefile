@@ -173,7 +173,7 @@ $(BOOT_SERVICE_LIST): $(SYSTEM_SERVICE_FILES) $(PRESET_FILE) $(STAGE_READY)
 STAGED_FILES := $(STAGE_BOOT)/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
     $(STAGE_BOOT)/osx64-boot.marker $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST)
 
-# The PXE module overlays /root/os in RAM during development boots.
+# The PXE module supplies an OS_ROOT tree at /run/os during development boots.
 USER_BOOT_BUNDLE := $(USER_PKG_DIR)/boot-bundle-$(PRESET).tar
 $(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST) $(PRESET_FILE) $(STAGE_READY)
 	@test -z "$(filter-out $(STAGE_SYSTEM)/os/%,$(PACKAGE_INSTALLED))" || { \

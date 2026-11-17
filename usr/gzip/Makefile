@@ -1,7 +1,7 @@
 MINIZ_DIR := usr/osctl/vendor/miniz
 GZIP_MINIZ_FLAGS := -DNDEBUG -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_ZLIB_APIS -DMINIZ_NO_MALLOC
 $(USER_OBJ_DIR)/gzip/gzip.o $(USER_OBJ_DIR)/osctl/vendor/miniz/miniz_tdef.o $(USER_OBJ_DIR)/osctl/vendor/miniz/miniz.o: u_cflags += $(GZIP_MINIZ_FLAGS)
-$(eval $(call user_program,gzip,usr/gzip/gzip.c $(MINIZ_DIR)/miniz_tdef.c $(MINIZ_DIR)/miniz_tinfl.c $(MINIZ_DIR)/miniz.c,os/gzip,gzip))
+$(eval $(call user_program,gzip,usr/gzip/gzip.c $(MINIZ_DIR)/miniz_tdef.c $(MINIZ_DIR)/miniz_tinfl.c $(MINIZ_DIR)/miniz.c,os/bin/gzip,gzip))
 
 # osctl installs the shared license when both packages are selected.
 ifeq ($(filter osctl,$(PACKAGES)),)
