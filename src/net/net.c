@@ -3905,7 +3905,9 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
         if (dead) {
             connection_dead = true;
             closed_error = sock->state == TCP_CLOSED ?
-                           tcp_closed_error(sock) : OS_ERR_BROKEN_PIPE;
+                           tcp_closed_error(sock) :
+                           sock->state == TCP_FIN_WAIT ?
+                           OS_ERR_BROKEN_PIPE : OS_ERR_INVALID;
         }
         spin_unlock(&tcp_lock);
         if (dead) break;
@@ -3962,6 +3964,11 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
     for (;;) {
         size_t count = 0, ack_bytes = 0;
         spin_lock(&tcp_lock);
+        if (sock->state == TCP_LISTEN || sock->state == TCP_SYN_SENT ||
+            sock->state == TCP_SYN_RECEIVED) {
+            spin_unlock(&tcp_lock);
+            return OS_ERR_INVALID;
+        }
         if (sock->rx_count) {
             uint32_t advertised = tcp_receive_window(sock);
             count = sock->rx_count < capacity ? sock->rx_count : capacity;
