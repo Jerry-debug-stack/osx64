@@ -174,7 +174,10 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
         int size = receive_with_retries(sock, &server, &tid_known, incoming,
                                         sizeof(incoming), outgoing, last_size,
                                         &last_peer, TFTP_DATA, 1);
-        if (size < 0) break;
+        if (size < 0) {
+            status = size;
+            break;
+        }
         if (number(incoming) != TFTP_DATA) continue;
         uint16_t block = number(incoming + 2);
         if (block == (uint16_t)(expected - 1) && tid_known) {
@@ -247,7 +250,10 @@ static int put_file(int sock, udp_peer_t server, const char *remote,
         int size = receive_with_retries(sock, &server, &tid_known, incoming,
                                         sizeof(incoming), outgoing, last_size,
                                         &last_peer, TFTP_ACK, 0);
-        if (size < 0) break;
+        if (size < 0) {
+            status = size;
+            break;
+        }
         if (size != 4 || number(incoming) != TFTP_ACK) continue;
         uint16_t block = number(incoming + 2);
         if (block != awaited) {
