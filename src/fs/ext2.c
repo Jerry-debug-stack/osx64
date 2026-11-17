@@ -929,33 +929,33 @@ static int ext2_rmdir(struct inode *dir, struct dentry *dentry)
     uint32_t group = (target_ino - 1) / fsi->es.s_inodes_per_group;
     ext2_group_desc_cache_t *gd = &fsi->group_descs[group];
 
-    if (!S_ISDIR(inode->mode)) return -1;
+    if (!S_ISDIR(inode->mode)) return OS_ERR_NOT_DIR;
     /* VFS drops its sole directory name after success. A removable ext2
      * directory must have only '.' and its parent name left; otherwise an
      * extra on-disk link could still point at the inode we later reclaim. */
-    if (ei->i_links_count != 2) return -1;
+    if (ei->i_links_count != 2) return OS_ERR_BUSY;
 
     uint32_t blocks = (inode->size + block_size - 1) / block_size;
     uint8_t *block_buf = kmalloc(block_size);
-    if (!block_buf) return -1;
+    if (!block_buf) return OS_ERR_NO_MEMORY;
 
     int empty = 1;
     for (uint32_t blk = 0; blk < blocks; blk++) {
         uint32_t phys = ext2_bmap(inode, blk);
         if (phys == (uint32_t)-1) {
             kfree(block_buf);
-            return -1;
+            return OS_ERR_UNCLASSIFIED;
         }
         if (phys == 0) continue;   // 空洞
         if (ext2_rw_block(sb, phys, block_buf,true) < 0) {
             kfree(block_buf);
-            return -1;
+            return OS_ERR_IO;
         }
         uint32_t offset = 0;
         while (offset < block_size) {
             if (!ext2_dir_entry_valid(block_buf, block_size, offset)) {
                 kfree(block_buf);
-                return -1;
+                return OS_ERR_BAD_FORMAT;
             }
             struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)(block_buf + offset);
             if (de->inode != 0) {
@@ -974,7 +974,7 @@ static int ext2_rmdir(struct inode *dir, struct dentry *dentry)
 
     kfree(block_buf);
     if (!empty) {
-        return -1;   // 目录非空
+        return OS_ERR_NOT_EMPTY;
     }
 
     // 删除父目录中的目录项
@@ -1176,10 +1176,12 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t
     ext2_write_inode(inode->sb,inode->ino,inode_ei);
     #endif
 
-    if (pos >= (int64_t)inode->size)
+    if (pos < 0)
+        return OS_ERR_INVALID;
+    if ((uint64_t)pos >= inode->size)
         return 0;
-    if (pos + count > inode->size)
-        count = inode->size - pos;
+    if (count > inode->size - (uint64_t)pos)
+        count = inode->size - (uint64_t)pos;
 
     while (count > 0) {
         uint32_t logical_block = pos / block_size;
@@ -1191,14 +1193,14 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t
         uint32_t phys_block = ext2_bmap(inode, logical_block);
         if (phys_block == (uint32_t)-1) {
             if (ret == 0)
-                ret = -1;
+                ret = OS_ERR_UNCLASSIFIED;
             break;
         }
 
         block_buf = kmalloc(block_size);
         if (!block_buf) {
             if (ret == 0)
-                ret = -1;
+                ret = OS_ERR_NO_MEMORY;
             break;
         }
 
@@ -1209,15 +1211,20 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t
             if (ext2_rw_block(inode->sb, phys_block, block_buf,true) < 0) {
                 kfree(block_buf);
                 if (ret == 0)
-                    ret = -1;
+                    ret = OS_ERR_IO;
                 break;
             }
         }
 
         // 将数据复制到用户缓冲区
-        copy_to_user(buf, block_buf + offset, to_read);
+        int copied = copy_to_user(buf, block_buf + offset, to_read);
 
         kfree(block_buf);
+        if (copied != 0) {
+            if (ret == 0)
+                ret = OS_ERR_BAD_ADDRESS;
+            break;
+        }
 
         buf += to_read;
         pos += to_read;
@@ -1344,7 +1351,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
     /* Directory data and block pointers are owned by directory operations.
      * A file write reaches here with only the directory meta read lock. */
     if (!S_ISREG(inode->mode))
-        return -1;
+        return S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_INVALID;
     ext2_fs_info_t *fsi = inode->sb->private_data;
     uint32_t block_size = fsi->block_size;
     loff_t pos = *ppos;
@@ -1357,7 +1364,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
      * before casting the block number or touching any existing data block. */
     if (len && (pos < 0 || (uint64_t)pos > UINT32_MAX ||
                 len > UINT32_MAX - (uint64_t)pos))
-        return -1;
+        return OS_ERR_TOO_LARGE;
 
     while (count > 0) {
         uint32_t logical_block = pos / block_size;
@@ -1369,7 +1376,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
         block_buf = kmalloc(block_size);
         if (!block_buf) {
             if (ret == 0)
-                ret = -1;
+                ret = OS_ERR_NO_MEMORY;
             break;
         }
 
@@ -1380,7 +1387,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
         if (phys_block == (uint32_t)-1) {
             kfree(block_buf);
             if (ret == 0)
-                ret = -1;
+                ret = OS_ERR_UNCLASSIFIED;
             break;
         }
 
@@ -1389,7 +1396,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
             if (ext2_rw_block(inode->sb, phys_block, block_buf,true) < 0) {
                 kfree(block_buf);
                 if (ret == 0)
-                    ret = -1;
+                    ret = OS_ERR_IO;
                 break;
             }
         } else if (new_data && to_write != block_size) {
@@ -1405,7 +1412,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
                 ext2_rollback_new_data(inode, logical_block, phys_block, block_buf);
             kfree(block_buf);
             if (ret == 0)
-                ret = -1;
+                ret = OS_ERR_IO;
             break;
         }
 
@@ -1432,7 +1439,7 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
 
     if (ret > 0)
         *ppos = pos;
-    return metadata_failed ? -1 : ret;
+    return metadata_failed ? OS_ERR_IO : ret;
 }
 
 static int ext2_open(UNUSED struct inode *inode,UNUSED struct file *file){

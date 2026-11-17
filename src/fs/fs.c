@@ -471,26 +471,30 @@ static int __vfs_mount_locked(partition_t *part, const char *target_path, int fs
     super_block_t *sb = NULL;
     inode_t *root_inode = NULL;
     dentry_t *root = NULL;
-    int ret = -1;
+    int ret = OS_ERR_UNCLASSIFIED;
+    int lookup_result;
 
     if (part && !part->device.fs_dentry)
-        return -1;
+        return OS_ERR_UNAVAILABLE;
 
-    mountpoint = __vfs_lookup_locked(NULL, target_path);
+    mountpoint = vfs_lookup_result_locked(NULL, target_path, &lookup_result);
     if (!mountpoint) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
         goto out_unlock;
     }
 
     if ((mountpoint->flags & DENTRY_FLAG_MOUNTPOINT)||(mountpoint->flags & DENTRY_BLOCK_DEV)||(mountpoint->flags & DENTRY_CHARACTER_DEV)) {
+        ret = OS_ERR_BUSY;
         goto out_put_mountpoint;
     }
 
     if (!S_ISDIR(mountpoint->inode->mode)) {
+        ret = OS_ERR_NOT_DIR;
         goto out_put_mountpoint;
     }
 
     if (mountpoint->in_mnt && mountpoint == mountpoint->in_mnt->root) {
-        ret = -1;
+        ret = OS_ERR_BUSY;
         goto out_put_mountpoint;
     }
 
@@ -499,11 +503,13 @@ static int __vfs_mount_locked(partition_t *part, const char *target_path, int fs
     write_unlock(&mountpoint->inode->i_meta_lock);
     if (!empty) {
         // 目录非空
+        ret = OS_ERR_NOT_EMPTY;
         goto out_put_mountpoint;
     }
 
     // 如果有设备，检查是否已挂载
     if (part && part->mounted_sb) {
+        ret = OS_ERR_BUSY;
         goto out_put_mountpoint;
     }
 
@@ -514,14 +520,17 @@ static int __vfs_mount_locked(partition_t *part, const char *target_path, int fs
         sb = super_block_create(NULL, fstype);  // 无设备，使用传入的 fstype
 
     if (!sb) {
+        ret = OS_ERR_NO_MEMORY;
         goto out_put_mountpoint;
     }
 
     if (mount_fs(sb)) {
+        ret = OS_ERR_UNSUPPORTED;
         goto out_destroy_sb;
     }
 
     if (!sb->super_ops || !sb->super_ops->read_root_inode) {
+        ret = OS_ERR_UNSUPPORTED;
         goto out_destroy_sb;
     }
 
@@ -532,6 +541,7 @@ static int __vfs_mount_locked(partition_t *part, const char *target_path, int fs
 
     root = dentry_create("/", root_inode);
     if (!root) {
+        ret = OS_ERR_NO_MEMORY;
         goto out_put_inode;
     }
     root->in_mnt = sb;
@@ -582,21 +592,30 @@ int vfs_mount(partition_t *part, const char *target_path, int fstype){
 
 int sys_mount(const char *dev_path,const char *to_path){
     if (!dev_path || !to_path)
-        return -1;
-    int ret = -1;
+        return OS_ERR_INVALID;
+    int ret = OS_ERR_UNCLASSIFIED;
+    int lookup_result;
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
     dentry_t *cwd = get_current()->cwd;
-    dentry_t *dev = __vfs_lookup_locked(cwd,dev_path);
-    if (!dev)
+    dentry_t *dev = vfs_lookup_result_locked(cwd,dev_path,&lookup_result);
+    if (!dev) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
         goto out;
-    if (!(dev->flags & DENTRY_BLOCK_DEV))
+    }
+    if (!(dev->flags & DENTRY_BLOCK_DEV)) {
+        ret = OS_ERR_INVALID;
         goto out_put_dev;
+    }
     partition_t *part = dev->inode->private_data;
-    if (part->device.type != BLOCK_PARTITION)
+    if (part->device.type != BLOCK_PARTITION) {
+        ret = OS_ERR_INVALID;
         goto out_put_dev;
-    if (part->mounted_sb != NULL)
+    }
+    if (part->mounted_sb != NULL) {
+        ret = OS_ERR_BUSY;
         goto out_put_dev;
+    }
     /* 这里给其它进程的fs都是disk fs */
     ret = __vfs_mount_locked(part,to_path,0);
 out_put_dev:
@@ -614,15 +633,21 @@ int sys_umount(const char *target_path)
     super_block_t *parent_sb = NULL;
     partition_t *part = NULL;
     block_device_t *flush_disk = NULL;
-    int ret = -1;
+    int ret = OS_ERR_UNCLASSIFIED;
+    int lookup_result;
+
+    if (!target_path || !target_path[0])
+        return OS_ERR_INVALID;
 
     // 全程持有 namespace 写锁，保证卸载过程原子性
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
 
     // 查找挂载点 dentry（从根开始）
-    mountpoint = __vfs_lookup_locked(vfs_mgr.root, target_path);
+    mountpoint = vfs_lookup_result_locked(vfs_mgr.root, target_path,
+                                          &lookup_result);
     if (!mountpoint) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
         goto out_unlock;
     }
     // 如果得到的 dentry 是被挂载文件系统的根，则通过它找到真正的挂载点
@@ -635,25 +660,32 @@ int sys_umount(const char *target_path)
 
     // 检查是否为挂载点
     if (!(mountpoint->flags & DENTRY_FLAG_MOUNTPOINT)) {
+        ret = OS_ERR_INVALID;
         goto out_put_mountpoint;
     }    
     sb = mountpoint->mounted_here;
     if (!sb) {
         // 标志位异常
         mountpoint->flags &= ~DENTRY_FLAG_MOUNTPOINT;
+        ret = OS_ERR_BAD_FORMAT;
         goto out_put_mountpoint;
     }
-    if (sb->fs_type == FS_TYPE_SYSFS)
+    if (sb->fs_type == FS_TYPE_SYSFS) {
+        ret = OS_ERR_BUSY;
         goto out_put_mountpoint;
+    }
 
     // 检查文件系统是否可卸载（fs_ref == 0）
     if (atomic_read(&sb->fs_ref) != 0) {
         // 仍有活跃引用，返回 EBUSY
+        ret = OS_ERR_BUSY;
         goto out_put_mountpoint;
     }
     if (sb->super_ops && sb->super_ops->sync_fs &&
-        sb->super_ops->sync_fs(sb) < 0)
+        sb->super_ops->sync_fs(sb) < 0) {
+        ret = OS_ERR_IO;
         goto out_put_mountpoint;
+    }
     // 父超级块
     if (sb->mountpoint) {
         parent_sb = sb->mountpoint->inode->sb;
@@ -703,7 +735,7 @@ int sys_umount(const char *target_path)
         block_put(flush_disk);
         if (ret < 0)
             wb_printf("[ VFS   ] filesystem unmounted, device cache flush failed\n");
-        return ret;
+        return ret < 0 ? OS_ERR_IO : 0;
     }
     return 0;
 
@@ -1472,8 +1504,10 @@ off_t sys_lseek(int fd, off_t offset, int whence)
     uint64_t base;
     inode_t *inode;
 
-    if (!file || !file->inode)
+    if (!file)
         return OS_ERR_BAD_FD;
+    if (!file->inode)
+        return OS_ERR_UNSUPPORTED;
 
     mutex_lock(&file->lock);
     inode = file->inode;
@@ -1525,11 +1559,11 @@ int sys_mkdir(const char *path, int mode)
     char *parent_path = NULL;
     const char *name;
     pcb_t *current = get_current();
-    int ret = -1;
+    int ret = OS_ERR_UNCLASSIFIED;
     int lookup_result;
 
     if (!path || path[0] == '\0')
-        return -1;
+        return OS_ERR_INVALID;
 
     write_lock(&vfs_mgr.namespace_lock);
 
@@ -1544,17 +1578,21 @@ int sys_mkdir(const char *path, int mode)
 
     // 先尝试查找，若存在则返回错误
     dentry = vfs_lookup_result_locked(start, path, &lookup_result);
-    if (lookup_result < 0)
+    if (lookup_result < 0) {
+        ret = lookup_result;
         goto out_put_start;
+    }
     if (dentry) {
         dentry_put(dentry);
-        ret = -1;   // EEXIST
+        ret = OS_ERR_EXISTS;
         goto out_put_start;
     }
 
     // 分割路径，获取父目录路径和最后一层名称
-    if (split_path(path, &parent_path, &name) < 0)
+    ret = split_path(path, &parent_path, &name);
+    if (ret < 0)
         goto out_put_start;
+    ret = OS_ERR_INVALID;
 
     // 不允许以 "." 或 ".." 作为新目录名
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
@@ -1567,8 +1605,9 @@ int sys_mkdir(const char *path, int mode)
         parent = start;
         dentry_get(parent);   // 增加临时引用，统一释放
     } else {
-        parent = __vfs_lookup_locked(start, parent_path);
+        parent = vfs_lookup_result_locked(start, parent_path, &lookup_result);
         if (!parent) {
+            ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
             kfree(parent_path);
             goto out_put_start;
         }
@@ -1577,6 +1616,7 @@ int sys_mkdir(const char *path, int mode)
 
     // 检查父目录是否为目录
     if (!S_ISDIR(parent->inode->mode)) {
+        ret = OS_ERR_NOT_DIR;
         dentry_put(parent);
         goto out_put_start;
     }
@@ -1584,12 +1624,14 @@ int sys_mkdir(const char *path, int mode)
     // 创建临时 dentry（尚未关联 inode）
     dentry = dentry_create(name, NULL);
     if (!dentry) {
+        ret = OS_ERR_NO_MEMORY;
         dentry_put(parent);
         goto out_put_start;
     }
 
     // 调用具体文件系统的 mkdir 方法
     if (!parent->inode->inode_ops || !parent->inode->inode_ops->mkdir) {
+        ret = OS_ERR_READ_ONLY;
         dentry_delete(dentry);
         dentry_put(parent);
         goto out_put_start;
@@ -1625,10 +1667,11 @@ int sys_rmdir(const char *path)
     dentry_t *parent = NULL;
     dentry_t *dentry = NULL;
     pcb_t *current = get_current();
-    int ret = -1;
+    int ret = OS_ERR_UNCLASSIFIED;
+    int lookup_result;
 
     if (!path || path[0] == '\0')
-        return -1;
+        return OS_ERR_INVALID;
 
     write_lock(&vfs_mgr.namespace_lock);
 
@@ -1642,13 +1685,15 @@ int sys_rmdir(const char *path)
     }
 
     // 查找目标 dentry
-    dentry = __vfs_lookup_locked(start, path);
+    dentry = vfs_lookup_result_locked(start, path, &lookup_result);
     if (!dentry) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
         goto out_put_start;  // 不存在
     }
 
     // 检查是否为目录
     if (!S_ISDIR(dentry->inode->mode)) {
+        ret = OS_ERR_NOT_DIR;
         goto out_put_dentry;  // ENOTDIR
     }
 
@@ -1656,6 +1701,7 @@ int sys_rmdir(const char *path)
     parent = dentry->parent;
     if (!parent) {
         // 根目录不能删除
+        ret = OS_ERR_BUSY;
         goto out_put_dentry;
     }
     dentry_get(parent);  // 临时引用
@@ -1665,23 +1711,24 @@ int sys_rmdir(const char *path)
     bool empty = list_empty(&dentry->child_list);
     write_unlock(&parent->inode->i_meta_lock);
     if (!empty) {
-        ret = -1;  // ENOTEMPTY
+        ret = OS_ERR_NOT_EMPTY;
         goto out_put_parent;
     }
 
     // 检查目录不能是挂载点
     if (dentry->flags & DENTRY_FLAG_MOUNTPOINT) {
-        ret = -1;  // EBUSY
+        ret = OS_ERR_BUSY;
         goto out_put_parent;
     }
 
     if (atomic_read(&dentry->refcount) != 1){
-        ret = -1;
+        ret = OS_ERR_BUSY;
         goto out_put_parent;
     }
 
     // 调用具体文件系统的 rmdir 方法
     if (!parent->inode->inode_ops || !parent->inode->inode_ops->rmdir) {
+        ret = OS_ERR_READ_ONLY;
         goto out_put_parent;
     }
     ret = parent->inode->inode_ops->rmdir(parent->inode, dentry);
@@ -1720,10 +1767,11 @@ int sys_unlink(const char *path)
     dentry_t *parent = NULL;
     dentry_t *start = NULL;
     pcb_t *current = get_current();
-    int ret = -1;
+    int ret = OS_ERR_UNCLASSIFIED;
+    int lookup_result;
 
     if (!path || path[0] == '\0')
-        return -1;
+        return OS_ERR_INVALID;
 
     // 全程持有 namespace 写锁，保证路径解析和删除的原子性
     write_lock(&vfs_mgr.namespace_lock);
@@ -1736,11 +1784,11 @@ int sys_unlink(const char *path)
     dentry_get(start);  // 临时引用，防止被释放
 
     // 使用 __vfs_lookup_locked 在锁保护下查找目标 dentry
-    dentry = __vfs_lookup_locked(start, path);
+    dentry = vfs_lookup_result_locked(start, path, &lookup_result);
     if (!dentry) {
         dentry_put(start);
         write_unlock(&vfs_mgr.namespace_lock);
-        return -1;  // 文件不存在
+        return lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
     }
 
     // 检查是否为目录（目录应由 rmdir 处理）
@@ -1748,7 +1796,7 @@ int sys_unlink(const char *path)
         dentry_put(dentry);
         dentry_put(start);
         write_unlock(&vfs_mgr.namespace_lock);
-        return -1;  // EISDIR
+        return OS_ERR_IS_DIR;
     }
 
     // 获取父目录（dentry->parent 在锁保护下稳定）
@@ -1758,13 +1806,13 @@ int sys_unlink(const char *path)
         dentry_put(dentry);
         dentry_put(start);
         write_unlock(&vfs_mgr.namespace_lock);
-        return -1;
+        return OS_ERR_BUSY;
     }
     dentry_get(parent);  // 临时引用，后面要用
 
     // 调用具体文件系统的 unlink 方法
     if (!parent->inode->inode_ops || !parent->inode->inode_ops->unlink) {
-        ret = -1;
+        ret = OS_ERR_READ_ONLY;
         goto out;
     }
     ret = parent->inode->inode_ops->unlink(parent->inode, dentry);
@@ -1798,18 +1846,21 @@ int sys_chdir(const char *path)
 {
     dentry_t *dentry;
     pcb_t *current = get_current();
+    int lookup_result;
 
     read_lock(&vfs_mgr.mount_lock);
-    dentry = vfs_lookup(current->cwd, path);
+    read_lock(&vfs_mgr.namespace_lock);
+    dentry = vfs_lookup_result_locked(current->cwd, path, &lookup_result);
+    read_unlock(&vfs_mgr.namespace_lock);
     if (!dentry) {
         read_unlock(&vfs_mgr.mount_lock);
-        return -1;
+        return lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
     }
 
     if (!S_ISDIR(dentry->inode->mode)) {
         dentry_put(dentry);
         read_unlock(&vfs_mgr.mount_lock);
-        return -1;
+        return OS_ERR_NOT_DIR;
     }
 
     sb_get(dentry->in_mnt);
@@ -1824,24 +1875,26 @@ int sys_chdir(const char *path)
 int sys_ftruncate(int fd, off_t length)
 {
     if (length < 0)
-        return -1;
+        return OS_ERR_INVALID;
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
-    if (!file || !file->inode)
-        return -1;
+    if (!file)
+        return OS_ERR_BAD_FD;
+    if (!file->inode)
+        return OS_ERR_UNSUPPORTED;
 
     // 检查写入权限（根据打开模式）
     if ((file->flags & O_ACCMODE) == O_RDONLY)
-        return -1;  // 只读文件不可截断
+        return OS_ERR_BAD_FD;
 
     inode_t *inode = file->inode;
 
     if (!S_ISREG(inode->mode)) {
-        return -1;
+        return S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_INVALID;
     }
 
     if (!inode->inode_ops || !inode->inode_ops->setattr)
-        return -1;
+        return OS_ERR_READ_ONLY;
 
     // 准备属性
     struct iattr attr;
@@ -1862,15 +1915,16 @@ int sys_ftruncate(int fd, off_t length)
 int sys_truncate(const char *path, off_t length)
 {
     if (length < 0)
-        return -1;
+        return OS_ERR_INVALID;
     dentry_t *start = NULL;
     dentry_t *dentry = NULL;
     inode_t *inode;
     pcb_t *current = get_current();
-    int ret = -1;
+    int ret = OS_ERR_UNCLASSIFIED;
+    int lookup_result;
 
     if (!path || path[0] == '\0')
-        return -1;
+        return OS_ERR_INVALID;
 
     // 路径查找引用不计入 fs_ref；在 setattr 完成前禁止卸载该文件系统。
     read_lock(&vfs_mgr.mount_lock);
@@ -1884,17 +1938,23 @@ int sys_truncate(const char *path, off_t length)
         dentry_get(start);
     }
 
-    dentry = vfs_lookup(start, path);
-    if (!dentry)
+    read_lock(&vfs_mgr.namespace_lock);
+    dentry = vfs_lookup_result_locked(start, path, &lookup_result);
+    read_unlock(&vfs_mgr.namespace_lock);
+    if (!dentry) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
         goto out;
+    }
 
     inode = dentry->inode;
     if (!inode) {
+        ret = OS_ERR_UNAVAILABLE;
         goto out;
     }
 
     // 检查文件类型：普通文件才能截断
     if (!S_ISREG(inode->mode)) {
+        ret = S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_INVALID;
         goto out;
     }
 
@@ -1902,6 +1962,7 @@ int sys_truncate(const char *path, off_t length)
     // 这里省略权限检查，由文件系统 setattr 内部处理
 
     if (!inode->inode_ops || !inode->inode_ops->setattr) {
+        ret = OS_ERR_READ_ONLY;
         goto out;
     }
 
@@ -1933,11 +1994,12 @@ int sys_rename(const char *oldpath, const char *newpath)
     char *new_name_dup = NULL;
     const char *old_name, *new_name;
     pcb_t *current = get_current();
-    int ret = -1;
+    int ret = OS_ERR_UNCLASSIFIED;
     int target_result;
+    int lookup_result;
 
     if (!oldpath || !newpath || oldpath[0] == '\0' || newpath[0] == '\0')
-        return -1;
+        return OS_ERR_INVALID;
 
     write_lock(&vfs_mgr.namespace_lock);
 
@@ -1955,19 +2017,24 @@ int sys_rename(const char *oldpath, const char *newpath)
     dentry_get(new_start);
 
     // 查找源 dentry
-    old_dentry = __vfs_lookup_locked(old_start, oldpath);
-    if (!old_dentry)
+    old_dentry = vfs_lookup_result_locked(old_start, oldpath, &lookup_result);
+    if (!old_dentry) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
         goto out;
+    }
 
     // 分割源路径
-    if (split_path(oldpath, &old_parent_path, &old_name) < 0)
+    ret = split_path(oldpath, &old_parent_path, &old_name);
+    if (ret < 0)
         goto out;
     if (old_parent_path[0] == '\0') {
         old_parent = old_start;
         dentry_get(old_parent);
     } else {
-        old_parent = __vfs_lookup_locked(old_start, old_parent_path);
+        old_parent = vfs_lookup_result_locked(old_start, old_parent_path,
+                                              &lookup_result);
         if (!old_parent) {
+            ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
             kfree(old_parent_path);
             goto out;
         }
@@ -1978,27 +2045,43 @@ int sys_rename(const char *oldpath, const char *newpath)
      * of the resolved old parent before either filesystem or VFS moves it. */
     if (old_dentry->parent != old_parent ||
         old_dentry->in_mnt != old_parent->in_mnt ||
-        (old_dentry->flags & DENTRY_FLAG_MOUNTPOINT))
+        (old_dentry->flags & DENTRY_FLAG_MOUNTPOINT)) {
+        ret = OS_ERR_BUSY;
         goto out;
+    }
 
     // 分割目标路径
-    if (split_path(newpath, &new_parent_path, &new_name) < 0)
+    ret = split_path(newpath, &new_parent_path, &new_name);
+    if (ret < 0)
         goto out;
+    if (!new_name[0] || !strcmp(new_name, ".") ||
+        !strcmp(new_name, "..")) {
+        ret = OS_ERR_INVALID;
+        kfree(new_parent_path);
+        goto out;
+    }
     if (new_parent_path[0] == '\0') {
         new_parent = new_start;
         dentry_get(new_parent);
     } else {
-        new_parent = __vfs_lookup_locked(new_start, new_parent_path);
+        new_parent = vfs_lookup_result_locked(new_start, new_parent_path,
+                                              &lookup_result);
         if (!new_parent) {
+            ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
             kfree(new_parent_path);
             goto out;
         }
     }
     kfree(new_parent_path);
 
+    if (!S_ISDIR(new_parent->inode->mode)) {
+        ret = OS_ERR_NOT_DIR;
+        goto out;
+    }
+
     // 检查源和目标是否在同一文件系统
     if (old_parent->inode->sb != new_parent->inode->sb) {
-        ret = -1;  // 跨设备非法
+        ret = OS_ERR_CROSS_DEVICE;
         goto out;
     }
 
@@ -2007,7 +2090,7 @@ int sys_rename(const char *oldpath, const char *newpath)
         dentry_t *tmp = new_parent;
         while (tmp) {
             if (tmp == old_dentry) {
-                ret = -1;  // 非法
+                ret = OS_ERR_INVALID;
                 goto out;
             }
             tmp = tmp->parent;
@@ -2024,19 +2107,26 @@ int sys_rename(const char *oldpath, const char *newpath)
         dentry_put(target);
         if (same_file)
             ret = 0;
+        else
+            ret = OS_ERR_EXISTS;
         goto out;
     }
-    if (target_result != VFS_LOOKUP_MISSING)
+    if (target_result != VFS_LOOKUP_MISSING) {
+        ret = target_result;
         goto out;
+    }
 
     // 调用具体文件系统的 rename 方法（new_name 直接传递字符串）
     if (!old_parent->inode->inode_ops || !old_parent->inode->inode_ops->rename) {
+        ret = OS_ERR_READ_ONLY;
         goto out;
     }
     // 先备好 VFS 名字，避免底层改名成功后才发现内存不足。
     new_name_dup = kstrdup(new_name);
-    if (!new_name_dup)
+    if (!new_name_dup) {
+        ret = OS_ERR_NO_MEMORY;
         goto out;
+    }
     ret = old_parent->inode->inode_ops->rename(old_parent->inode, old_dentry,
                                                new_parent->inode, new_name_dup);
     if (ret < 0)

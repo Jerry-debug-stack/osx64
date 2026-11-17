@@ -194,7 +194,7 @@ fail_free_node:
 static int ramfs_mkdir(inode_t *dir, dentry_t *dentry, int mode)
 {
     if (strlen(dentry->name) > MAX_NAME)
-        return -1;
+        return OS_ERR_TOO_LARGE;
     ramfs_node_t *dir_node = (ramfs_node_t *)dir->private_data;
     ramfs_node_t *child_node;
     inode_t *inode;
@@ -203,7 +203,7 @@ static int ramfs_mkdir(inode_t *dir, dentry_t *dentry, int mode)
     // 1. 分配内部节点
     child_node = ramfs_alloc_node(dir->sb, S_IFDIR | (mode & 0777));
     if (!child_node)
-        return -1;
+        return OS_ERR_NO_MEMORY;
 
     // 2. 分配 VFS inode
     inode = ramfs_new_inode(dir->sb, S_IFDIR | (mode & 0777));
@@ -239,7 +239,7 @@ fail_free_inode:
     kfree(inode);
 fail_free_node:
     ramfs_discard_node(dir->sb, child_node);
-    return -1;
+    return OS_ERR_NO_MEMORY;
 }
 
 static int ramfs_unlink(inode_t *dir, dentry_t *dentry) {
@@ -261,7 +261,7 @@ static int ramfs_unlink(inode_t *dir, dentry_t *dentry) {
     spin_unlock(&dir_node->lock);
 
     if (!removed)
-        return -1;
+        return OS_ERR_IO;
 
     /* The namespace writer has detached this entry; release memory unlocked. */
     kfree(removed->name);
@@ -281,7 +281,7 @@ static int ramfs_rmdir(inode_t *dir, dentry_t *dentry)
     spin_lock(&child_node->lock);
     if (!list_empty(&child_node->dir_entries)) {
         spin_unlock(&child_node->lock);
-        return -1;
+        return OS_ERR_NOT_EMPTY;
     }
     spin_unlock(&child_node->lock);
 
@@ -299,7 +299,7 @@ static int ramfs_rmdir(inode_t *dir, dentry_t *dentry)
     spin_unlock(&dir_node->lock);
 
     if (!removed)
-        return -1;  // 理论上不应发生
+        return OS_ERR_IO;  // 理论上不应发生
 
     kfree(removed->name);
     kfree(removed);

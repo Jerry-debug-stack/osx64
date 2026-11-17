@@ -201,13 +201,13 @@ int main(char *argv[]) {
 
     /* 打开输入文件 */
     int infd = open(input_file, O_RDONLY, 0);
-    if (infd == -1) {
+    if (infd < 0) {
         printf("open input failed\n");
         exit(1);
     }
     /* 打开输出文件（需要读写权限，因为可能读-修改-写） */
     int outfd = open(output_file, O_RDWR, 0);
-    if (outfd == -1) {
+    if (outfd < 0) {
         printf("open output failed\n");
         close(infd);
         exit(1);

@@ -380,23 +380,25 @@ fail:
 int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
 {
     if (!dev)
-        return -1;
+        return OS_ERR_INVALID;
     if (lba > dev->total_blocks || cnt > dev->total_blocks - lba)
-        return -1;
+        return OS_ERR_INVALID;
     block_device_t *disk = dev;
     uint64_t disk_lba = lba;
     if (dev->type == BLOCK_PARTITION){
         partition_t *part = (partition_t *)dev;
         if (!part->parent)
-            return -1;
+            return OS_ERR_UNAVAILABLE;
         if (part->start_lba > part->parent->total_blocks ||
             part->sector_count > part->parent->total_blocks - part->start_lba)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         disk = part->parent;
         disk_lba += part->start_lba;
     }
-    if (!disk->read || block_disk_begin_io(disk) != 0)
-        return -1;
+    if (!disk->read)
+        return OS_ERR_UNSUPPORTED;
+    if (block_disk_begin_io(disk) != 0)
+        return OS_ERR_UNAVAILABLE;
     int ret = disk->read(disk, disk_lba, cnt, buf);
     block_disk_end_io(disk);
     return ret;
@@ -405,23 +407,25 @@ int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
 int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *buf)
 {
     if (!dev)
-        return -1;
+        return OS_ERR_INVALID;
     if (lba > dev->total_blocks || cnt > dev->total_blocks - lba)
-        return -1;
+        return OS_ERR_INVALID;
     block_device_t *disk = dev;
     uint64_t disk_lba = lba;
     if (dev->type == BLOCK_PARTITION){
         partition_t *part = (partition_t *)dev;
         if (!part->parent)
-            return -1;
+            return OS_ERR_UNAVAILABLE;
         if (part->start_lba > part->parent->total_blocks ||
             part->sector_count > part->parent->total_blocks - part->start_lba)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         disk = part->parent;
         disk_lba += part->start_lba;
     }
-    if (!disk->write || block_disk_begin_io(disk) != 0)
-        return -1;
+    if (!disk->write)
+        return OS_ERR_UNSUPPORTED;
+    if (block_disk_begin_io(disk) != 0)
+        return OS_ERR_UNAVAILABLE;
     read_lock(&disk->cache_gate);
     int ret = disk->write(disk, disk_lba, cnt, buf);
     if (cnt)
@@ -433,17 +437,17 @@ int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *bu
 
 static int block_file_open(struct inode *inode, UNUSED struct file *file){
     if (!inode || !inode->private_data)
-        return -1;
+        return OS_ERR_UNAVAILABLE;
     block_device_t *dev = inode->private_data;
     block_device_t *disk = dev->type == BLOCK_PARTITION ?
                             ((partition_t *)dev)->parent : dev;
     if (!disk || disk->type != BLOCK_DISK ||
         __atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_ONLINE)
-        return -1;
+        return OS_ERR_UNAVAILABLE;
     __atomic_add_fetch(&dev->open_files, 1, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_ONLINE) {
         __atomic_sub_fetch(&dev->open_files, 1, __ATOMIC_SEQ_CST);
-        return -1;
+        return OS_ERR_UNAVAILABLE;
     }
     return 0;
 }
@@ -459,7 +463,7 @@ static int block_file_release(struct inode *inode, UNUSED struct file *file){
 static ssize_t block_file_read(struct file *file, char __user *buf,size_t len, int64_t *ppos){
     if (!file || !file->inode || !file->inode->private_data || !ppos ||
         *ppos < 0 || len > UINT32_MAX || len > (uint64_t)(INT64_MAX - *ppos))
-        return -1;
+        return OS_ERR_INVALID;
     if (!len)
         return 0;
     block_device_t *dev = file->inode->private_data;
@@ -468,14 +472,14 @@ static ssize_t block_file_read(struct file *file, char __user *buf,size_t len, i
         *ppos += len;
         return len;
     }else{
-        return -1;
+        return ret < 0 ? ret : OS_ERR_IO;
     }
 }
 
 static ssize_t block_file_write(struct file *file, const char __user *buf,size_t len, int64_t *ppos){
     if (!file || !file->inode || !file->inode->private_data || !ppos ||
         *ppos < 0 || len > UINT32_MAX || len > (uint64_t)(INT64_MAX - *ppos))
-        return -1;
+        return OS_ERR_INVALID;
     if (!len)
         return 0;
     block_device_t *dev = file->inode->private_data;
@@ -484,7 +488,7 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,size_t
         *ppos += len;
         return len;
     }else{
-        return -1;
+        return ret < 0 ? ret : OS_ERR_IO;
     }
 }
 
