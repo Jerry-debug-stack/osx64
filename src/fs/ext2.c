@@ -25,7 +25,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
 static int ext2_release(UNUSED struct inode *inode, UNUSED struct file *file);
 static int ext2_fsync(UNUSED struct file *file);
 
-static inode_t *ext2_read_root_inode(struct super_block *sb);
+static inode_t *ext2_read_root_inode(struct super_block *sb, int *error);
 static int ext2_write_super(struct super_block *sb);
 static int ext2_sync_fs(UNUSED struct super_block *sb);
 static void ext2_put_super(struct super_block *sb);
@@ -174,32 +174,40 @@ static void ext2_inode_cache_remove(inode_t *inode)
     mutex_unlock(&ext2_inode_cache_lock);
 }
 
-static inode_t *ext2_read_root_inode(struct super_block *sb){
+static inode_t *ext2_read_root_inode(struct super_block *sb, int *error){
+    *error = OS_ERR_INVALID;
     if (!sb || !sb->part)
         return NULL;
     struct ext2_inode ei;
     inode_t *inode;
     ext2_fs_info_t *info = kmalloc(sizeof(ext2_fs_info_t));
-    if (!info)
+    if (!info) {
+        *error = OS_ERR_NO_MEMORY;
         return NULL;
+    }
     memset(info, 0, sizeof(*info));
     mutex_init(&info->free_count_lock);
     rwlock_init(&info->sync_gate);
     ext2_super_block_t *ext2sb = &info->es;
     bool loaded_groups = false;
-    if (ext2_read_super(sb,ext2sb))
+    *error = ext2_read_super(sb,ext2sb);
+    if (*error < 0)
         goto out_super_block;
     sb->private_data = info;
     info->block_size = 1024 << ext2sb->s_log_block_size;
     info->inode_size = EXT2_INODE_SIZE(ext2sb);
-    if (ext2_load_group_descs(sb))
+    *error = ext2_load_group_descs(sb);
+    if (*error < 0)
         goto out_super_block;
     loaded_groups = true;
-    if (ext2_read_inode(sb,EXT2_ROOT_INO,&ei) < 0)
+    *error = ext2_read_inode(sb,EXT2_ROOT_INO,&ei);
+    if (*error < 0)
         goto out_super_block;
     inode = ext2_create_VFS_inode(sb,&ei,EXT2_ROOT_INO);
-    if (!inode)
+    if (!inode) {
+        *error = OS_ERR_NO_MEMORY;
         goto out_super_block;
+    }
     return inode;
 
 out_super_block:
@@ -305,9 +313,10 @@ static int ext2_create(struct inode *dir, struct dentry *dentry, int mode)
         ei.i_block[i] = 0;
 
     // 写回inode
-    if (ext2_write_inode(sb, ino, &ei) < 0) {
+    int written = ext2_write_inode(sb, ino, &ei);
+    if (written < 0) {
         ext2_free_inode(sb, ino);
-        return OS_ERR_IO;
+        return written;
     }
 
     // 先准备内存 inode；目录项公布后不能再因内存分配失败而丢失它。
@@ -570,26 +579,27 @@ static int ext2_unlink(struct inode *dir, struct dentry *dentry)
     uint32_t target_ino = inode->ino;
 
     if (S_ISDIR(inode->mode))
-        return -1;
+        return OS_ERR_IS_DIR;
 
     uint8_t removed_type;
-    if (ext2_dir_remove_entry(dir, dentry->name, target_ino,
-                              &removed_type) < 0) {
-        return -1;
-    }
+    int removed = ext2_dir_remove_entry(dir, dentry->name, target_ino,
+                                         &removed_type);
+    if (removed < 0)
+        return removed;
 
     /* An open file can be written while its name is removed. Serialize the
      * shared in-memory inode copy with vfs_write's i_meta_lock writer. */
     write_lock(&inode->i_meta_lock);
     ei->i_links_count--;
-    if (ext2_write_inode(sb, target_ino, ei) < 0) {
+    int written = ext2_write_inode(sb, target_ino, ei);
+    if (written < 0) {
         /* The name is already gone on disk. Restore it before telling VFS
          * that unlink failed, so its cached dentry still names a real file. */
         if (ext2_dir_add_entry(dir, dentry->name, target_ino,
                                removed_type) == 0) {
             ei->i_links_count++;
             write_unlock(&inode->i_meta_lock);
-            return -1;
+            return written;
         }
         /* The rollback also failed. The on-disk name is gone, so VFS must
          * drop its dentry; retry the inode count for a transient I/O error. */
@@ -620,15 +630,15 @@ static int ext2_zero_eof_tail(struct inode *inode, uint64_t size)
 
     uint8_t *buf = kmalloc(block_size);
     if (!buf)
-        return -1;
+        return OS_ERR_NO_MEMORY;
     if (ext2_rw_block(inode->sb, phys_block, buf, true) < 0) {
         kfree(buf);
-        return -1;
+        return OS_ERR_IO;
     }
     memset(buf + offset, 0, block_size - offset);
     int ret = ext2_rw_block(inode->sb, phys_block, buf, false);
     kfree(buf);
-    return ret < 0 ? -1 : 0;
+    return ret < 0 ? OS_ERR_IO : 0;
 }
 
 static int ext2_check_ind_tree(struct super_block *sb, uint32_t block, int level)
@@ -885,13 +895,13 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
 
     loff_t new_size = attr->ia_size;
     if (new_size < 0 || (uint64_t)new_size > UINT32_MAX)
-        return -1;
+        return OS_ERR_INVALID;
     ext2_fs_info_t *fsi = inode->sb->private_data;
     uint64_t pointers_per_block = fsi->block_size / sizeof(uint32_t);
     uint64_t max_size = (EXT2_NDIR_BLOCKS + pointers_per_block +
                          pointers_per_block * pointers_per_block) * fsi->block_size;
     if ((uint64_t)new_size > max_size)
-        return -1;
+        return OS_ERR_TOO_LARGE;
     uint64_t old_size = inode->size;
 
     if ((uint64_t)new_size == old_size)
@@ -910,9 +920,9 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
     if ((uint64_t)new_size < old_size)
         return ext2_shrink_within_double(inode, new_size);
 
-    if (ext2_zero_eof_tail(inode, old_size) < 0) {
-        return -1;
-    }
+    int zeroed = ext2_zero_eof_tail(inode, old_size);
+    if (zeroed < 0)
+        return zeroed;
 
     uint32_t old_disk_size = ei->i_size;
     uint32_t old_mtime = ei->i_mtime;
@@ -994,19 +1004,20 @@ static int ext2_rmdir(struct inode *dir, struct dentry *dentry)
     }
 
     // 删除父目录中的目录项
-    if (ext2_dir_remove_entry(dir, dentry->name, target_ino, NULL) < 0) {
-        return -1;
-    }
+    int removed = ext2_dir_remove_entry(dir, dentry->name, target_ino, NULL);
+    if (removed < 0)
+        return removed;
 
     // 更新目标 inode 的磁盘信息（i_links_count 减1）
     ei->i_links_count--;
-    if (ext2_write_inode(sb, target_ino, ei) < 0) {
+    int written = ext2_write_inode(sb, target_ino, ei);
+    if (written < 0) {
         /* A failed rmdir leaves the VFS dentry cached. Put the name back
          * before reporting failure to its caller. */
         if (ext2_dir_add_entry(dir, dentry->name, target_ino,
                                EXT2_FT_DIR) == 0) {
             ei->i_links_count++;
-            return -1;
+            return written;
         }
         /* Rollback failed too: the name is absent, so complete the VFS
          * removal and retry the target inode count for a transient error. */
@@ -1035,9 +1046,12 @@ static int ext2_prepare_rename_dotdot(struct inode *child, struct inode *old_dir
         return (int32_t)phys < 0 ? (int32_t)phys : OS_ERR_BAD_FORMAT;
     uint8_t *block = kmalloc(block_size);
     if (!block)
-        return -1;
-    if (ext2_rw_block(child->sb, phys, block, true) < 0 ||
-        !ext2_dir_entry_valid(block, block_size, 0))
+        return OS_ERR_NO_MEMORY;
+    int error = OS_ERR_IO;
+    if (ext2_rw_block(child->sb, phys, block, true) < 0)
+        goto fail;
+    error = OS_ERR_BAD_FORMAT;
+    if (!ext2_dir_entry_valid(block, block_size, 0))
         goto fail;
     ext2_dir_entry_2_t *dot = (void *)block;
     uint32_t next = dot->rec_len;
@@ -1055,7 +1069,7 @@ static int ext2_prepare_rename_dotdot(struct inode *child, struct inode *old_dir
     return 0;
 fail:
     kfree(block);
-    return -1;
+    return error;
 }
 
 /* Open directory readers hold this inode's meta read lock. Keep parent
@@ -1097,10 +1111,12 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
 
     if (old_dir == new_dir && strcmp(old_dentry->name, new_name) == 0)
         return 0;
-    if (S_ISDIR(inode->mode) && old_dir != new_dir &&
-        ext2_prepare_rename_dotdot(inode, old_dir, &dotdot_block,
-                                   &dotdot_phys, &dotdot_offset) < 0)
-        return -1;
+    if (S_ISDIR(inode->mode) && old_dir != new_dir) {
+        ret = ext2_prepare_rename_dotdot(inode, old_dir, &dotdot_block,
+                                         &dotdot_phys, &dotdot_offset);
+        if (ret < 0)
+            return ret;
+    }
 
     // 先添加目标项；添加失败时源项必须仍然存在。
     ret = ext2_dir_add_entry(new_dir, new_name, ino, file_type);
@@ -1134,18 +1150,19 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
     if (dotdot_block) {
         ext2_dir_entry_2_t *dotdot = (void *)(dotdot_block + dotdot_offset);
         dotdot->inode = new_dir->ino;
-        if (ext2_write_rename_dotdot(inode, dotdot_phys, dotdot_block) < 0) {
+        ret = ext2_write_rename_dotdot(inode, dotdot_phys, dotdot_block);
+        if (ret < 0) {
             dotdot->inode = old_dir->ino;
             if (ext2_dir_add_entry(old_dir, old_dentry->name, ino,
                                    file_type) == 0) {
                 if (ext2_dir_remove_entry(new_dir, new_name, ino, NULL) == 0) {
                     kfree(dotdot_block);
-                    return -1;
+                    return OS_ERR_IO;
                 }
                 /* Both names remain; '..' still points to the old parent. */
                 ext2_rename_keep_extra_name(inode);
                 kfree(dotdot_block);
-                return -1;
+                return OS_ERR_IO;
             }
             /* The old name could not be restored. Keep the new VFS name and
              * retry '..' for a transient write failure. */
@@ -1959,20 +1976,20 @@ static int ext2_write_inode(struct super_block *sb, uint32_t ino, struct ext2_in
     uint32_t inode_offset = (index % inodes_per_block) * inode_size;
 
     uint8_t *block_buf = kmalloc(block_size);
-    if (!block_buf) return -1;
+    if (!block_buf) return OS_ERR_NO_MEMORY;
     /* Several inodes share a disk block. Keep its read/modify/write atomic
        with respect to all inode updates in this block group. */
     mutex_lock(&gd->inode_table_lock);
     if (ext2_rw_block(sb, inode_block, block_buf, true) < 0) {
         mutex_unlock(&gd->inode_table_lock);
         kfree(block_buf);
-        return -1;
+        return OS_ERR_IO;
     }
     memcpy(block_buf + inode_offset, ei, sizeof(struct ext2_inode));
     if (ext2_rw_block(sb, inode_block, block_buf, false) < 0) {
         mutex_unlock(&gd->inode_table_lock);
         kfree(block_buf);
-        return -1;
+        return OS_ERR_IO;
     }
     mutex_unlock(&gd->inode_table_lock);
     kfree(block_buf);
@@ -2163,7 +2180,7 @@ static int ext2_dir_remove_entry_locked(struct inode *dir, const char *name,
     uint32_t blocks = (dir->size + block_size - 1) / block_size;
     uint32_t name_len = strlen(name);
     uint8_t *block_buf = kmalloc(block_size);
-    if (!block_buf) return -1;
+    if (!block_buf) return OS_ERR_NO_MEMORY;
 
     for (uint32_t blk = 0; blk < blocks; blk++) {
         uint32_t phys = ext2_bmap(dir, blk);
@@ -2174,14 +2191,14 @@ static int ext2_dir_remove_entry_locked(struct inode *dir, const char *name,
         if (phys == 0) continue;
         if (ext2_rw_block(sb, phys, block_buf, true) < 0) {
             kfree(block_buf);
-            return -1;
+            return OS_ERR_IO;
         }
         uint32_t offset = 0;
         struct ext2_dir_entry_2 *prev = NULL;
         while (offset < block_size) {
             if (!ext2_dir_entry_valid(block_buf, block_size, offset)) {
                 kfree(block_buf);
-                return -1;
+                return OS_ERR_BAD_FORMAT;
             }
             struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)(block_buf + offset);
             if (de->inode == ino && de->name_len == name_len &&
@@ -2197,7 +2214,7 @@ static int ext2_dir_remove_entry_locked(struct inode *dir, const char *name,
                     if (next_off < block_size) {
                         if (!ext2_dir_entry_valid(block_buf, block_size, next_off)) {
                             kfree(block_buf);
-                            return -1;
+                            return OS_ERR_BAD_FORMAT;
                         }
                         struct ext2_dir_entry_2 *next = (struct ext2_dir_entry_2 *)(block_buf + next_off);
                         if (next->inode == 0) {
@@ -2210,7 +2227,7 @@ static int ext2_dir_remove_entry_locked(struct inode *dir, const char *name,
                     if (next_off < block_size) {
                         if (!ext2_dir_entry_valid(block_buf, block_size, next_off)) {
                             kfree(block_buf);
-                            return -1;
+                            return OS_ERR_BAD_FORMAT;
                         }
                         struct ext2_dir_entry_2 *next = (struct ext2_dir_entry_2 *)(block_buf + next_off);
                         if (next->inode == 0) {
@@ -2220,7 +2237,7 @@ static int ext2_dir_remove_entry_locked(struct inode *dir, const char *name,
                 }
                 if (ext2_rw_block(sb, phys, block_buf,false) < 0) {
                     kfree(block_buf);
-                    return -1;
+                    return OS_ERR_IO;
                 }
                 if (removed_type)
                     *removed_type = de->file_type;
@@ -2232,7 +2249,7 @@ static int ext2_dir_remove_entry_locked(struct inode *dir, const char *name,
         }
     }
     kfree(block_buf);
-    return -1;
+    return OS_ERR_NOT_FOUND;
 }
 
 static int ext2_dir_add_entry(struct inode *dir, const char *name,
@@ -2437,17 +2454,17 @@ static int ext2_rw_block(struct super_block *sb, uint32_t block_no, void *buf,bo
 
 static int ext2_rw_super(struct super_block *sb, void *buf, bool read)
 {
-    if (!sb || !sb->part || !buf) return -1;
+    if (!sb || !sb->part || !buf) return OS_ERR_INVALID;
     block_device_t *dev = &sb->part->device;
-    if (!dev->read || (!read && !dev->write)) return -1;
+    if (!dev->read || (!read && !dev->write)) return OS_ERR_UNAVAILABLE;
     if (dev->block_size == 512)
         return read ? dev->read(dev, 2, 2, buf) :
                       dev->write(dev, 2, 2, buf);
-    if (dev->block_size != 4096) return -1;
+    if (dev->block_size != 4096) return OS_ERR_UNSUPPORTED;
 
     /* The 1024-byte primary superblock shares LBA 0 with other data. */
     uint8_t *sector = kmalloc(4096);
-    if (!sector) return -1;
+    if (!sector) return OS_ERR_NO_MEMORY;
     int ret = dev->read(dev, 0, 1, sector);
     if (ret == 0) {
         if (read)
@@ -2466,19 +2483,20 @@ static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
     _Alignas(2) uint8_t buffer[1024];
     int ret;
 
-    if (!sb || !sb->part || !sb->part->device.read ||
-        (sb->part->device.block_size != 512 &&
-         sb->part->device.block_size != 4096))
-        return -1;
+    if (!sb || !sb->part || !sb->part->device.read)
+        return OS_ERR_INVALID;
+    if (sb->part->device.block_size != 512 &&
+        sb->part->device.block_size != 4096)
+        return OS_ERR_UNSUPPORTED;
 
     ret = ext2_rw_super(sb, buffer, true);
-    if (ret < 0) return -1;
+    if (ret < 0) return ret == OS_ERR_NO_MEMORY ? ret : OS_ERR_IO;
     memcpy(es, buffer, sizeof(struct ext2_super_block));
     if (es->s_magic != EXT2_SUPER_MAGIC || es->s_log_block_size > 2)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
     uint32_t block_size = 1024U << es->s_log_block_size;
     if (block_size < sb->part->device.block_size)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
     uint32_t inode_size = EXT2_INODE_SIZE(es);
     if (es->s_first_data_block != (block_size == 1024 ? 1U : 0U) ||
         es->s_blocks_count <= es->s_first_data_block ||
@@ -2486,16 +2504,16 @@ static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
         !es->s_blocks_per_group || es->s_blocks_per_group > block_size * 8 ||
         !es->s_inodes_per_group || es->s_inodes_per_group > block_size * 8 ||
         inode_size < 128 || inode_size > block_size || block_size % inode_size)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
     if ((uint64_t)es->s_blocks_count >
         sb->part->device.total_blocks / (block_size / sb->part->device.block_size))
-        return -1;
+        return OS_ERR_BAD_FORMAT;
 
     uint64_t data_blocks = (uint64_t)es->s_blocks_count - es->s_first_data_block;
     uint64_t groups = (data_blocks + es->s_blocks_per_group - 1) /
                       es->s_blocks_per_group;
     if (groups > UINT32_MAX / sizeof(ext2_group_desc_cache_t))
-        return -1;
+        return OS_ERR_BAD_FORMAT;
     return 0;
 }
 
@@ -2508,12 +2526,13 @@ static int ext2_load_group_descs(struct super_block *sb)
                              es->s_blocks_per_group - 1) / es->s_blocks_per_group;
     fsi->group_count = total_groups;
     fsi->group_descs = kmalloc(total_groups * sizeof(ext2_group_desc_cache_t));
-    if (!fsi->group_descs) return -1;
+    if (!fsi->group_descs) return OS_ERR_NO_MEMORY;
     memset(fsi->group_descs, 0, total_groups * sizeof(ext2_group_desc_cache_t));
 
     // 块组描述符起始块号（块大小为1024时从块2开始，否则从块1开始）
     uint32_t first_desc_block = (block_size == 1024) ? 2 : 1;
     uint32_t descs_per_block = block_size / sizeof(struct ext2_group_desc);
+    int error = OS_ERR_NO_MEMORY;
     uint8_t *block_buf = kmalloc(block_size);
     if (!block_buf)
         goto fail;
@@ -2523,8 +2542,10 @@ static int ext2_load_group_descs(struct super_block *sb)
         uint32_t offset = (i % descs_per_block) * sizeof(struct ext2_group_desc);
         if (i % descs_per_block == 0) {
             // 读取包含描述符的块
-            if (ext2_rw_block(sb, block_idx, block_buf,true) < 0)
+            if (ext2_rw_block(sb, block_idx, block_buf,true) < 0) {
+                error = OS_ERR_IO;
                 goto fail;
+            }
         }
         struct ext2_group_desc *desc = (struct ext2_group_desc *)(block_buf + offset);
         fsi->group_descs[i].bg_block_bitmap = desc->bg_block_bitmap;
@@ -2538,16 +2559,22 @@ static int ext2_load_group_descs(struct super_block *sb)
         mutex_init(&fsi->group_descs[i].inode_table_lock);
         // 加载块位图
         fsi->group_descs[i].block_bitmap = kmalloc(fsi->block_size);
-        if (!fsi->group_descs[i].block_bitmap ||
-            ext2_rw_block(sb, desc->bg_block_bitmap,
-                          fsi->group_descs[i].block_bitmap, true) < 0)
+        if (!fsi->group_descs[i].block_bitmap)
             goto fail;
+        if (ext2_rw_block(sb, desc->bg_block_bitmap,
+                          fsi->group_descs[i].block_bitmap, true) < 0) {
+            error = OS_ERR_IO;
+            goto fail;
+        }
         // 加载inode位图
         fsi->group_descs[i].inode_bitmap = kmalloc(fsi->block_size);
-        if (!fsi->group_descs[i].inode_bitmap ||
-            ext2_rw_block(sb, desc->bg_inode_bitmap,
-                          fsi->group_descs[i].inode_bitmap, true) < 0)
+        if (!fsi->group_descs[i].inode_bitmap)
             goto fail;
+        if (ext2_rw_block(sb, desc->bg_inode_bitmap,
+                          fsi->group_descs[i].inode_bitmap, true) < 0) {
+            error = OS_ERR_IO;
+            goto fail;
+        }
     }
     kfree(block_buf);
     return 0;
@@ -2564,7 +2591,7 @@ fail:
     kfree(fsi->group_descs);
     fsi->group_descs = NULL;
     fsi->group_count = 0;
-    return -1;
+    return error;
 }
 
 static int ext2_alloc_block(struct super_block *sb)

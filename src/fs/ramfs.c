@@ -80,7 +80,8 @@ static inode_t *ramfs_new_inode(super_block_t *sb, int mode)
 }
 
 /* -------------------- 超级块操作 -------------------- */
-static inode_t *ramfs_read_root_inode(super_block_t *sb) {
+static inode_t *ramfs_read_root_inode(super_block_t *sb, int *error) {
+    *error = OS_ERR_NO_MEMORY;
     ramfs_sb_info_t *sbi = kmalloc(sizeof(ramfs_sb_info_t));
     if (!sbi) return NULL;
     INIT_LIST_HEAD(&sbi->node_list);

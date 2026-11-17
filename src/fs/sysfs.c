@@ -194,10 +194,13 @@ static inode_t *sysfs_new_inode(super_block_t *sb, uint32_t mode,
     return inode;
 }
 
-static inode_t *sysfs_read_root_inode(super_block_t *sb)
+static inode_t *sysfs_read_root_inode(super_block_t *sb, int *error)
 {
-    if (sysfs_sb)
+    if (sysfs_sb) {
+        *error = OS_ERR_BUSY;
         return NULL;
+    }
+    *error = OS_ERR_NO_MEMORY;
     inode_t *root = sysfs_new_inode(sb, S_IFDIR | 0555, NULL, 0);
     if (root)
         sysfs_sb = sb;

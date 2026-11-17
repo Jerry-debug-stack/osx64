@@ -95,6 +95,7 @@ static inline void mount_root_ramfs(void)
     super_block_t *sb;
     inode_t *root_inode;
     dentry_t *root_dentry;
+    int root_error = OS_ERR_UNCLASSIFIED;
     sb = super_block_create(NULL, FS_TYPE_RAMFS);
     if (!sb)
         goto failed;
@@ -102,7 +103,7 @@ static inline void mount_root_ramfs(void)
         goto failed;
     if (!sb->super_ops || !sb->super_ops->read_root_inode)
         goto failed;
-    root_inode = sb->super_ops->read_root_inode(sb);
+    root_inode = sb->super_ops->read_root_inode(sb, &root_error);
     if (!root_inode)
         goto failed;
     root_dentry = dentry_create("/", root_inode);
@@ -540,7 +541,7 @@ static int __vfs_mount_locked(partition_t *part, const char *target_path, int fs
         goto out_destroy_sb;
     }
 
-    root_inode = sb->super_ops->read_root_inode(sb);
+    root_inode = sb->super_ops->read_root_inode(sb, &ret);
     if (!root_inode) {
         goto out_destroy_sb;
     }

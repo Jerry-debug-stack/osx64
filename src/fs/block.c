@@ -547,7 +547,7 @@ static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int inde
 
     partition_t* part = kmalloc(sizeof(partition_t));
     if (!part)
-        return -1;
+        return OS_ERR_NO_MEMORY;
     memset(part, 0, sizeof(partition_t));
 
     part->parent       = disk;
@@ -570,7 +570,7 @@ static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int inde
     if (block_register(&part->device,locked)) {
         wb_printf("[  MBR  ] failed to register primary partition %d\n", index + 1);
         kfree(part);
-        return -1;
+        return OS_ERR_UNCLASSIFIED;
     }
 
     read_uuid(part);
@@ -607,20 +607,20 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
     {
         if (safety++ > 32) {
             wb_printf("[  MBR  ] extended chain too long, abort\n");
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         }
         if (current_ebr >= ext_end) {
             wb_printf("[  MBR  ] EBR outside extended partition\n");
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         }
         if (partition_read(disk, current_ebr, 1, buffer) != 0) {
             wb_printf("[  MBR  ] failed reading EBR\n");
-            return -1;
+            return OS_ERR_IO;
         }
         mbr_t* ebr = (mbr_t*)buffer;
         if (ebr->signature != MBR_SIGNATURE) {
             wb_printf("[  MBR  ] invalid EBR signature\n");
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         }
         mbr_entry_t* part_entry = &ebr->entry[0];
         mbr_entry_t* next_entry = &ebr->entry[1];
@@ -638,7 +638,7 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
 
             partition_t* part = kmalloc(sizeof(partition_t));
             if (!part)
-                return -1;
+                return OS_ERR_NO_MEMORY;
             memset(part, 0, sizeof(partition_t));
 
             part->parent       = disk;
@@ -659,7 +659,7 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
             if (block_register(&part->device,locked)) {
                 wb_printf("[  MBR  ] failed to register logical partition %d\n", partition_number);
                 kfree(part);
-                return -1;
+                return OS_ERR_UNCLASSIFIED;
             }
 
             read_uuid(part);
@@ -683,7 +683,7 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
             next_entry->start_lba >= ext_sectors ||
             next_entry->sector_count > ext_sectors - next_entry->start_lba) {
             wb_printf("[  MBR  ] invalid next EBR link\n");
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         }
         current_ebr = (uint64_t)ext_base_lba + next_entry->start_lba;
     }
@@ -700,15 +700,19 @@ void read_partitions(void){
 
 int mbr_scan(block_device_t* disk,bool locked)
 {
-    if (!disk || (disk->block_size != 512 && disk->block_size != 4096)) {
+    if (!disk)
+        return OS_ERR_INVALID;
+    if (disk->block_size != 512 && disk->block_size != 4096) {
         wb_printf("[  MBR  ] unsupported sector size\n");
-        return -1;
+        return OS_ERR_UNSUPPORTED;
     }
     uint8_t *buffer = kmalloc(disk->block_size);
     if (!buffer)
-        return -1;
+        return OS_ERR_NO_MEMORY;
+    int failure = OS_ERR_BAD_FORMAT;
     if (partition_read(disk, 0, 1, buffer) != 0) {
         wb_printf("[  MBR  ] failed to read LBA0\n");
+        failure = OS_ERR_IO;
         goto invalid;
     }
     mbr_t* mbr = (mbr_t*)buffer;
@@ -722,6 +726,7 @@ int mbr_scan(block_device_t* disk,bool locked)
     for (int i = 0; i < MBR_PART_COUNT; i++) {
         if (entries[i].type == GPT_PROTECTIVE_TYPE) {
             wb_printf("[  MBR  ] GPT detected — not supported\n");
+            failure = OS_ERR_UNSUPPORTED;
             goto invalid;
         }
     }
@@ -744,15 +749,17 @@ int mbr_scan(block_device_t* disk,bool locked)
                 continue;
             }
             wb_printf("[  MBR  ] extended found at %u\n",ent->start_lba);
-            if (scan_extended(disk, ent->start_lba, ent->sector_count,
-                              true, buffer)) {
-                ret = -1;
+            int scanned = scan_extended(disk, ent->start_lba,
+                                        ent->sector_count, true, buffer);
+            if (scanned < 0) {
+                ret = scanned;
                 break;
             }
         }
         else {
-            if (load_primary_partition(disk, ent, i, true)) {
-                ret = -1;
+            int loaded = load_primary_partition(disk, ent, i, true);
+            if (loaded < 0) {
+                ret = loaded;
                 break;
             }
         }
@@ -780,7 +787,7 @@ int mbr_scan(block_device_t* disk,bool locked)
 
 invalid:
     kfree(buffer);
-    return -1;
+    return failure;
 }
 
 extern char rootuuid[37];

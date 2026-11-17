@@ -108,7 +108,8 @@ typedef struct iattr {
 } iattr_t;
 
 typedef struct super_operations {
-    inode_t *(*read_root_inode)(struct super_block *sb);
+    /* A NULL result must set an OS_ERR_* cause through error. */
+    inode_t *(*read_root_inode)(struct super_block *sb, int *error);
     /* 写回整个 superblock */
     int (*write_super)(struct super_block *sb);
     /* 同步所有数据 */

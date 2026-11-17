@@ -60,10 +60,13 @@ struct file_operations devfs_root_file_ops = {
 };
 
 // 超级块操作
-static inode_t *devfs_read_root_inode(struct super_block *sb)
+static inode_t *devfs_read_root_inode(struct super_block *sb, int *error)
 {
-    if (devfs_sb)
+    if (devfs_sb) {
+        *error = OS_ERR_BUSY;
         return NULL;
+    }
+    *error = OS_ERR_NO_MEMORY;
     sb->private_data = NULL;
     // 创建根目录 inode
     inode_t *inode = (inode_t *)kmalloc(sizeof(inode_t));
