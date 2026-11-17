@@ -39,6 +39,9 @@ enum os_error {
     OS_ERR_CROSS_DEVICE  = -129,
     OS_ERR_BROKEN_PIPE   = -130,
     OS_ERR_NO_REPLY      = -131,
+    OS_ERR_SERVICE_FAILED = -132,
+    OS_ERR_DNS_NO_ANSWER = -133,
+    OS_ERR_DNS_NO_SERVER = -134,
 };
 
 #endif

@@ -620,10 +620,10 @@ int net_is_configured(void)
 
 int net_get_info(net_interface_info_t *user_info)
 {
-    if (!active_device ||
-        !user_buffer_accessible(get_current()->cr3, user_info,
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!user_buffer_accessible(get_current()->cr3, user_info,
                                 sizeof(*user_info), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     net_interface_info_t info = {0};
     uint32_t generation;
     for (;;) {
@@ -653,15 +653,15 @@ int net_get_info(net_interface_info_t *user_info)
 
 int net_set_config(const net_ipv4_config_t *user_config)
 {
-    if (!active_device ||
-        !user_buffer_accessible(get_current()->cr3, user_config,
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!user_buffer_accessible(get_current()->cr3, user_config,
                                 sizeof(*user_config), false))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     net_ipv4_config_t config = *user_config;
     if ((config.lease_seconds && !config.address) ||
         (config.dns && (!config.address || !unicast_ip(config.dns))) ||
         valid_config(config.address, config.netmask, config.gateway))
-        return -1;
+        return OS_ERR_INVALID;
     spin_lock(&state_lock);
     bool route_changed = ipv4.address != config.address ||
                          ipv4.netmask != config.netmask ||
@@ -971,8 +971,9 @@ static int wait_probe(uint32_t wait_ms, uint32_t generation)
         bool changed = config_generation != generation;
         spin_unlock(&state_lock);
         if (conflict) return 1;
-        if (changed) return -1;
-        if (!active_device->link_up(active_device->context)) return -1;
+        if (changed) return OS_ERR_AGAIN;
+        if (!active_device->link_up(active_device->context))
+            return OS_ERR_NET_UNREACH;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= wait_ms)
             return 0;
         sys_yield();
@@ -981,9 +982,11 @@ static int wait_probe(uint32_t wait_ms, uint32_t generation)
 
 int net_probe_address(uint32_t address, uint32_t netmask)
 {
-    if (!address || !active_device ||
-        !active_device->link_up(active_device->context) ||
-        valid_config(address, netmask, 0)) return -1;
+    if (!address || valid_config(address, netmask, 0))
+        return OS_ERR_INVALID;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!active_device->link_up(active_device->context))
+        return OS_ERR_NET_UNREACH;
     uint32_t generation;
     (void)config_snapshot(&generation);
     spin_lock(&state_lock);
@@ -1002,7 +1005,7 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     for (unsigned n = 0; n < 3 && result == 0; n++) {
         if (send_arp(1, broadcast, address, NULL, &zero, generation,
                      false)) {
-            result = -1;
+            result = OS_ERR_IO;
             break;
         }
         unsigned wait_ms = n == 2 ? 2000 :

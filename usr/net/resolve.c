@@ -22,6 +22,8 @@ int main(char *argv[])
     if (result) {
         if (result == DNS_ERR_NO_SERVER)
             printf("resolve: no DNS server configured\n");
+        else if (result == OS_ERR_UNAVAILABLE)
+            printf("resolve: network unavailable\n");
         else if (result == DNS_ERR_NXDOMAIN)
             printf("resolve: name does not exist\n");
         else if (result == DNS_ERR_TRUNCATED)

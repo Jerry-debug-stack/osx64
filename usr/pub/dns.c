@@ -204,15 +204,16 @@ static int tcp_read_exact(int fd, uint8_t *data, size_t length,
     size_t used = 0;
     while (used < length) {
         utimespec_t clock;
-        if (clock_getmonotonic(&clock)) return DNS_ERR_TRANSPORT;
+        int clock_error = clock_getmonotonic(&clock);
+        if (clock_error < 0) return clock_error;
         uint64_t now = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
         if (now < started || now - started >= DNS_TCP_TIMEOUT_MS)
-            return DNS_ERR_TRANSPORT;
+            return OS_ERR_TIMEOUT;
         size_t piece = length - used;
         if (piece > TCP_RECV_MAX) piece = TCP_RECV_MAX;
         int got = tcp_recv(fd, data + used, piece,
                            DNS_TCP_TIMEOUT_MS - (now - started));
-        if (got <= 0) return DNS_ERR_TRANSPORT;
+        if (got <= 0) return got < 0 ? got : OS_ERR_IO;
         used += got;
     }
     return 0;
@@ -224,23 +225,29 @@ static int query_tcp(const uint8_t *query, size_t query_bytes,
 {
     udp_peer_t destination = {.ip = server, .port = DNS_PORT};
     int fd = tcp_connect(&destination, DNS_TCP_TIMEOUT_MS);
-    if (fd < 0) return DNS_ERR_TRANSPORT;
+    if (fd < 0) return fd;
     uint8_t framed[DNS_PACKET_MAX + 2];
     put16(framed, (uint16_t)query_bytes);
     memcpy(framed + 2, query, query_bytes);
-    int result = DNS_ERR_TRANSPORT;
-    if (tcp_send(fd, framed, query_bytes + 2, DNS_TCP_TIMEOUT_MS) !=
-        (int)query_bytes + 2) goto out;
+    int result = OS_ERR_IO;
+    int sent = tcp_send(fd, framed, query_bytes + 2, DNS_TCP_TIMEOUT_MS);
+    if (sent != (int)query_bytes + 2) {
+        if (sent < 0) result = sent;
+        goto out;
+    }
     utimespec_t clock;
-    if (clock_getmonotonic(&clock)) goto out;
+    result = clock_getmonotonic(&clock);
+    if (result < 0) goto out;
     uint64_t started = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
     uint8_t prefix[2];
-    if (tcp_read_exact(fd, prefix, sizeof(prefix), started)) goto out;
+    result = tcp_read_exact(fd, prefix, sizeof(prefix), started);
+    if (result < 0) goto out;
     size_t response_bytes = get16(prefix);
     if (response_bytes < 12) { result = DNS_ERR_BAD_RESPONSE; goto out; }
     uint8_t *response = malloc(response_bytes);
-    if (!response) goto out;
-    if (!tcp_read_exact(fd, response, response_bytes, started)) {
+    if (!response) { result = OS_ERR_NO_MEMORY; goto out; }
+    result = tcp_read_exact(fd, response, response_bytes, started);
+    if (result == 0) {
         result = parse_answer(response, response_bytes, id, name,
                               address, alias);
         if (result == DNS_PARSE_IGNORED) result = DNS_ERR_BAD_RESPONSE;
@@ -263,14 +270,17 @@ static int query_one(int socket_fd, const char *name, uint32_t server,
     if (bytes < 0) return DNS_ERR_INVALID_INPUT;
     udp_peer_t destination = {.ip = server, .port = DNS_PORT};
     for (unsigned attempt = 0; attempt < 3; attempt++) {
-        if (udp_sendto(socket_fd, &destination, query, bytes) != bytes)
-            return DNS_ERR_TRANSPORT;
+        int sent = udp_sendto(socket_fd, &destination, query, bytes);
+        if (sent != bytes)
+            return sent < 0 ? sent : OS_ERR_IO;
         utimespec_t clock;
-        if (clock_getmonotonic(&clock)) return DNS_ERR_TRANSPORT;
+        int clock_error = clock_getmonotonic(&clock);
+        if (clock_error < 0) return clock_error;
         uint64_t started = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
         uint32_t timeout = 1000U << attempt;
         for (;;) {
-            if (clock_getmonotonic(&clock)) return DNS_ERR_TRANSPORT;
+            clock_error = clock_getmonotonic(&clock);
+            if (clock_error < 0) return clock_error;
             uint64_t now = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
             if (now - started >= timeout) break;
             udp_peer_t source;
@@ -283,7 +293,7 @@ static int query_one(int socket_fd, const char *name, uint32_t server,
                 return query_tcp(query, bytes, name, server, id,
                                  address, alias);
             }
-            if (size < 0) return DNS_ERR_TRANSPORT;
+            if (size < 0) return size;
             if (source.ip != server || source.port != DNS_PORT) continue;
             int result = parse_answer(response, size, id, name,
                                       address, alias);
@@ -293,7 +303,7 @@ static int query_one(int socket_fd, const char *name, uint32_t server,
             if (result != DNS_PARSE_IGNORED) return result;
         }
     }
-    return DNS_ERR_TRANSPORT;
+    return OS_ERR_TIMEOUT;
 }
 
 int dns_resolve_ipv4_at(const char *name, uint32_t server, uint32_t *address)
@@ -303,9 +313,10 @@ int dns_resolve_ipv4_at(const char *name, uint32_t server, uint32_t *address)
     char current[DNS_NAME_MAX + 1];
     if (canonical_name(name, current)) return DNS_ERR_INVALID_INPUT;
     int socket_fd = udp_open(0);
-    if (socket_fd < 0) return DNS_ERR_TRANSPORT;
+    if (socket_fd < 0) return socket_fd;
     utimespec_t clock;
-    if (clock_getmonotonic(&clock)) { close(socket_fd); return DNS_ERR_TRANSPORT; }
+    int clock_error = clock_getmonotonic(&clock);
+    if (clock_error < 0) { close(socket_fd); return clock_error; }
     uint16_t id = (uint16_t)(clock.tv_nsec ^ clock.tv_sec ^ server);
     int result = DNS_ERR_UNRESOLVED;
     for (unsigned chain = 0; chain <= DNS_CNAME_LIMIT; chain++) {
@@ -322,6 +333,7 @@ int dns_resolve_ipv4_at(const char *name, uint32_t server, uint32_t *address)
 int dns_resolve_ipv4(const char *name, uint32_t *address)
 {
     net_interface_info_t info;
-    if (net_get_info(&info)) return DNS_ERR_TRANSPORT;
+    int info_error = net_get_info(&info);
+    if (info_error < 0) return info_error;
     return dns_resolve_ipv4_at(name, info.ipv4.dns, address);
 }
