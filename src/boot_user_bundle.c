@@ -126,8 +126,7 @@ static int bundle_walk(const uint8_t *archive, uint32_t length, int install,
             return -1;
         if (!entry.directory) {
             files++;
-            if (strcmp(entry.path, "os/bin/bash") == 0 ||
-                strcmp(entry.path, "os/bash") == 0) has_shell = 1;
+            if (strcmp(entry.path, "os/bin/bash") == 0) has_shell = 1;
         }
         if (install) {
             char path[BUNDLE_PATH_BYTES + 6] = "/run/";

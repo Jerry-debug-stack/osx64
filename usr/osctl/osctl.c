@@ -54,9 +54,6 @@ static int read_exact_file(const char *path, void *buffer, size_t size)
 static int read_record(unsigned slot, release_record_t *record)
 {
     const char *path = slot ? RELEASE_SELECT_1 : RELEASE_SELECT_0;
-    if (read_exact_file(path, record, sizeof(*record)) == 0 &&
-        release_record_valid(record)) return 0;
-    path = slot ? RELEASE_OLD_SELECT_1 : RELEASE_OLD_SELECT_0;
     return read_exact_file(path, record, sizeof(*record)) == 0 &&
            release_record_valid(record) ? 0 : -1;
 }
@@ -81,8 +78,6 @@ static int release_ready_in(const char *store, const char *id, char root[80])
         marker[RELEASE_ID_LENGTH] != '\n' ||
         path_join(path, sizeof(path), root, "bin/bash") != 0)
         return 0;
-    if (regular_file(path)) return 1;
-    if (path_join(path, sizeof(path), root, "bash") != 0) return 0;
     return regular_file(path);
 }
 
@@ -90,12 +85,10 @@ static int release_root(const char *id, char root[80])
 {
     if (strcmp(id, "legacy") == 0) {
         strcpy(root, "/root/os");
-        return regular_file("/root/os/bin/bash") ||
-               regular_file("/root/os/bash");
+        return regular_file("/root/os/bin/bash");
     }
     if (!release_id_valid(id)) return 0;
-    return release_ready_in(RELEASE_STORE, id, root) ||
-           release_ready_in(RELEASE_OLD_STORE, id, root);
+    return release_ready_in(RELEASE_STORE, id, root);
 }
 
 static int release_ready(const char *id)
@@ -276,8 +269,7 @@ static int new_release(char id[16], char target[80])
         if (mkdir(RELEASE_STORE, 0755) != 0) return -1;
     } else close(store);
     uint32_t candidate = 1;
-    if (next_id_from_store(RELEASE_STORE, &candidate) != 0 ||
-        next_id_from_store(RELEASE_OLD_STORE, &candidate) != 0) return -1;
+    if (next_id_from_store(RELEASE_STORE, &candidate) != 0) return -1;
     if (!candidate) return -1;
     while (candidate) {
         format_id(id, candidate);
@@ -299,7 +291,7 @@ static int install(void)
         printf("osctl: boot with user=module before installing\n");
         return -1;
     }
-    if (!regular_file(SOURCE_ROOT "/bash")) return -1;
+    if (!regular_file(SOURCE_ROOT "/bin/bash")) return -1;
     char id[16], target[80];
     if (new_release(id, target)) return -1;
     printf("osctl: copying %s to %s\n", SOURCE_ROOT, target);
@@ -378,8 +370,7 @@ static int status(void)
             printf("selector %u: %s generation %u %s\n", i,
                    record[i].id, record[i].generation,
                    release_ready(record[i].id) ? "ready" : "incomplete");
-    return status_store(RELEASE_STORE, "release") == 0 &&
-           status_store(RELEASE_OLD_STORE, "old release") == 0 ? 0 : -1;
+    return status_store(RELEASE_STORE, "release");
 }
 
 static void list_entry(const char *id, const char *selected,
@@ -416,8 +407,7 @@ static int list(void)
     const char *running = getenv("OS_ROOT");
     printf("available disk releases (* next disk boot):\n");
     list_entry("legacy", selected, running);
-    return list_store(RELEASE_STORE, selected, running) == 0 &&
-           list_store(RELEASE_OLD_STORE, selected, running) == 0 ? 0 : -1;
+    return list_store(RELEASE_STORE, selected, running);
 }
 
 static int rollback(void)

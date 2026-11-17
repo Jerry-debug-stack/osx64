@@ -10,7 +10,7 @@
 #include "vendor/tinyssh/purge.h"
 
 #define SSH_MASTER "/dev/ptmx"
-#define SSH_LEGACY_SHELL "/root/os/bash"
+#define SSH_DEFAULT_SHELL "/root/os/bin/bash"
 #define SSH_FD_LIMIT 64
 
 struct channel channel;
@@ -118,14 +118,10 @@ int channel_exec(const char *command)
         chdir("/root");
         char path[128];
         const char *root = getenv("OS_ROOT");
-        const char *shell = SSH_LEGACY_SHELL;
+        const char *shell = SSH_DEFAULT_SHELL;
         if (root && root[0] == '/' &&
-            u_format(path, sizeof(path), "%s/bin/bash", root) < sizeof(path)) {
-            int fd = open(path, O_RDONLY, 0);
-            if (fd >= 0) { close(fd); shell = path; }
-            else if (u_format(path, sizeof(path), "%s/bash", root) <
-                     sizeof(path)) shell = path;
-        }
+            u_format(path, sizeof(path), "%s/bin/bash", root) < sizeof(path))
+            shell = path;
         char *argv[] = {0}; /* osx64 argv excludes the executable name */
         execv(shell, argv);
         exit(111);
