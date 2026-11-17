@@ -443,7 +443,7 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
     pcb_t *now_pcb = this_cpu->now_running;
     if (status && !user_buffer_accessible(now_pcb->cr3, status,
                                           sizeof(*status), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     while (1) {
         uint8_t intr = io_cli();
         spin_lock(&now_pcb->childs.lock);
@@ -471,7 +471,7 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
         if (!has_match) {
             spin_unlock(&now_pcb->childs.lock);
             io_set_intr(intr);
-            return -1;
+            return OS_ERR_NO_CHILD;
         }
         if (nonblock) {
             spin_unlock(&now_pcb->childs.lock);
@@ -484,7 +484,7 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
         spin_unlock(&now_pcb->childs.lock);
         bool interrupted = sleep_on_interruptible_locked(&now_pcb->wait_queue);
         io_set_intr(intr);
-        if (interrupted) return USER_ERR_INTERRUPTED;
+        if (interrupted) return OS_ERR_INTERRUPTED;
     }
 }
 
@@ -503,7 +503,7 @@ int sys_waitpid_nonblock(int pid, int *status)
 int sys_terminate_child(int pid)
 {
     if (pid <= 0)
-        return -1;
+        return OS_ERR_INVALID;
     pcb_t *parent = get_current();
     spin_lock(&parent->childs.lock);
     list_head_t *entry;
@@ -516,7 +516,7 @@ int sys_terminate_child(int pid)
         }
     }
     spin_unlock(&parent->childs.lock);
-    return -1;
+    return OS_ERR_NO_CHILD;
 }
 
 void task_check_termination(void)

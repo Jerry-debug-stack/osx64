@@ -50,12 +50,12 @@ ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_
         }
         if (signal_pending_unblocked(get_current())) {
             spin_unlock(&pipe->lock);
-            return count ? (ssize_t)count : USER_ERR_INTERRUPTED;
+            return count ? (ssize_t)count : OS_ERR_INTERRUPTED;
         }
         spin_lock(&pipe->read_wq.lock);
         spin_unlock(&pipe->lock);
         if (sleep_on_interruptible_locked(&pipe->read_wq))
-            return count ? (ssize_t)count : USER_ERR_INTERRUPTED;
+            return count ? (ssize_t)count : OS_ERR_INTERRUPTED;
     }
     return count;
 }
@@ -85,7 +85,7 @@ ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED 
                 spin_unlock(&pipe->lock);
                 if (sleep_on_interruptible_locked(&pipe->write_wq))
                     return count + copied ? (ssize_t)(count + copied) :
-                                           USER_ERR_INTERRUPTED;
+                                           OS_ERR_INTERRUPTED;
                 spin_lock(&pipe->lock);
                 continue;
             }
@@ -98,7 +98,7 @@ ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED 
         spin_unlock(&pipe->lock);
         count += copied;
         if (copied < chunk)
-            return count ? (ssize_t)count : -1;
+            return count ? (ssize_t)count : OS_ERR_BROKEN_PIPE;
     }
     return count;
 }

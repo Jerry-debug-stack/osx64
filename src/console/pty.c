@@ -444,7 +444,7 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
         spin_lock(&ld->lock);
         if (signal_pending_unblocked(get_current())) {
             spin_unlock(&ld->lock);
-            return USER_ERR_INTERRUPTED;
+            return OS_ERR_INTERRUPTED;
         }
         if (!(ld->termios.c_lflag & ICANON) &&
             pair->m2s_head != pair->m2s_tail) {
@@ -468,7 +468,7 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
             spin_lock(&pair->wq_s_r.lock);
             spin_unlock(&ld->lock);
             bool interrupted = sleep_on_interruptible_locked(&pair->wq_s_r);
-            if (interrupted) return USER_ERR_INTERRUPTED;
+            if (interrupted) return OS_ERR_INTERRUPTED;
             continue;
         }
         break;
@@ -488,7 +488,7 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
     if (!line) {
         ld->completed_tail = (tail + 1) % LINE_QUEUE_SIZE;
         spin_unlock(&ld->lock);
-        return TTY_READ_LINE_TOO_LONG;
+        return OS_ERR_TRUNCATED;
     }
     size_t remaining = ld->completed_lengths[tail] - ld->completed_offsets[tail];
     char *retired = NULL;

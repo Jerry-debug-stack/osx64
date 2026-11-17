@@ -1,5 +1,6 @@
 #include "task.h"
 #include "const.h"
+#include "uconst.h"
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "machine/cpu.h"
@@ -85,7 +86,7 @@ void signal_wake_sleepers(void)
 int sys_kill(int pid, int signum)
 {
     if (!supported_signal(signum) || pid == 0 || pid == INT32_MIN)
-        return -1;
+        return OS_ERR_INVALID;
     int found = 0;
     spin_lock(&task_manager.all_list.lock);
     list_head_t *item;
@@ -100,7 +101,7 @@ int sys_kill(int pid, int signum)
         if (pid > 0) break;
     }
     spin_unlock(&task_manager.all_list.lock);
-    return found ? 0 : -1;
+    return found ? 0 : OS_ERR_NOT_FOUND;
 }
 
 int sys_getpid(void)
@@ -127,7 +128,7 @@ int sys_setpgid(int pid, int pgid)
 {
     pcb_t *current = get_current();
     if (current->is_ker || pid < 0 || pgid < 0)
-        return -1;
+        return OS_ERR_INVALID;
     if (!pid) pid = current->pid;
     if (!pgid) pgid = pid;
     if (pid == current->pid) {
@@ -145,7 +146,7 @@ int sys_setpgid(int pid, int pgid)
         }
     }
     spin_unlock(&current->childs.lock);
-    return -1;
+    return OS_ERR_NO_CHILD;
 }
 
 static void save_signal_fpu(pcb_t *task, signal_context_t *context)

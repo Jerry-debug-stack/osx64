@@ -1468,32 +1468,46 @@ int sys_close(int fd)
 
 int sys_tty_getattr(int fd, termios_t *settings)
 {
-    return pty_getattr(fd_get(get_current(), fd), settings);
+    struct file *file = fd_get(get_current(), fd);
+    if (!file) return OS_ERR_BAD_FD;
+    return pty_getattr(file, settings) == 0 ? 0 : OS_ERR_INVALID;
 }
 
 int sys_tty_setattr(int fd, const termios_t *settings)
 {
-    return pty_setattr(fd_get(get_current(), fd), settings);
+    struct file *file = fd_get(get_current(), fd);
+    if (!file) return OS_ERR_BAD_FD;
+    return pty_setattr(file, settings) == 0 ? 0 : OS_ERR_INVALID;
 }
 
 int sys_tty_getsize(int fd, tty_size_t *size)
 {
-    return pty_getsize(fd_get(get_current(), fd), size);
+    struct file *file = fd_get(get_current(), fd);
+    if (!file) return OS_ERR_BAD_FD;
+    return pty_getsize(file, size) == 0 ? 0 : OS_ERR_INVALID;
 }
 
 int sys_pty_getindex(int fd)
 {
-    return pty_getindex(fd_get(get_current(), fd));
+    struct file *file = fd_get(get_current(), fd);
+    if (!file) return OS_ERR_BAD_FD;
+    int index = pty_getindex(file);
+    return index < 0 ? OS_ERR_INVALID : index;
 }
 
 int sys_tty_getpgrp(int fd)
 {
-    return pty_get_foreground(fd_get(get_current(), fd));
+    struct file *file = fd_get(get_current(), fd);
+    if (!file) return OS_ERR_BAD_FD;
+    int pgid = pty_get_foreground(file);
+    return pgid < 0 ? OS_ERR_INVALID : pgid;
 }
 
 int sys_tty_setpgrp(int fd, int pgid)
 {
-    return pty_set_foreground(fd_get(get_current(), fd), pgid);
+    struct file *file = fd_get(get_current(), fd);
+    if (!file) return OS_ERR_BAD_FD;
+    return pty_set_foreground(file, pgid) == 0 ? 0 : OS_ERR_INVALID;
 }
 
 off_t sys_lseek(int fd, off_t offset, int whence)

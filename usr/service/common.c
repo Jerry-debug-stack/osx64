@@ -88,7 +88,7 @@ int svc_request(const char *verb, const char *arg, char *reply,
 
     char name[100], request[150], temporary[160], response[160];
     u_format(name, sizeof(name), "%s-%u-%u-%u", session,
-             (unsigned)getpid(), time(), ++request_serial);
+             (unsigned)getpid(), (uint32_t)time(), ++request_serial);
     u_format(request, sizeof(request), "%s/%s", SVC_REQUESTS, name);
     u_format(temporary, sizeof(temporary), "%s/.%s", SVC_REQUESTS, name);
     u_format(response, sizeof(response), "%s/%s", SVC_RESPONSES, name);

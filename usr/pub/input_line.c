@@ -20,9 +20,9 @@ int input_line_next(input_line_reader_t *reader, char *line, size_t capacity)
     for (;;) {
         if (reader->pos == reader->count) {
             ssize_t n = read(reader->fd, reader->data, read_size);
-            if (n == TTY_READ_LINE_TOO_LONG)
+            if (n == OS_ERR_TRUNCATED)
                 return INPUT_LINE_TTY_OVERFLOW;
-            if (n == USER_ERR_INTERRUPTED)
+            if (n == OS_ERR_INTERRUPTED)
                 return INPUT_LINE_INTERRUPTED;
             if (n < 0)
                 return INPUT_LINE_ERROR;

@@ -230,7 +230,7 @@ int http_save_response(int fd, const char *path)
     temporary = malloc(path_len + 32);
     if (!temporary) goto out;
     memcpy(temporary, path, path_len);
-    u_format(temporary + path_len, 32, ".http.%u", time());
+    u_format(temporary + path_len, 32, ".http.%u", (uint32_t)time());
     body.file = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (body.file < 0) goto out;
     temp_created = 1;

@@ -374,7 +374,7 @@ typedef struct utimespec {
 int sys_clock_gettime(void *addr){
     if (!user_buffer_accessible(get_current()->cr3, addr,
                                 sizeof(utimespec_t), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     utimespec_t time;
     uint64_t now = wall_time_ticks();
     time.tv_sec = now / CLOCK_FREQ;
@@ -385,7 +385,7 @@ int sys_clock_gettime(void *addr){
 int sys_clock_getmonotonic(void *addr)
 {
     if (!user_buffer_accessible(get_current()->cr3, addr,
-                                sizeof(utimespec_t), true)) return -1;
+                                sizeof(utimespec_t), true)) return OS_ERR_BAD_ADDRESS;
     uint64_t now = atomic_64_read(&ticks);
     utimespec_t time = {
         .tv_sec = now / CLOCK_FREQ,
@@ -397,13 +397,13 @@ int sys_clock_getmonotonic(void *addr)
 int sys_clock_settime(const void *addr)
 {
     if (!user_buffer_accessible(get_current()->cr3, addr,
-                                sizeof(utimespec_t), false)) return -1;
+                                sizeof(utimespec_t), false)) return OS_ERR_BAD_ADDRESS;
     utimespec_t requested = *(const utimespec_t *)addr;
     if (requested.tv_nsec >= 1000000000UL ||
-        requested.tv_sec > UINT64_MAX / CLOCK_FREQ) return -1;
+        requested.tv_sec > UINT64_MAX / CLOCK_FREQ) return OS_ERR_INVALID;
     uint64_t desired = requested.tv_sec * CLOCK_FREQ +
                        requested.tv_nsec / (1000000000UL / CLOCK_FREQ);
-    if (desired < requested.tv_sec * CLOCK_FREQ) return -1;
+    if (desired < requested.tv_sec * CLOCK_FREQ) return OS_ERR_INVALID;
     uint64_t raw = atomic_64_read(&wall_clock_ticks);
     atomic_64_set(&wall_clock_adjustment_ticks, desired - raw);
     return 0;
@@ -413,7 +413,7 @@ int sys_sleep_ms(uint32_t milliseconds)
 {
     if (!milliseconds) return 0;
     timed_sleep_t *item = kmalloc(sizeof(*item));
-    if (!item) return -1;
+    if (!item) return OS_ERR_NO_MEMORY;
     INIT_LIST_HEAD(&item->item);
     wait_queue_init(&item->wait);
     item->refs = 2;
@@ -431,7 +431,7 @@ int sys_sleep_ms(uint32_t milliseconds)
     io_set_intr(intr);
     if (__atomic_sub_fetch(&item->refs, 1, __ATOMIC_ACQ_REL) == 0)
         kfree(item);
-    return interrupted ? USER_ERR_INTERRUPTED : 0;
+    return interrupted ? OS_ERR_INTERRUPTED : 0;
 }
 
 void mdelay(uint64_t ms){

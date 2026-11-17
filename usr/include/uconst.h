@@ -7,11 +7,6 @@
 #define USER_IO_MAX_BYTES   (64UL * 1024 * 1024)
 #define USER_PATH_MAX_BYTES 4096
 
-/* A canonical PTY read reports a discarded overlong input line. */
-#define TTY_READ_LINE_TOO_LONG (-2)
-/* A blocking user call returned because an unmasked signal is pending. */
-#define USER_ERR_INTERRUPTED (-4)
-
 /* execv/execve fail with one of these values. A successful exec does not
  * return. These codes belong to exec; other syscalls can assign different
  * meanings to the same negative numbers. */

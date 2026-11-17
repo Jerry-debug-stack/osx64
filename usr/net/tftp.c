@@ -153,7 +153,7 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
     char temporary[USER_PATH_MAX_BYTES];
     memcpy(temporary, local, path_len);
     u_format(temporary + path_len, sizeof(temporary) - path_len,
-             ".tftp.%u", time());
+             ".tftp.%u", (uint32_t)time());
     int file = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (file < 0) {
         printf("tftp: cannot create temporary file\n");

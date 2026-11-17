@@ -29,7 +29,7 @@ typedef struct stat {
     uint32_t mode;
 } stat_t;
 
-uint32_t time(void);
+uint64_t time(void);
 int open(const char *path, int flags, int mode);
 ssize_t read(int fd, char *buf, size_t count);
 ssize_t write(int fd, const char *buf, size_t count);
@@ -53,7 +53,7 @@ int getdent(int fd, struct dirent *dirp, unsigned int count);
 _Noreturn void exit(int exit_status);
 void yield(void);
 int waitpid(int pid, int *status);
-/* 0: child still running; positive: reaped PID; -1: no matching child/error. */
+/* 0: child still running; positive: reaped PID; negative OS_ERR_* on failure. */
 int waitpid_nonblock(int pid, int *status);
 /* Request that a direct user child exit at its next syscall boundary. */
 int terminate_child(int pid);
@@ -68,7 +68,7 @@ int clock_gettime(utimespec_t *u);
 /* Elapsed-time deadlines use this clock; wall-time corrections do not move it. */
 int clock_getmonotonic(utimespec_t *u);
 int clock_settime(const utimespec_t *u);
-/* Returns 1..256 bytes, 0 for an empty request, or -1 if unavailable.
+/* Returns 1..256 bytes, 0 for an empty request, or negative OS_ERR_*.
  * Call again to fill larger buffers; no weak fallback is used. */
 int getrandom(void *buffer, size_t length);
 int sleep_ms(uint32_t milliseconds);

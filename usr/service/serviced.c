@@ -113,7 +113,7 @@ static void log_event(const char *id, const char *event)
         fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd < 0) { log_failed = 1; return; }
     }
-    int n = u_format(line, sizeof(line), "%u %s %s\n", time(), id, event);
+    int n = u_format(line, sizeof(line), "%lu %s %s\n", time(), id, event);
     if (n <= 0 || n >= (int)sizeof(line) || svc_write_all(fd, line, n))
         log_failed = 1;
     if (close(fd)) log_failed = 1;
@@ -915,7 +915,7 @@ int main(char *argv[])
     clear_dir(SVC_RESPONSES);
     clear_dir(SVC_READY);
     unlink(SVC_STOPPED);
-    u_format(session, sizeof(session), "%x%x", time(), (unsigned)getpid());
+    u_format(session, sizeof(session), "%x%x", (uint32_t)time(), (unsigned)getpid());
     char session_text[48];
     int n = u_format(session_text, sizeof(session_text), "%s\n", session);
     int fd = open(SVC_SESSION, O_WRONLY | O_CREAT | O_TRUNC, 0644);

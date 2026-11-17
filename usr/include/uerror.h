@@ -37,6 +37,7 @@ enum os_error {
     OS_ERR_TOO_MANY_FILES = -127,
     OS_ERR_NOT_EMPTY     = -128,
     OS_ERR_CROSS_DEVICE  = -129,
+    OS_ERR_BROKEN_PIPE   = -130,
 };
 
 #endif

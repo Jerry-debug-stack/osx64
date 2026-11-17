@@ -57,7 +57,7 @@ int sys_tty_setpgrp(int fd, int pgid);
 static int user_tty_getattr(int fd, termios_t *user)
 {
     if (!user_buffer_accessible(get_current()->cr3, user, sizeof(*user), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     termios_t settings;
     int result = sys_tty_getattr(fd, &settings);
     if (!result) *user = settings;
@@ -67,7 +67,7 @@ static int user_tty_getattr(int fd, termios_t *user)
 static int user_tty_setattr(int fd, const termios_t *user)
 {
     if (!user_buffer_accessible(get_current()->cr3, user, sizeof(*user), false))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     termios_t settings = *user;
     return sys_tty_setattr(fd, &settings);
 }
@@ -75,7 +75,7 @@ static int user_tty_setattr(int fd, const termios_t *user)
 static int user_tty_getsize(int fd, tty_size_t *user)
 {
     if (!user_buffer_accessible(get_current()->cr3, user, sizeof(*user), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     tty_size_t size;
     int result = sys_tty_getsize(fd, &size);
     if (!result) *user = size;
