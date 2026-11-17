@@ -7,7 +7,6 @@
 #include "usignal.h"
 #include "mem.h"
 
-#define SVC_MAX_UNITS 1024
 #define SVC_CONFIG_BYTES 2049
 #define SVC_MAX_ARGS 16
 #define SVC_MAX_DEPS 8
@@ -42,7 +41,7 @@ typedef struct unit {
 
 static unit_t *units[SVC_MAX_UNITS];
 static unsigned unit_count;
-static unsigned max_units = 256;
+static unsigned max_units = SVC_DEFAULT_UNITS;
 static char os_root[80];
 static char session[40];
 static char shutdown_reply[120];
@@ -72,7 +71,8 @@ static int decimal(const char *text, unsigned *value)
     if (!text || !*text) return -1;
     unsigned n = 0;
     for (; *text; text++) {
-        if (*text < '0' || *text > '9' || n > (1000000U - (*text - '0')) / 10)
+        if (*text < '0' || *text > '9' ||
+            n > (SVC_START_TIMEOUT_MAX_MS - (*text - '0')) / 10)
             return -1;
         n = n * 10 + *text - '0';
     }
@@ -184,8 +184,8 @@ static int parse_unit(unit_t *unit)
     if (n <= 0) return -1;
     int saw_exec = 0, saw_type = 0, saw_restart = 0;
     int saw_start_timeout = 0, saw_stop_timeout = 0;
-    unit->start_timeout_ms = 12000;
-    unit->stop_timeout_ms = 3000;
+    unit->start_timeout_ms = SVC_START_TIMEOUT_DEFAULT_MS;
+    unit->stop_timeout_ms = SVC_STOP_TIMEOUT_DEFAULT_MS;
     for (char *line = unit->config; *line;) {
         char *next = strchr(line, '\n');
         if (next) *next++ = 0;
@@ -235,7 +235,8 @@ static int parse_unit(unit_t *unit)
                     !unit->start_timeout_ms) return -1;
             } else if (!strcmp(line, "StopTimeoutMs")) {
                 if (saw_stop_timeout++ || decimal(equal, &unit->stop_timeout_ms) ||
-                    !unit->stop_timeout_ms || unit->stop_timeout_ms > 60000)
+                    !unit->stop_timeout_ms ||
+                    unit->stop_timeout_ms > SVC_STOP_TIMEOUT_MAX_MS)
                     return -1;
             } else return -1;
         }

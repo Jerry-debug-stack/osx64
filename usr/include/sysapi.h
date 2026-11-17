@@ -96,13 +96,17 @@ int net_get_info(net_interface_info_t *info);
 int net_set_config(const net_ipv4_config_t *config);
 int net_probe_address(uint32_t address, uint32_t netmask);
 /* The timeout includes ARP resolution. NET_TIMEOUT_INFINITE disables the
- * caller deadline; the SYN retry policy still fails after 180000 ms. */
+ * caller deadline; the SYN retry policy still fails after
+ * NET_TCP_SYN_RETRY_CEILING_MS. */
 int tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
 int tcp_listen(uint16_t port);
 int tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
 /* Set the TCP data retransmission failure deadline for this connection.
- * 0 disables the deadline; nonzero values must be at least 1000 ms.
- * The default is 120000 ms. Returns 0 or -1. */
+ * 0 disables the deadline; nonzero values must be at least
+ * NET_TCP_FAILURE_TIMEOUT_MIN_MS. The default is
+ * NET_TCP_FAILURE_TIMEOUT_DEFAULT_MS. This is distinct from a call's
+ * timeout_ms.
+ * Returns 0 or a negative error. */
 int tcp_set_failure_timeout(int fd, uint32_t timeout_ms);
 /* enabled=1 sends short writes without waiting for earlier data's ACK. */
 int tcp_set_nodelay(int fd, int enabled);
@@ -125,7 +129,7 @@ int tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
 int tcp_shutdown_write(int fd, uint32_t timeout_ms);
 /* Return 0 after our FIN is ACKed. The kernel keeps a bounded FIN-WAIT-2
  * record if the peer has not closed yet. If our FIN is not ACKed by the
- * deadline, -3 closes the fd and aborts the connection. */
+ * caller deadline, NET_ERR_TIMEOUT closes the fd and aborts the connection. */
 int tcp_close(int fd, uint32_t timeout_ms);
 
 #endif

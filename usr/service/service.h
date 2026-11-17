@@ -12,6 +12,17 @@
 #define SVC_LOCAL "/root/etc/services"
 #define SVC_LOG_DIR "/root/var/log/service-manager"
 
+/* Public service configuration limits. manager.conf may contain MaxUnits=N;
+ * an absent or invalid file uses the default. Unit files may override the
+ * two deadlines with positive decimal milliseconds. Values outside the
+ * ranges below reject that unit, not the entire manager. */
+#define SVC_MAX_UNITS 1024U
+#define SVC_DEFAULT_UNITS 256U
+#define SVC_START_TIMEOUT_DEFAULT_MS 12000U
+#define SVC_START_TIMEOUT_MAX_MS 1000000U
+#define SVC_STOP_TIMEOUT_DEFAULT_MS 3000U
+#define SVC_STOP_TIMEOUT_MAX_MS 60000U
+
 int svc_write_all(int fd, const void *bytes, size_t count);
 int svc_read_file(const char *path, char *out, size_t capacity);
 int svc_is_directory(const char *path);

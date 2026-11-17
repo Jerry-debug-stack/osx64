@@ -18,9 +18,17 @@ typedef struct udp_peer {
 #define NET_UDP_ERR_TRUNCATED OS_ERR_TRUNCATED
 #define NET_TCP_ERR_ACCEPT_RETRY OS_ERR_AGAIN
 #define NET_ERR_TIMEOUT OS_ERR_TIMEOUT
-/* UINT32_MAX waits without a caller deadline. Zero retains each operation's
- * current meaning: immediate poll for receive, invalid for connect/send. */
+/* All network timeout arguments are milliseconds. UINT32_MAX waits without
+ * a caller deadline. A zero timeout polls udp_recvfrom/tcp_recv immediately,
+ * but is invalid for ping/tcp_connect/tcp_accept/tcp_send. Zero on
+ * tcp_shutdown_write/tcp_close reports TIMEOUT if a write is still active;
+ * it does not suppress the FIN when the connection is ready. */
 #define NET_TIMEOUT_INFINITE UINT32_MAX
+/* Configurable TCP retransmission deadline: zero disables it. The SYN
+ * retry ceiling still applies when connect uses NET_TIMEOUT_INFINITE. */
+#define NET_TCP_FAILURE_TIMEOUT_MIN_MS 1000U
+#define NET_TCP_FAILURE_TIMEOUT_DEFAULT_MS 120000U
+#define NET_TCP_SYN_RETRY_CEILING_MS 180000U
 /* All sockets sharing one UDP port must opt in. Broadcast datagrams go to
  * every matching socket; unicast flows choose one socket by peer hash.
  * IPv4 multicast is not yet supported. */
