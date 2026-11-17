@@ -280,10 +280,10 @@ int block_disk_quiesce(block_device_t *disk)
 int block_disk_prepare_unplug(block_device_t *disk)
 {
     if (!disk || disk->type != BLOCK_DISK)
-        return -1;
+        return OS_ERR_INVALID;
 
     real_device_t *real = (real_device_t *)disk;
-    int result = -1;
+    int result = OS_ERR_BUSY;
     /* sys_open, mount, and umount all hold mount_lock. Namespace changes
      * also hold namespace_lock, which protects the child partition list. */
     write_lock(&vfs_mgr.mount_lock);

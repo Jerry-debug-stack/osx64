@@ -227,6 +227,8 @@ int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count);
 int vfs_mount(partition_t *part, const char *target_path, int fstype);
 int sys_umount(const char *target_path);
 dentry_t *vfs_lookup(dentry_t *start,const char *target_path);
+dentry_t *vfs_lookup_status(dentry_t *start, const char *target_path,
+                            int *status);
 dentry_t *__vfs_lookup_locked(dentry_t *start,const char *target_path);
 super_block_t *super_block_create(partition_t *device,int fstype);
 

@@ -289,11 +289,17 @@ dentry_t *__vfs_lookup_locked(dentry_t *start, const char *target_path)
     return vfs_lookup_result_locked(start, target_path, &result);
 }
 
-dentry_t *vfs_lookup(dentry_t *start,const char *target_path){
+dentry_t *vfs_lookup_status(dentry_t *start, const char *target_path,
+                            int *status){
     read_lock(&vfs_mgr.namespace_lock);
-    dentry_t *ret = __vfs_lookup_locked(start,target_path);
+    dentry_t *ret = vfs_lookup_result_locked(start, target_path, status);
     read_unlock(&vfs_mgr.namespace_lock);
     return ret;
+}
+
+dentry_t *vfs_lookup(dentry_t *start,const char *target_path){
+    int status;
+    return vfs_lookup_status(start, target_path, &status);
 }
 
 super_block_t *super_block_create(partition_t *device,int fstype){
