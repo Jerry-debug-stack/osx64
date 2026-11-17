@@ -367,7 +367,7 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
     size_t search_name_len = strlen(dentry->name);
     uint32_t block;
     uint8_t *buf = kmalloc(block_size);
-    if (!buf) return -1;
+    if (!buf) return OS_ERR_NO_MEMORY;
 
     #ifndef NOATIME
     ext2_inode_t *dir_ei = dir->private_data;
@@ -379,7 +379,7 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
         uint32_t phys_block = ext2_bmap(dir, block);
         if (phys_block == (uint32_t)-1) {
             kfree(buf);
-            return VFS_LOOKUP_ERROR;
+            return OS_ERR_UNCLASSIFIED; /* ext2_bmap folds allocation and I/O errors. */
         }
         if (phys_block == 0) {
             // 空洞块（目录不应该有空洞），跳过或视为空
@@ -387,14 +387,14 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
         }
         if (ext2_rw_block(dir->sb, phys_block, buf,true) < 0) {
             kfree(buf);
-            return -1;
+            return OS_ERR_IO;
         }
 
         uint32_t pos = 0;
         while (pos < block_size) {
             if (!ext2_dir_entry_valid(buf, block_size, pos)) {
                 kfree(buf);
-                return -1;
+                return OS_ERR_BAD_FORMAT;
             }
             struct ext2_dir_entry_2 *de = (void *)(buf + pos);
             if (de->inode == 0) {
@@ -410,7 +410,7 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
                 inode_t *child_inode = ext2_iget(dir->sb, de->inode);
                 if (!child_inode) {
                     kfree(buf);
-                    return -1;
+                    return OS_ERR_UNCLASSIFIED; /* ext2_iget folds allocation and I/O errors. */
                 }
                 dentry->inode = child_inode;
                 dentry->in_mnt = dir->sb;
@@ -1461,7 +1461,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
         uint32_t phys = ext2_bmap(inode, block_idx);
         if (phys == (uint32_t)-1) {
             kfree(buf);
-            return OS_ERR_IO;
+            return OS_ERR_UNCLASSIFIED; /* ext2_bmap folds allocation and I/O errors. */
         }
         if (phys == 0) {
             // 空洞块，跳过（目录不应有空洞）

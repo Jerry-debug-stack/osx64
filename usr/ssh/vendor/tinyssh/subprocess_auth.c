@@ -116,7 +116,7 @@ static int subprocess_auth_checkpath_(char *path, long long pathlen, uid_t uid,
     char *real;
     struct stat fst, st;
 
-    if (fstat(fd, &fst) == -1) return 0;
+    if (fstat(fd, &fst) < 0) return 0;
     if (!S_ISREG(fst.st_mode) || (fst.st_mode & 022) != 0 ||
         (fst.st_uid != uid && fst.st_uid != 0))
         return 0;

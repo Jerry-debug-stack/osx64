@@ -136,11 +136,11 @@ static int ramfs_lookup(inode_t *dir, dentry_t *dentry) {
         if (strcmp(de->name, dentry->name) == 0) {
             child_node = ramfs_find_node(dir->sb, de->ino);
             spin_unlock(&dir_node->lock);
-            if (!child_node) return -1; // 异常
+            if (!child_node) return OS_ERR_IO; // 异常
 
             // 创建新 VFS inode
             inode_t *inode = ramfs_new_inode(dir->sb, child_node->mode);
-            if (!inode) return -1;
+            if (!inode) return OS_ERR_NO_MEMORY;
             ramfs_attach_inode(inode, child_node);
             // 新 inode 的初始引用交给 dentry；不再额外持有创建者引用。
             dentry->inode = inode;

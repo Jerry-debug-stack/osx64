@@ -27,7 +27,7 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
                 size_t blocks = remaining / block_size;
                 size_t limit = BLOCK_BATCH_BYTES / block_size;
                 if (blocks > limit) blocks = limit;
-                if (lseek(fd, sector, SEEK_SET) == -1 ||
+                if (lseek(fd, sector, SEEK_SET) < 0 ||
                     read(fd, ptr, blocks) != (ssize_t)blocks) {
                     printf("read (block device)\n");
                     return -1;
@@ -43,7 +43,7 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
                 to_read = remaining;
 
             /* 定位到该扇区（lseek 参数为扇区号） */
-            if (lseek(fd, sector, SEEK_SET) == -1) {
+            if (lseek(fd, sector, SEEK_SET) < 0) {
                 printf("lseek (block device)");
                 return -1;
             }
@@ -62,7 +62,7 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
         }
     } else {
         /* 普通文件：以字节为单位，可能需多次 read 才能读完 */
-        if (lseek(fd, offset, SEEK_SET) == -1) {
+        if (lseek(fd, offset, SEEK_SET) < 0) {
             printf("lseek");
             return -1;
         }
@@ -102,7 +102,7 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
                 size_t blocks = remaining / block_size;
                 size_t limit = BLOCK_BATCH_BYTES / block_size;
                 if (blocks > limit) blocks = limit;
-                if (lseek(fd, sector, SEEK_SET) == -1 ||
+                if (lseek(fd, sector, SEEK_SET) < 0 ||
                     write(fd, ptr, blocks) != (ssize_t)blocks) {
                     printf("write (block device) error\n");
                     return -1;
@@ -119,7 +119,7 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
 
             /* 如果不是完整扇区，需要先读出现有内容 */
             if (sector_off != 0 || to_write != block_size) {
-                if (lseek(fd, sector, SEEK_SET) == -1) {
+                if (lseek(fd, sector, SEEK_SET) < 0) {
                     printf("lseek (block device for read) error\n");
                     return -1;
                 }
@@ -134,7 +134,7 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
             memcpy(scratch + sector_off, ptr, to_write);
 
             /* 写回整个扇区 */
-            if (lseek(fd, sector, SEEK_SET) == -1) {
+            if (lseek(fd, sector, SEEK_SET) < 0) {
                 printf("lseek (block device for write) error\n");
                 return -1;
             }
@@ -150,7 +150,7 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
         }
     } else {
         /* 普通文件：以字节为单位，循环写入 */
-        if (lseek(fd, offset, SEEK_SET) == -1) {
+        if (lseek(fd, offset, SEEK_SET) < 0) {
             printf("lseek error\n");
             return -1;
         }
@@ -214,12 +214,12 @@ int main(char *argv[]) {
     }
 
     struct stat st_in, st_out;
-    if (fstat(infd, &st_in) == -1) {
+    if (fstat(infd, &st_in) < 0) {
         printf("fstat input error\n");
         close(infd); close(outfd);
         exit(1);
     }
-    if (fstat(outfd, &st_out) == -1) {
+    if (fstat(outfd, &st_out) < 0) {
         printf("fstat output error\n");
         close(infd); close(outfd);
         exit(1);

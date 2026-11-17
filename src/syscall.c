@@ -83,22 +83,31 @@ static int user_tty_getsize(int fd, tty_size_t *user)
 }
 
 /* Only the syscall table uses these wrappers; kernel callers keep their buffers. */
-static char *user_path_snapshot(const char *path)
+static char *user_path_snapshot(const char *path, int *error)
 {
-    if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES))
+    uint64_t cr3 = get_current()->cr3;
+    *error = OS_ERR_BAD_ADDRESS;
+    if (!user_cstring_accessible(cr3, path, USER_PATH_MAX_BYTES)) {
+        if (user_buffer_accessible(cr3, path, USER_PATH_MAX_BYTES, false))
+            *error = OS_ERR_TOO_LARGE;
         return NULL;
+    }
     size_t length = 0;
     while (length < USER_PATH_MAX_BYTES && path[length])
         length++;
-    if (length == USER_PATH_MAX_BYTES)
+    if (length == USER_PATH_MAX_BYTES) {
+        *error = OS_ERR_TOO_LARGE;
         return NULL;
+    }
     char *snapshot = kmalloc(length + 1);
-    if (!snapshot)
+    if (!snapshot) {
+        *error = OS_ERR_NO_MEMORY;
         return NULL;
+    }
     memcpy(snapshot, path, length + 1);
     if (snapshot[length] != '\0') {
         kfree(snapshot);
+        *error = OS_ERR_AGAIN;
         return NULL;
     }
     return snapshot;
@@ -106,9 +115,10 @@ static char *user_path_snapshot(const char *path)
 
 static int user_open(const char *path, int flags, int mode)
 {
-    char *snapshot = user_path_snapshot(path);
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_open(snapshot, flags, mode);
     kfree(snapshot);
     return ret;
@@ -116,9 +126,10 @@ static int user_open(const char *path, int flags, int mode)
 
 static int user_mkdir(const char *path, int mode)
 {
-    char *snapshot = user_path_snapshot(path);
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_mkdir(snapshot, mode);
     kfree(snapshot);
     return ret;
@@ -126,9 +137,10 @@ static int user_mkdir(const char *path, int mode)
 
 static int user_rmdir(const char *path)
 {
-    char *snapshot = user_path_snapshot(path);
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_rmdir(snapshot);
     kfree(snapshot);
     return ret;
@@ -136,9 +148,10 @@ static int user_rmdir(const char *path)
 
 static int user_unlink(const char *path)
 {
-    char *snapshot = user_path_snapshot(path);
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_unlink(snapshot);
     kfree(snapshot);
     return ret;
@@ -146,9 +159,10 @@ static int user_unlink(const char *path)
 
 static int user_chdir(const char *path)
 {
-    char *snapshot = user_path_snapshot(path);
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_chdir(snapshot);
     kfree(snapshot);
     return ret;
@@ -156,9 +170,10 @@ static int user_chdir(const char *path)
 
 static int user_umount(const char *path)
 {
-    char *snapshot = user_path_snapshot(path);
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_umount(snapshot);
     kfree(snapshot);
     return ret;
@@ -166,8 +181,9 @@ static int user_umount(const char *path)
 
 static int user_usb_unplug(const char *path)
 {
-    char *snapshot = user_path_snapshot(path);
-    if (!snapshot) return -1;
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
+    if (!snapshot) return error;
     int result = sys_usb_unplug(snapshot);
     kfree(snapshot);
     return result;
@@ -175,9 +191,10 @@ static int user_usb_unplug(const char *path)
 
 static int user_truncate(const char *path, off_t length)
 {
-    char *snapshot = user_path_snapshot(path);
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_truncate(snapshot, length);
     kfree(snapshot);
     return ret;
@@ -185,13 +202,14 @@ static int user_truncate(const char *path, off_t length)
 
 static int user_rename(const char *oldpath, const char *newpath)
 {
-    char *old_snapshot = user_path_snapshot(oldpath);
+    int error;
+    char *old_snapshot = user_path_snapshot(oldpath, &error);
     if (!old_snapshot)
-        return -1;
-    char *new_snapshot = user_path_snapshot(newpath);
+        return error;
+    char *new_snapshot = user_path_snapshot(newpath, &error);
     if (!new_snapshot) {
         kfree(old_snapshot);
-        return -1;
+        return error;
     }
     int ret = sys_rename(old_snapshot, new_snapshot);
     kfree(new_snapshot);
@@ -201,13 +219,14 @@ static int user_rename(const char *oldpath, const char *newpath)
 
 static int user_mount(const char *dev_path, const char *to_path)
 {
-    char *dev_snapshot = user_path_snapshot(dev_path);
+    int error;
+    char *dev_snapshot = user_path_snapshot(dev_path, &error);
     if (!dev_snapshot)
-        return -1;
-    char *to_snapshot = user_path_snapshot(to_path);
+        return error;
+    char *to_snapshot = user_path_snapshot(to_path, &error);
     if (!to_snapshot) {
         kfree(dev_snapshot);
-        return -1;
+        return error;
     }
     int ret = sys_mount(dev_snapshot, to_snapshot);
     kfree(to_snapshot);
@@ -217,9 +236,10 @@ static int user_mount(const char *dev_path, const char *to_path)
 
 static int user_reload_partition(char *target)
 {
-    char *snapshot = user_path_snapshot(target);
+    int error;
+    char *snapshot = user_path_snapshot(target, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_reload_partition(snapshot);
     kfree(snapshot);
     return ret;
@@ -227,9 +247,10 @@ static int user_reload_partition(char *target)
 
 static int user_uuid_config(char *path, char uuid[37], bool read)
 {
-    char *snapshot = user_path_snapshot(path);
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
     if (!snapshot)
-        return -1;
+        return error;
     int ret = sys_uuid_config(snapshot, uuid, read);
     kfree(snapshot);
     return ret;

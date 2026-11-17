@@ -34,6 +34,7 @@ enum os_error {
     OS_ERR_UNSUPPORTED   = -124,
     OS_ERR_DNS_NXDOMAIN  = -125,
     OS_ERR_DNS_RESPONSE  = -126,
+    OS_ERR_TOO_MANY_FILES = -127,
 };
 
 #endif
