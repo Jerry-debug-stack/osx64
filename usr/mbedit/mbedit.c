@@ -178,8 +178,14 @@ int main(char *argv[]) {
                 if (write_mbr(fd, mbr, parts) == 0) {
                     printf("MBR written. Reloading partitions...\n");
                     close(fd);
-                    if (rw_size == 1)
-                        reload_partition((void *)dev);
+                    if (rw_size == 1) {
+                        int reload_result = reload_partition((void *)dev);
+                        if (reload_result < 0) {
+                            printf("Partition reload failed (%d); reboot before using the new table.\n",
+                                   reload_result);
+                            exit(1);
+                        }
+                    }
                     printf("Done.\n");
                     exit(0);
                 } else {

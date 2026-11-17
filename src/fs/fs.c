@@ -2223,7 +2223,7 @@ int sys_getcwd(char *buf, size_t size)
     int depth = 0;
     int total_len = 0;
     int i;
-    int ret = -1;
+    int ret = OS_ERR_BAD_FORMAT;
 
     // rename 会替换并释放 dentry 名称；遍历和生成快照期间保持命名空间稳定。
     read_lock(&vfs_mgr.namespace_lock);
@@ -2234,8 +2234,12 @@ int sys_getcwd(char *buf, size_t size)
 
     // 回溯收集路径上的 dentry（不包括根）
     while (cur != vfs_mgr.root) {
-        if (!cur || depth >= 256)
+        if (!cur)
             goto out;
+        if (depth >= 256) {
+            ret = OS_ERR_TOO_LARGE;
+            goto out;
+        }
         if (cur->parent == NULL && cur->in_mnt != NULL) {
             // 当前是挂载根，需要切换到挂载点
             dentry_t *mntpt = cur->in_mnt->mountpoint;
@@ -2269,15 +2273,20 @@ int sys_getcwd(char *buf, size_t size)
     }
 
     if ((size_t)total_len + 1 > size) {
-        goto out; // 缓冲区太小
-    }
-    if (!user_buffer_accessible(current->cr3, buf, total_len + 1, true))
+        ret = OS_ERR_TRUNCATED;
         goto out;
+    }
+    if (!user_buffer_accessible(current->cr3, buf, total_len + 1, true)) {
+        ret = OS_ERR_BAD_ADDRESS;
+        goto out;
+    }
 
     if ((size_t)total_len + 1 > sizeof(short_path)) {
         path = kmalloc(total_len + 1);
-        if (!path)
+        if (!path) {
+            ret = OS_ERR_NO_MEMORY;
             goto out;
+        }
     }
 
     // 在 namespace 锁内构建稳定快照；用户页可能缺失，放锁后再复制。
@@ -2311,21 +2320,29 @@ out:
 }
 
 int sys_reload_partition(char *target){
-    if (!target)    
-        return -1;
-    int ret = -1;
+    if (!target)
+        return OS_ERR_INVALID;
+    int ret = OS_ERR_UNCLASSIFIED;
     pcb_t *current = get_current();
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
-    dentry_t *d = __vfs_lookup_locked(current->cwd,target);
-    if (!d)
+    int lookup_result;
+    dentry_t *d = vfs_lookup_result_locked(current->cwd, target, &lookup_result);
+    if (!d) {
+        ret = lookup_result == VFS_LOOKUP_MISSING ? OS_ERR_NOT_FOUND : lookup_result;
         goto out;
-    if (!d->inode || !(d->flags & DENTRY_BLOCK_DEV))
+    }
+    if (!d->inode || !(d->flags & DENTRY_BLOCK_DEV)) {
+        ret = OS_ERR_INVALID;
         goto out_d_found;
+    }
     real_device_t *real = d->inode->private_data;
-    if (real->device.type != BLOCK_DISK)
+    if (real->device.type != BLOCK_DISK) {
+        ret = OS_ERR_INVALID;
         goto out_d_found;
+    }
     if (real->device.fs_dentry != d || atomic_read(&d->refcount) != 2){
+        ret = OS_ERR_BUSY;
         goto out_d_found;
     }
     
@@ -2340,8 +2357,10 @@ int sys_reload_partition(char *target){
             break;
         }
     }
-    if (!able)
+    if (!able) {
+        ret = OS_ERR_BUSY;
         goto out_d_found;
+    }
     
     list_head_t *next;
     list_for_each_safe(pos,next,&real->childs.list){
