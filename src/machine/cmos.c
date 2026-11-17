@@ -1,18 +1,15 @@
 #include <stdint.h>
 #include "lib/io.h"
 #include "lib/atomic.h"
+#include "lib/safelist.h"
+#include "machine/cmos.h"
 #include "const.h"
+#include "view/view.h"
 
 static uint8_t cmos_read_register(uint8_t reg) {
     io_outbyte(0x70, 0x80 | reg);
     io_delay();
     return io_inbyte(0x71);
-}
-
-UNUSED static void cmos_write_register(uint8_t reg, uint8_t value) {
-    io_outbyte(0x70, 0x80 | reg);
-    io_delay();
-    io_outbyte(0x71, value);
 }
 
 static inline int get_update_in_progress_flag(void) {
@@ -34,7 +31,7 @@ typedef struct rtc_time {
     uint8_t weekday;
 } rtc_time_t;
 
-static rtc_time_t time;
+static spinlock_t cmos_lock;
 /* One counter keeps the whole wall-clock time in timer ticks. */
 atomic_64_t wall_clock_ticks;
 /* Network adjustment affects displayed/file times, never hardware deadlines. */
@@ -74,12 +71,23 @@ static void cmos_decode_rtc(rtc_time_t *time, uint8_t second, uint8_t minute,
     time->weekday = weekday;
 }
 
-static void cmos_read_rtc(rtc_time_t *time) {
+static int is_leap_year(uint16_t year);
+static const uint8_t month_days[12];
+
+static int cmos_wait_ready(void)
+{
+    /* A stuck UIP must not hold interrupts disabled indefinitely. */
+    for (unsigned int i = 0; i < 10000; i++)
+        if (!get_update_in_progress_flag()) return 0;
+    return -1;
+}
+
+static int cmos_read_rtc(rtc_time_t *time) {
     uint8_t second, minute, hour, day, month, year, weekday;
     uint8_t last_second, last_minute, last_hour, last_day, last_month, last_year;
     uint8_t registerB;
 
-    while (get_update_in_progress_flag());
+    if (cmos_wait_ready()) return -1;
     second   = cmos_read_register(0x00);
     minute   = cmos_read_register(0x02);
     hour     = cmos_read_register(0x04);
@@ -88,7 +96,7 @@ static void cmos_read_rtc(rtc_time_t *time) {
     year     = cmos_read_register(0x09);
     weekday  = cmos_read_register(0x06);
 
-    do {
+    for (unsigned int attempt = 0; attempt < 8; attempt++) {
         last_second   = second;
         last_minute   = minute;
         last_hour     = hour;
@@ -96,7 +104,7 @@ static void cmos_read_rtc(rtc_time_t *time) {
         last_month    = month;
         last_year     = year;
 
-        while (get_update_in_progress_flag());
+        if (cmos_wait_ready()) return -1;
         second   = cmos_read_register(0x00);
         minute   = cmos_read_register(0x02);
         hour     = cmos_read_register(0x04);
@@ -104,16 +112,23 @@ static void cmos_read_rtc(rtc_time_t *time) {
         month    = cmos_read_register(0x08);
         year     = cmos_read_register(0x09);
         weekday  = cmos_read_register(0x06);
-    } while (last_second   != second   ||
-             last_minute   != minute   ||
-             last_hour     != hour     ||
-             last_day      != day      ||
-             last_month    != month    ||
-             last_year     != year);
+        if (last_second == second && last_minute == minute &&
+            last_hour == hour && last_day == day &&
+            last_month == month && last_year == year)
+            break;
+        if (attempt == 7) return -1;
+    }
     registerB = cmos_read_register(0x0B);
 
     cmos_decode_rtc(time, second, minute, hour, day, month, year, weekday,
                     registerB);
+    if (time->year < 2000 || time->year > 2099 ||
+        time->month < 1 || time->month > 12 ||
+        time->day < 1 || time->day > month_days[time->month - 1] +
+                      (time->month == 2 && is_leap_year(time->year)) ||
+        time->hour > 23 || time->minute > 59 || time->second > 59)
+        return -1;
+    return 0;
 }
 
 static int is_leap_year(uint16_t year) {
@@ -147,12 +162,29 @@ static uint64_t rtc_time_to_timestamp(const rtc_time_t *tm) {
     return seconds;
 }
 
+int cmos_read_epoch_seconds(uint64_t *seconds)
+{
+    if (!seconds) return -1;
+    rtc_time_t snapshot;
+    uint8_t intr = io_cli();
+    spin_lock(&cmos_lock);
+    int result = cmos_read_rtc(&snapshot);
+    spin_unlock(&cmos_lock);
+    io_set_intr(intr);
+    if (!result) *seconds = rtc_time_to_timestamp(&snapshot);
+    return result;
+}
+
 void real_time_init(void){
     /* Keep BSP timer ticks out until the RTC baseline is published. */
     uint8_t intr = io_cli();
-    cmos_read_rtc(&time);
-    atomic_64_set(&wall_clock_ticks,
-                  rtc_time_to_timestamp(&time) * CLOCK_FREQ);
+    spin_lock_init(&cmos_lock);
+    uint64_t seconds;
+    if (cmos_read_epoch_seconds(&seconds)) {
+        seconds = 946684800ULL; /* 2000-01-01 until network time sync. */
+        wb_printf("[ WARN  ] CMOS time unavailable; using 2000-01-01 UTC\n");
+    }
+    atomic_64_set(&wall_clock_ticks, seconds * CLOCK_FREQ);
     atomic_64_set(&wall_clock_adjustment_ticks, 0);
     io_set_intr(intr);
 }

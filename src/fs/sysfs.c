@@ -3,6 +3,7 @@
 #include "mm/mm.h"
 #include "mm/page_pool.h"
 #include "machine/cpu.h"
+#include "machine/cmos.h"
 #include "lib/string.h"
 #include "view/view.h"
 #include "lib/timer.h"
@@ -18,6 +19,7 @@ typedef struct sysfs_attr {
     uint8_t cpu_irq_stats;
     uint8_t cpu_id;
     uint8_t memory_free;
+    uint8_t clock_kind; /* 1: software wall clock, 2: hardware RTC */
 } sysfs_attr_t;
 
 static super_block_t *sysfs_sb;
@@ -80,6 +82,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     char state_text[2];
     char irq_text[768];
     char memory_text[32];
+    char clock_text[32];
     const char *text = attr->text;
     size_t text_size = file->inode->size;
     if (attr->state_device) {
@@ -96,6 +99,15 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
         text_size = sprintf(memory_text, "%lu\n", sizeof(memory_text),
                             mm_free_pages_snapshot() * 4096);
         text = memory_text;
+    } else if (attr->clock_kind) {
+        uint64_t seconds;
+        if (attr->clock_kind == 2) {
+            if (cmos_read_epoch_seconds(&seconds)) return OS_ERR_IO;
+        } else {
+            seconds = get_time();
+        }
+        text_size = sprintf(clock_text, "%lu\n", sizeof(clock_text), seconds);
+        text = clock_text;
     } else if (attr->cpu_irq_stats) {
         if (attr->cpu_id >= cpus->total_num)
             return OS_ERR_BAD_FORMAT;
@@ -294,6 +306,16 @@ static dentry_t *sysfs_add_memory_free_locked(dentry_t *parent)
     return sysfs_add_locked(parent, "free_bytes", S_IFREG | 0444, attr, 0);
 }
 
+static dentry_t *sysfs_add_clock_locked(dentry_t *parent, const char *name,
+                                       uint8_t kind)
+{
+    sysfs_attr_t *attr = kmalloc(sizeof(*attr));
+    if (!attr) return NULL;
+    memset(attr, 0, sizeof(*attr));
+    attr->clock_kind = kind;
+    return sysfs_add_locked(parent, name, S_IFREG | 0444, attr, 0);
+}
+
 static void sysfs_cpu_identity(char vendor[16], char brand[52],
                                uint32_t *family, uint32_t *model,
                                uint32_t *stepping)
@@ -409,11 +431,15 @@ int sysfs_populate_boot_info(void)
     write_lock(&vfs_mgr.namespace_lock);
     dentry_t *cpu = sysfs_add_dir_locked(sysfs_sb->root, "cpu");
     dentry_t *memory = sysfs_add_dir_locked(sysfs_sb->root, "memory");
+    dentry_t *clock = sysfs_add_dir_locked(sysfs_sb->root, "time");
     dentry_t *block = sysfs_add_dir_locked(sysfs_sb->root, "block");
     dentry_t *pci = sysfs_add_dir_locked(sysfs_sb->root, "pci");
     dentry_t *usb = sysfs_add_dir_locked(sysfs_sb->root, "usb");
     int result = -1;
-    if (!cpu || !memory || !block || !pci || !usb)
+    if (!cpu || !memory || !clock || !block || !pci || !usb)
+        goto out;
+    if (!sysfs_add_clock_locked(clock, "wall_seconds", 1) ||
+        !sysfs_add_clock_locked(clock, "rtc_seconds", 2))
         goto out;
     sysfs_block_dir = block;
     sysfs_pci_dir = pci;
