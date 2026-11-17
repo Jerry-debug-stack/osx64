@@ -35,7 +35,7 @@ uintptr_t sys_signal_action(int signum, uintptr_t handler, uintptr_t restorer)
     if (task->is_ker || (signum != SIGINT && signum != SIGTERM) ||
         (handler > 1 && !user_code_pointer(handler)) ||
         !user_code_pointer(restorer))
-        return (uintptr_t)-1;
+        return (uintptr_t)SIG_ERR;
     uintptr_t previous = (uintptr_t)task->sig_handlers[signum];
     task->sig_handlers[signum] = (signal_handler_t)handler;
     task->sig_restorer = restorer;

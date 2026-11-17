@@ -1,6 +1,8 @@
 #ifndef OS_USER_CONST_H
 #define OS_USER_CONST_H
 
+#include "uerror.h"
+
 /* Kernel and userland use these syscall argument limits. */
 #define USER_IO_MAX_BYTES   (64UL * 1024 * 1024)
 #define USER_PATH_MAX_BYTES 4096
