@@ -216,9 +216,12 @@ static void block_disk_end_io(block_device_t *disk)
 
 int block_flush_disk(block_device_t *disk)
 {
-    if (!disk || disk->type != BLOCK_DISK || !disk->flush ||
-        block_disk_begin_io(disk) != 0)
-        return -1;
+    if (!disk || disk->type != BLOCK_DISK)
+        return OS_ERR_INVALID;
+    if (!disk->flush)
+        return OS_ERR_UNSUPPORTED;
+    if (block_disk_begin_io(disk) != 0)
+        return OS_ERR_UNAVAILABLE;
     write_lock(&disk->cache_gate);
     uint64_t completed = __atomic_load_n(&disk->writes_completed, __ATOMIC_SEQ_CST);
     int ret = 0;

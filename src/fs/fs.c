@@ -688,10 +688,10 @@ int sys_umount(const char *target_path)
         ret = OS_ERR_BUSY;
         goto out_put_mountpoint;
     }
-    if (sb->super_ops && sb->super_ops->sync_fs &&
-        sb->super_ops->sync_fs(sb) < 0) {
-        ret = OS_ERR_IO;
-        goto out_put_mountpoint;
+    if (sb->super_ops && sb->super_ops->sync_fs) {
+        ret = sb->super_ops->sync_fs(sb);
+        if (ret < 0)
+            goto out_put_mountpoint;
     }
     // 父超级块
     if (sb->mountpoint) {
@@ -742,7 +742,7 @@ int sys_umount(const char *target_path)
         block_put(flush_disk);
         if (ret < 0)
             wb_printf("[ VFS   ] filesystem unmounted, device cache flush failed\n");
-        return ret < 0 ? OS_ERR_IO : 0;
+        return ret == OS_ERR_UNCLASSIFIED ? OS_ERR_IO : ret;
     }
     return 0;
 
