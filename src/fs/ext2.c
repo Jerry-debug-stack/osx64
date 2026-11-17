@@ -43,7 +43,7 @@ static inline uint16_t EXT2_DIR_REC_LEN(uint16_t name_len);
 static int ext2_dir_add_entry(struct inode *dir, const char *name, uint32_t ino, uint8_t file_type);
 static int ext2_dir_remove_entry(struct inode *dir, const char *name,
                                  uint32_t ino, uint8_t *removed_type);
-static inode_t *ext2_iget(struct super_block *sb, uint32_t ino);
+static inode_t *ext2_iget(struct super_block *sb, uint32_t ino, int *error);
 static int ext2_bmap(struct inode *inode, uint32_t logical_block);
 static inode_t *ext2_create_VFS_inode(struct super_block *sb, struct ext2_inode *ei,uint64_t ino);
 static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_inode *ei);
@@ -380,9 +380,9 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
 
     for (block = 0; block < blocks; block++) {
         uint32_t phys_block = ext2_bmap(dir, block);
-        if (phys_block == (uint32_t)-1) {
+        if ((int32_t)phys_block < 0) {
             kfree(buf);
-            return OS_ERR_UNCLASSIFIED; /* ext2_bmap folds allocation and I/O errors. */
+            return (int32_t)phys_block;
         }
         if (phys_block == 0) {
             // 空洞块（目录不应该有空洞），跳过或视为空
@@ -410,10 +410,11 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
             // 检查是否匹配（注意：ext2文件名不以'\0'结尾，需比较长度和内容）
             if (name_len == (int)search_name_len && !strncmp(de->name, dentry->name, name_len)) {
                 // 找到
-                inode_t *child_inode = ext2_iget(dir->sb, de->inode);
+                int lookup_error = 0;
+                inode_t *child_inode = ext2_iget(dir->sb, de->inode, &lookup_error);
                 if (!child_inode) {
                     kfree(buf);
-                    return OS_ERR_UNCLASSIFIED; /* ext2_iget folds allocation and I/O errors. */
+                    return lookup_error;
                 }
                 dentry->inode = child_inode;
                 dentry->in_mnt = dir->sb;
@@ -612,8 +613,8 @@ static int ext2_zero_eof_tail(struct inode *inode, uint64_t size)
     if (offset == 0)
         return 0;
     uint32_t phys_block = ext2_bmap(inode, size / block_size);
-    if (phys_block == (uint32_t)-1)
-        return -1;
+    if ((int32_t)phys_block < 0)
+        return (int32_t)phys_block;
     if (phys_block == 0)
         return 0;
 
@@ -675,7 +676,7 @@ static int ext2_shrink_to_direct(struct inode *inode, uint32_t new_size)
 
     if (new_size % fsi->block_size) {
         tail_block = ext2_bmap(inode, new_size / fsi->block_size);
-        if (tail_block == (uint32_t)-1)
+        if ((int32_t)tail_block < 0)
             return -1;
         if (tail_block) {
             tail_backup = kmalloc(fsi->block_size);
@@ -794,7 +795,7 @@ static int ext2_shrink_to_indirect(struct inode *inode, uint32_t new_size)
     }
     if (new_size % block_size) {
         tail_block = ext2_bmap(inode, new_size / block_size);
-        if (tail_block == (uint32_t)-1)
+        if ((int32_t)tail_block < 0)
             goto out;
         if (tail_block) {
             tail_backup = kmalloc(block_size);
@@ -957,9 +958,9 @@ static int ext2_rmdir(struct inode *dir, struct dentry *dentry)
     int empty = 1;
     for (uint32_t blk = 0; blk < blocks; blk++) {
         uint32_t phys = ext2_bmap(inode, blk);
-        if (phys == (uint32_t)-1) {
+        if ((int32_t)phys < 0) {
             kfree(block_buf);
-            return OS_ERR_UNCLASSIFIED;
+            return (int32_t)phys;
         }
         if (phys == 0) continue;   // 空洞
         if (ext2_rw_block(sb, phys, block_buf,true) < 0) {
@@ -1030,8 +1031,8 @@ static int ext2_prepare_rename_dotdot(struct inode *child, struct inode *old_dir
 {
     uint32_t block_size = ((ext2_fs_info_t *)child->sb->private_data)->block_size;
     uint32_t phys = ext2_bmap(child, 0);
-    if (phys == 0 || phys == (uint32_t)-1)
-        return -1;
+    if (phys == 0 || (int32_t)phys < 0)
+        return (int32_t)phys < 0 ? (int32_t)phys : OS_ERR_BAD_FORMAT;
     uint8_t *block = kmalloc(block_size);
     if (!block)
         return -1;
@@ -1206,9 +1207,9 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t
             to_read = count;
 
         uint32_t phys_block = ext2_bmap(inode, logical_block);
-        if (phys_block == (uint32_t)-1) {
+        if ((int32_t)phys_block < 0) {
             if (ret == 0)
-                ret = OS_ERR_UNCLASSIFIED;
+                ret = (int32_t)phys_block;
             break;
         }
 
@@ -1481,9 +1482,9 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
 
     for (block_idx = 0; block_idx < blocks; block_idx++) {
         uint32_t phys = ext2_bmap(inode, block_idx);
-        if (phys == (uint32_t)-1) {
+        if ((int32_t)phys < 0) {
             kfree(buf);
-            return OS_ERR_UNCLASSIFIED; /* ext2_bmap folds allocation and I/O errors. */
+            return (int32_t)phys;
         }
         if (phys == 0) {
             // 空洞块，跳过（目录不应有空洞）
@@ -1689,7 +1690,7 @@ static int ext2_shrink_within_double(struct inode *inode, uint32_t new_size)
         goto out;
     if (new_size % block_size) {
         tail_block = ext2_bmap(inode, new_size / block_size);
-        if (tail_block == (uint32_t)-1)
+        if ((int32_t)tail_block < 0)
             goto out;
         if (tail_block) {
             tail_backup = kmalloc(block_size);
@@ -2014,8 +2015,10 @@ static int ext2_dir_add_entry_locked(struct inode *dir, const char *name,
     for (block_idx = 0; block_idx < blocks; block_idx++) {
         phys_block = ext2_bmap(dir, block_idx);
         if (phys_block == 0) continue; // 空洞块，跳过
-        if (phys_block == (uint32_t)-1)
+        if ((int32_t)phys_block < 0) {
+            error = (int32_t)phys_block;
             goto fail;
+        }
         if (ext2_rw_block(dir->sb, phys_block, block_buf,true) < 0) {
             error = OS_ERR_IO;
             goto fail;
@@ -2092,7 +2095,7 @@ static int ext2_dir_add_entry_locked(struct inode *dir, const char *name,
     uint32_t per_block = block_size / sizeof(uint32_t);
     int existing = ext2_bmap(dir, new_block_idx);
     if (existing != 0) {
-        error = existing < 0 ? OS_ERR_UNCLASSIFIED : OS_ERR_BAD_FORMAT;
+        error = existing < 0 ? existing : OS_ERR_BAD_FORMAT;
         goto fail;
     }
     if (new_block_idx >= EXT2_NDIR_BLOCKS + per_block && old_dind) {
@@ -2164,9 +2167,9 @@ static int ext2_dir_remove_entry_locked(struct inode *dir, const char *name,
 
     for (uint32_t blk = 0; blk < blocks; blk++) {
         uint32_t phys = ext2_bmap(dir, blk);
-        if (phys == (uint32_t)-1) {
+        if ((int32_t)phys < 0) {
             kfree(block_buf);
-            return -1;
+            return (int32_t)phys;
         }
         if (phys == 0) continue;
         if (ext2_rw_block(sb, phys, block_buf, true) < 0) {
@@ -2250,17 +2253,23 @@ static int ext2_dir_remove_entry(struct inode *dir, const char *name,
     return ret;
 }
 
-static inode_t *ext2_iget(struct super_block *sb, uint32_t ino)
+static inode_t *ext2_iget(struct super_block *sb, uint32_t ino, int *error)
 {
     struct ext2_inode ei;
     inode_t *inode = ext2_inode_cached_get(sb, ino);
     if (inode)
         return inode;
 
-    if (ext2_read_inode(sb, ino, &ei) < 0)
+    int result = ext2_read_inode(sb, ino, &ei);
+    if (result < 0) {
+        *error = result;
         return NULL;
+    }
 
-    return ext2_create_VFS_inode(sb, &ei, ino);
+    inode = ext2_create_VFS_inode(sb, &ei, ino);
+    if (!inode)
+        *error = OS_ERR_NO_MEMORY;
+    return inode;
 }
 
 static int ext2_bmap(struct inode *inode, uint32_t logical_block)
@@ -2287,10 +2296,10 @@ static int ext2_bmap(struct inode *inode, uint32_t logical_block)
         if (ei->i_block[EXT2_IND_BLOCK] == 0)
             return 0;  // 空洞
         ind_buf = kmalloc(block_size);
-        if (!ind_buf) return -1;
+        if (!ind_buf) return OS_ERR_NO_MEMORY;
         if (ext2_rw_block(inode->sb, ei->i_block[EXT2_IND_BLOCK], ind_buf, true) < 0) {
             kfree(ind_buf);
-            return -1;
+            return OS_ERR_IO;
         }
         ret = ind_buf[index];
         kfree(ind_buf);
@@ -2306,10 +2315,10 @@ static int ext2_bmap(struct inode *inode, uint32_t logical_block)
             return 0;
         // 读二级间接块
         ind_buf = kmalloc(block_size);
-        if (!ind_buf) return -1;
+        if (!ind_buf) return OS_ERR_NO_MEMORY;
         if (ext2_rw_block(inode->sb, ei->i_block[EXT2_DIND_BLOCK], ind_buf, true) < 0) {
             kfree(ind_buf);
-            return -1;
+            return OS_ERR_IO;
         }
         uint32_t ind_block = ind_buf[dind_idx];
         kfree(ind_buf);
@@ -2317,10 +2326,10 @@ static int ext2_bmap(struct inode *inode, uint32_t logical_block)
             return 0;
         // 读一级间接块
         ind_buf = kmalloc(block_size);
-        if (!ind_buf) return -1;
+        if (!ind_buf) return OS_ERR_NO_MEMORY;
         if (ext2_rw_block(inode->sb, ind_block, ind_buf, true) < 0) {
             kfree(ind_buf);
-            return -1;
+            return OS_ERR_IO;
         }
         ret = ind_buf[ind_idx];
         kfree(ind_buf);
@@ -2330,7 +2339,7 @@ static int ext2_bmap(struct inode *inode, uint32_t logical_block)
     // 三级间接块（如果需要，类似处理）
     // 这里省略三级间接，因为小文件系统可能用不到
 
-    return -1;  // 超出范围
+    return OS_ERR_TOO_LARGE;  // 超出范围
 }
 
 static inode_t *ext2_create_VFS_inode(struct super_block *sb, struct ext2_inode *ei,uint64_t ino)
@@ -2367,14 +2376,14 @@ static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_ino
 {
     ext2_fs_info_t *fsi = sb->private_data;
     if (!fsi || !fsi->group_descs || ino == 0 || ino > fsi->es.s_inodes_count)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
 
     uint32_t block_size = fsi->block_size;
     uint32_t inodes_per_group = fsi->es.s_inodes_per_group;
     uint32_t group = (ino - 1) / inodes_per_group;
     uint32_t index = (ino - 1) % inodes_per_group;
     if (group >= fsi->group_count)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
 
     /* The table location is fixed after mount; group_descs already caches it.
        Writers serialize whole table-block updates with this group's lock. */
@@ -2390,12 +2399,12 @@ static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_ino
     // 读取inode块
     uint8_t *inode_buf = kmalloc(block_size);
     if (!inode_buf)
-        return -1;
+        return OS_ERR_NO_MEMORY;
     mutex_lock(&gd->inode_table_lock);
     if (ext2_rw_block(sb, inode_block, inode_buf,true) < 0) {
         mutex_unlock(&gd->inode_table_lock);
         kfree(inode_buf);
-        return -1;
+        return OS_ERR_IO;
     }
     memcpy(ei, inode_buf + inode_offset, sizeof(struct ext2_inode));
     mutex_unlock(&gd->inode_table_lock);
