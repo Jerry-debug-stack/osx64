@@ -15,12 +15,12 @@ static void two(char *out, unsigned value)
 int main(char *argv[])
 {
     if (argv && argv[0]) {
-        printf("usage: date\n");
+        dprintf(2, "usage: date\n");
         return 2;
     }
     utimespec_t now;
     if (clock_gettime(&now) || now.tv_sec > 253402300799ULL) {
-        printf("date: clock unavailable\n");
+        dprintf(2, "date: clock unavailable\n");
         return 1;
     }
     uint64_t days = now.tv_sec / 86400;

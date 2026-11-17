@@ -28,7 +28,7 @@ int main(char *argv[])
 {
     /* osx64 passes only the argument vector, without program name or argc. */
     if (argv && argv[0]) {
-        printf("usage: ssh-keygen\n");
+        dprintf(2, "usage: ssh-keygen\n");
         return 2;
     }
     mkdir("/root/etc", 0755);
@@ -38,13 +38,13 @@ int main(char *argv[])
     int fd = open(SSH_PUBLIC, O_RDONLY | O_NOFOLLOW, 0);
     if (fd >= 0) {
         close(fd);
-        printf("ssh-keygen: host key already exists\n");
+        dprintf(2, "ssh-keygen: host key already exists\n");
         return 1;
     }
     fd = open(SSH_SECRET, O_RDONLY | O_NOFOLLOW, 0);
     if (fd >= 0) {
         close(fd);
-        printf("ssh-keygen: host key already exists\n");
+        dprintf(2, "ssh-keygen: host key already exists\n");
         return 1;
     }
 
@@ -65,7 +65,7 @@ int main(char *argv[])
         goto done;
     }
     if (sync() != 0) {
-        printf("ssh-keygen: sync failed; verify persistence before use\n");
+        dprintf(2, "ssh-keygen: sync failed; verify persistence before use\n");
         goto done;
     }
     printf("ssh-keygen: generated persistent Ed25519 host key\n");
@@ -74,6 +74,6 @@ int main(char *argv[])
 done:
     purge(secret_key, sizeof secret_key);
     purge(public_key, sizeof public_key);
-    if (result && fd < 0) printf("ssh-keygen: unable to create host key\n");
+    if (result && fd < 0) dprintf(2, "ssh-keygen: unable to create host key\n");
     return result;
 }

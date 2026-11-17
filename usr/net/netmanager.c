@@ -254,7 +254,7 @@ int main(char *argv[])
     if (argv && argv[0] && !strcmp(argv[0], "status") && !argv[1]) {
         char text[360];
         int fd = open(STATUS_FILE, O_RDONLY, 0);
-        if (fd < 0) { printf("netmanager: no status\n"); exit(1); }
+        if (fd < 0) { dprintf(2, "netmanager: no status\n"); exit(1); }
         ssize_t n = read(fd, text, sizeof(text) - 1);
         close(fd);
         if (n < 0) exit(1);
@@ -263,12 +263,12 @@ int main(char *argv[])
         exit(0);
     }
     if (argv && argv[0] && strcmp(argv[0], "check")) {
-        printf("usage: netmanager [check|status]\n");
-        exit(1);
+        dprintf(2, "usage: netmanager [check|status]\n");
+        exit(2);
     }
     if (load_policy(&policy)) {
         status(&policy, "invalid-config", 0);
-        printf("netmanager: invalid configuration in %s\n", policy.source);
+        dprintf(2, "netmanager: invalid configuration in %s\n", policy.source);
         exit(1);
     }
     if (argv && argv[0]) {

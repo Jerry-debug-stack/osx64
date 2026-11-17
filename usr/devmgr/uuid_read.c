@@ -4,14 +4,15 @@
 int main(char *argv[])
 {
     if (!argv || !argv[0] || argv[1]) {
-        printf("uuid_read [path]\nto read the uuid\n");
-        exit(1);
+        dprintf(2, "usage: uuid_read device\n");
+        exit(2);
     }
     char uuid[37];
-    if (uuid_config(argv[0], uuid, true) != 0) {
-        printf("UUID read failed\n");
+    int result = uuid_config(argv[0], uuid, true);
+    if (result < 0) {
+        dprintf(2, "uuid_read: %s failed (%d)\n", argv[0], result);
         exit(1);
     }
-    printf("read %s,UUID:%s\n", argv[0], uuid);
+    printf("%s\n", uuid);
     exit(0);
 }

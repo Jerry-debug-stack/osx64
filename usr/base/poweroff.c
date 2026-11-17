@@ -10,8 +10,8 @@ int main(char *argv[])
                 (!strcmp(argv[0], "-f") ||
                  !strcmp(argv[0], "--force")) && !argv[1];
     if (argv && argv[0] && !force) {
-        printf("usage: poweroff [-f|--force]\n");
-        exit(1);
+        dprintf(2, "usage: poweroff [-f|--force]\n");
+        exit(2);
     }
     if (force)
         printf("poweroff: forcing shutdown without sync\n");
@@ -25,6 +25,6 @@ int main(char *argv[])
         }
     }
     reboot(force ? REBOOT_CMD_FORCE_POWER_OFF : REBOOT_CMD_POWER_OFF);
-    printf("poweroff failed\n");
+    dprintf(2, "poweroff: failed\n");
     exit(1);
 }

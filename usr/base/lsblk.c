@@ -22,12 +22,12 @@ int main(char *argv[])
 {
     int identity = argv && argv[0] && strcmp(argv[0], "-i") == 0;
     if (argv && argv[0] && (!identity || argv[1])) {
-        printf("usage: lsblk [-i]\n");
-        exit(1);
+        dprintf(2, "usage: lsblk [-i]\n");
+        exit(2);
     }
     int fd = open("/sys/block", O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) {
-        printf("lsblk: /sys/block unavailable\n");
+        dprintf(2, "lsblk: /sys/block unavailable\n");
         exit(1);
     }
     if (identity)

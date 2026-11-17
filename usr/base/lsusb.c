@@ -58,11 +58,11 @@ static int list_disks(void)
 int main(char *argv[])
 {
     if (argv && argv[0]) {
-        printf("usage: lsusb\n");
-        exit(1);
+        dprintf(2, "usage: lsusb\n");
+        exit(2);
     }
     if (list_controllers() || list_disks()) {
-        printf("lsusb: /sys/usb unavailable or incomplete\n");
+        dprintf(2, "lsusb: /sys/usb unavailable or incomplete\n");
         exit(1);
     }
     exit(0);

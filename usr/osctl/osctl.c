@@ -317,7 +317,7 @@ static int remove_tree(const char *path, unsigned depth);
 static int install_archive(const char *source)
 {
     if (archive_process(source, NULL, 0) != 0) {
-        printf("osctl: invalid or incomplete archive\n");
+        dprintf(2, "osctl: invalid or incomplete archive\n");
         return -1;
     }
     char id[16], target[80];
@@ -503,8 +503,8 @@ static int remove_release(const char *id)
 int main(char *argv[])
 {
     if (!argv || !argv[0]) {
-        printf("usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
-        exit(1);
+        dprintf(2, "usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
+        exit(2);
     }
     int result = -1;
     if (strcmp(argv[0], "list") == 0 && !argv[1]) result = list();
@@ -518,7 +518,10 @@ int main(char *argv[])
         result = rollback();
     else if (strcmp(argv[0], "remove") == 0 && argv[1] && !argv[2])
         result = remove_release(argv[1]);
-    else printf("usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
-    if (result != 0) printf("osctl: operation failed\n");
+    else {
+        dprintf(2, "usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
+        exit(2);
+    }
+    if (result != 0) dprintf(2, "osctl: operation failed\n");
     exit(result == 0 ? 0 : 1);
 }

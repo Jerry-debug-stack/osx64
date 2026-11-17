@@ -171,7 +171,7 @@ static int stop_sessions(int sessions[SSH_MAX_SESSIONS])
 int main(char *argv[])
 {
     if (argv && argv[0]) {
-        printf("usage: sshd\n");
+        dprintf(2, "usage: sshd\n");
         return 2;
     }
     channel_init();
@@ -180,12 +180,12 @@ int main(char *argv[])
     log_init(2, "sshd", 0, 0);
     enable_crypto();
     if (load_host_public_key() != 0) {
-        printf("sshd: missing or invalid persistent Ed25519 host key\n");
+        dprintf(2, "sshd: missing or invalid persistent Ed25519 host key\n");
         return 1;
     }
     int listener = tcp_listen(22);
     if (listener < 0) {
-        printf("sshd: listen failed\n");
+        dprintf(2, "sshd: listen failed\n");
         return 1;
     }
     printf("sshd: listening on TCP 22\n");

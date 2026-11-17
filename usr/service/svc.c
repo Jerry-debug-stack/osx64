@@ -31,7 +31,7 @@ int main(char *argv[])
     const char *verb = argv && argv[0] ? argv[0] : "";
     const char *arg = argv && argv[1] ? argv[1] : "";
     if ((argv && argv[1] && argv[2]) || !command_valid(verb, arg)) {
-        printf("usage: svc list|status [ID]|start|stop|restart ID|reload|enable|disable user:ID|shutdown\n");
+        dprintf(2, "usage: svc list|status [ID]|start|stop|restart ID|reload|enable|disable user:ID|shutdown\n");
         return 2;
     }
     char reply[8193];

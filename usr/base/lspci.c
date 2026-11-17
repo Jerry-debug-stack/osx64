@@ -71,12 +71,12 @@ static const char *class_name(unsigned code)
 int main(char *argv[])
 {
     if (argv && argv[0]) {
-        printf("usage: lspci\n");
-        exit(1);
+        dprintf(2, "usage: lspci\n");
+        exit(2);
     }
     int fd = open("/sys/pci", O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) {
-        printf("lspci: /sys/pci unavailable\n");
+        dprintf(2, "lspci: /sys/pci unavailable\n");
         exit(1);
     }
     int status = 0;

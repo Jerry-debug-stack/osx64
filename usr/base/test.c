@@ -57,6 +57,6 @@ int main(char *argv[])
         if (strcmp(argv[1], "-gt") == 0) exit(left > right ? 0 : 1);
         if (strcmp(argv[1], "-ge") == 0) exit(left >= right ? 0 : 1);
     }
-    printf("usage: test {-e|-f|-d} path | test left {=|!=|-eq|-ne|-lt|-le|-gt|-ge} right\n");
+    dprintf(2, "usage: test {-e|-f|-d} path | test left {=|!=|-eq|-ne|-lt|-le|-gt|-ge} right\n");
     exit(2);
 }

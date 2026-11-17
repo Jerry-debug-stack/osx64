@@ -8,23 +8,23 @@ int main(char *argv[])
     int arg = 0;
     if (argv && argv[0] && strcmp(argv[0], "-n") == 0) {
         if (!argv[1] || text_parse_count(argv[1], 1000000, &limit) != 0) {
-            printf("usage: head [-n N] [file] (N <= 1000000)\n");
+            dprintf(2, "usage: head [-n N] [file] (N <= 1000000)\n");
             exit(2);
         }
         arg = 2;
     }
     if (argv && argv[arg] && argv[arg][0] == '-' && arg == 0) {
-        printf("usage: head [-n N] [file]\n");
+        dprintf(2, "usage: head [-n N] [file]\n");
         exit(2);
     }
     const char *path = argv ? argv[arg] : NULL;
     if (path && argv[arg + 1]) {
-        printf("usage: head [-n N] [file]\n");
+        dprintf(2, "usage: head [-n N] [file]\n");
         exit(2);
     }
     int fd = text_open_input(path);
     if (fd < 0) {
-        printf("head: cannot open %s\n", path);
+        dprintf(2, "head: cannot open %s\n", path);
         exit(1);
     }
     char block[4096];
@@ -44,6 +44,6 @@ int main(char *argv[])
         if (text_write(block, keep) != 0) { status = 1; break; }
     }
     if (fd != 0) close(fd);
-    if (status) printf("head: read or write failed\n");
+    if (status) dprintf(2, "head: read or write failed\n");
     exit(status);
 }

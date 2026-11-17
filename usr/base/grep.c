@@ -16,7 +16,7 @@ int main(char *argv[])
     int numbered = argv && argv[0] && strcmp(argv[0], "-n") == 0;
     int arg = numbered ? 1 : 0;
     if (!argv || !argv[arg] || (argv[arg + 1] && argv[arg + 2])) {
-        printf("usage: grep [-n] pattern [file] (literal pattern)\n");
+        dprintf(2, "usage: grep [-n] pattern [file] (literal pattern)\n");
         exit(2);
     }
     const char *pattern = argv[arg];
@@ -24,7 +24,7 @@ int main(char *argv[])
     size_t pattern_length = strlen(pattern);
     int fd = text_open_input(path);
     if (fd < 0) {
-        printf("grep: cannot open %s\n", path);
+        dprintf(2, "grep: cannot open %s\n", path);
         exit(2);
     }
     text_line_reader_t reader = {.fd = fd};
@@ -46,6 +46,6 @@ int main(char *argv[])
     }
     text_line_free(&reader);
     if (fd != 0) close(fd);
-    if (failed) printf("grep: input, output, or line limit failed\n");
+    if (failed) dprintf(2, "grep: input, output, or line limit failed\n");
     exit(failed ? 2 : found ? 0 : 1);
 }

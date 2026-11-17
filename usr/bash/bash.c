@@ -131,22 +131,22 @@ int main(char* argv[])
 {
     name[0] = 0;
     if (argv && argv[0] && argv[1]) {
-        printf("usage: bash [script]\n");
-        exit(1);
+        dprintf(2, "usage: bash [script]\n");
+        exit(2);
     }
     int script_fd = -1;
     int input_fd = 0;
     if (argv && argv[0]) {
         script_fd = open(argv[0], O_RDONLY, 0);
         if (script_fd < 0) {
-            printf("bash: cannot open script: %s\n", argv[0]);
+            dprintf(2, "bash: cannot open script: %s\n", argv[0]);
             exit(1);
         }
         input_fd = script_fd;
     }
     stat_t input_stat;
     if (fstat(input_fd, &input_stat) < 0) {
-        printf("bash: cannot inspect input\n");
+        dprintf(2, "bash: cannot inspect input\n");
         exit(1);
     }
     int interactive = script_fd < 0 &&
@@ -156,7 +156,7 @@ int main(char* argv[])
         if (setpgid(0, 0) != 0 || (shell_pgid = getpgrp()) <= 0 ||
             tcsetpgrp(input_fd, shell_pgid) != 0 ||
             signal(SIGINT, shell_sigint) == (signal_handler_t)-1) {
-            printf("bash: terminal signal setup failed\n");
+            dprintf(2, "bash: terminal signal setup failed\n");
             exit(1);
         }
     }
@@ -536,7 +536,7 @@ static int run_line(shell_line_t *line, int previous_status)
 static int bash_jobs(UNUSED char* argv[], int length)
 {
     if (length) {
-        printf("usage: jobs\n");
+        dprintf(2, "usage: jobs\n");
         return 2;
     }
     reap_jobs();
@@ -584,7 +584,7 @@ static int parse_job_id(const char *word)
 static int bash_wait(char* argv[], int length)
 {
     if (length > 1) {
-        printf("usage: wait [job-id]\n");
+        dprintf(2, "usage: wait [job-id]\n");
         return 2;
     }
     reap_jobs();
@@ -598,14 +598,14 @@ static int bash_wait(char* argv[], int length)
     if (id < 0) return 2;
     for (int i = 0; i < SHELL_MAX_JOBS; i++)
         if (jobs[i].id == id) return wait_job(&jobs[i]);
-    printf("wait: no such job: %d\n", id);
+    dprintf(2, "wait: no such job: %d\n", id);
     return 1;
 }
 
 static int bash_kill(char* argv[], int length)
 {
     if (length != 1) {
-        printf("usage: kill job-id\n");
+        dprintf(2, "usage: kill job-id\n");
         return 2;
     }
     int id = parse_job_id(argv[0]);
@@ -710,7 +710,7 @@ static int bash_echo(char* argv[], int length)
 static int bash_pwd(UNUSED char* argv[], int length)
 {
     if (length) {
-        printf("usage: pwd\n");
+        dprintf(2, "usage: pwd\n");
         return 2;
     }
     char *path = malloc(USER_PATH_MAX_BYTES);
@@ -729,7 +729,7 @@ static int bash_pwd(UNUSED char* argv[], int length)
 static int bash_ll(char* argv[], int length)
 {
     if (length > 1) {
-        printf("usage: ll [path]\n");
+        dprintf(2, "usage: ll [path]\n");
         return 2;
     }
     shell_command_t command = {0};
