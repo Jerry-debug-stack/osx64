@@ -453,10 +453,11 @@ static int os_run(lua_State *L)
     if (resolve_command(command, path))
         return error_pair(L, "run: command not found");
     char *args[LUA_RUN_ARGS] = {0};
+    args[0] = (char *)command;
     for (int i = 1; i < count; i++)
     {
-        args[i - 1] = (char *)lua_tostring(L, i + 1);
-        if (!args[i - 1])
+        args[i] = (char *)lua_tostring(L, i + 1);
+        if (!args[i])
             return error_pair(L, "run: arguments must be strings");
     }
     int pid = fork();

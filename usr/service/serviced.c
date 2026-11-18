@@ -466,7 +466,12 @@ static int start_process(unit_t *unit)
         u_format(os_env, sizeof(os_env), "OS_ROOT=%s", os_root);
         u_format(ready_env, sizeof(ready_env), "SERVICE_READY_FILE=%s", ready);
         char *envp[] = {os_env, ready_env, NULL};
-        execve(unit->exec, unit->args, envp);
+        char *argv[SVC_MAX_ARGS + 2];
+        argv[0] = unit->exec;
+        for (unsigned i = 0; i < unit->args_count; i++)
+            argv[i + 1] = unit->args[i];
+        argv[unit->args_count + 1] = NULL;
+        execve(unit->exec, argv, envp);
         exit(127);
     }
     unit->pid = pid;

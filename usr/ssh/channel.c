@@ -122,7 +122,7 @@ int channel_exec(const char *command)
         if (root && root[0] == '/' &&
             u_format(path, sizeof(path), "%s/bin/bash", root) < sizeof(path))
             shell = path;
-        char *argv[] = {0}; /* osx64 argv excludes the executable name */
+        char *argv[] = {(char *)shell, NULL};
         execv(shell, argv);
         exit(111);
     }

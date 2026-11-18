@@ -63,6 +63,7 @@ int sync(void);
 int fork(void);
 /* On failure execv/execve return a negative OS_ERR_* value.
  * On success they replace the caller and do not return. */
+/* argv[0] is the executable name; native _user_start strips it for main. */
 int execv(const char* path, char* const argv[]);
 int execve(const char* path, char* const argv[], char* const envp[]);
 int reboot(int cmd);

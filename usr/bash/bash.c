@@ -396,7 +396,7 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
                        commands[i].argv[0]);
                 exit(127);
             }
-            int result = execv(resolved, commands[i].argv + 1);
+            int result = execv(resolved, commands[i].argv);
             dprintf(2, "shell: %s: %s\n", commands[i].argv[0],
                     exec_failure_text(result));
             exit(result == OS_ERR_NOT_FOUND || result == OS_ERR_NOT_DIR ? 127 : 126);

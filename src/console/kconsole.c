@@ -166,12 +166,12 @@ static void sh_start(char *std_name){
     if (fd > 2){
         sys_close(fd);
     }
-    char *argv[] = {NULL};
     const char *root = boot_user_root();
     char path[64];
     char os_root_env[64];
     char *envp[] = {os_root_env, NULL};
     sprintf(path, "%s/bin/bash", sizeof(path), root);
+    char *argv[] = {path, NULL};
     sprintf(os_root_env, "OS_ROOT=%s", sizeof(os_root_env), root);
     int ret = sys_execve(path, argv, envp);
     wb_printf("sys_execve %s failed: %d\n", path, ret);
