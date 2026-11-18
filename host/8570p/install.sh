@@ -24,15 +24,15 @@ module=${2:-$repo/../notes/net/driver/ax_usb_nic-$(uname -r).ko}
     echo 'The ASIX module does not match the running host kernel.' >&2
     exit 1
 }
-bash -n "$base/link.sh" "$base/network.sh" "$base/adopt.sh" "$base/devnet"
+bash -n "$base/link.sh" "$base/network.sh" "$base/devnet"
 dnsmasq --test --conf-file="$base/dnsmasq.conf"
 
 libexec=/usr/local/libexec/osx64-8570p
 config=/etc/osx64-8570p
 install -d -o root -g root -m 0755 "$libexec" "$libexec/driver" "$config" \
     /etc/polkit-1/rules.d
-install -o root -g root -m 0755 "$base/link.sh" "$base/network.sh" \
-    "$base/adopt.sh" "$libexec/"
+install -o root -g root -m 0755 "$base/link.sh" "$base/network.sh" "$libexec/"
+rm -f -- "$libexec/adopt.sh"
 install -o root -g root -m 0644 "$base/router.nft" "$libexec/router.nft"
 install -o root -g root -m 0644 "$module" "$libexec/driver/ax_usb_nic-$(uname -r).ko"
 install -o root -g root -m 0644 "$base/dnsmasq.conf" "$config/dnsmasq.conf"

@@ -15,10 +15,10 @@ stage() {
     make -C "$repo" -j4 pxe-stage
 }
 
-check_legacy() {
+check_dnsmasq_conflict() {
     if ! systemctl is-active --quiet "$pxe_unit" &&
        pgrep -a -x dnsmasq | grep -Eq 'dnsmasq\.conf|dnsmasq-router\.conf'; then
-        echo 'An unmanaged dnsmasq is running. Stop the old PXE helper before starting the systemd unit.' >&2
+        echo 'An unmanaged dnsmasq is running. Stop it before starting the PXE unit.' >&2
         exit 1
     fi
 }
@@ -26,12 +26,12 @@ check_legacy() {
 case ${1:-} in
     stage) stage ;;
     pxe)
-        check_legacy
+        check_dnsmasq_conflict
         stage
         systemctl start "$pxe_unit"
         ;;
     up)
-        check_legacy
+        check_dnsmasq_conflict
         stage
         systemctl start "$pxe_unit"
         systemctl start "$router_unit"
@@ -46,9 +46,5 @@ case ${1:-} in
     install)
         pkexec bash "$base/install.sh" "$(id -un)" "${2:-$repo/../notes/net/driver/ax_usb_nic-$(uname -r).ko}"
         ;;
-    adopt)
-        stage
-        pkexec /usr/local/libexec/osx64-8570p/adopt.sh
-        ;;
-    *) echo "usage: $0 install [ASIX_MODULE]|adopt|stage|pxe|up|down|status" >&2; exit 2 ;;
+    *) echo "usage: $0 install [ASIX_MODULE]|stage|pxe|up|down|status" >&2; exit 2 ;;
 esac

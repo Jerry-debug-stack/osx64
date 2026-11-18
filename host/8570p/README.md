@@ -52,20 +52,8 @@ source settings, including the root UUID, remain in `pxe/8570p.env`.
 Mihomo supplies DNS on that host address. The router unit needs Mihomo's TUN
 to exist when it starts. Stopping the router leaves DHCP/TFTP available.
 
-## Transition from the old helper
-
-The existing manually started dnsmasq uses the same DHCP port. The new PXE
-unit will refuse to take it over while that process is running. After
-installation, run `./host/8570p/devnet adopt` once. It checks the old PID and
-exact command, stops only the known PXE-only daemon, then starts the systemd
-unit. If the new unit fails, it attempts to restore the old daemon. It asks
-for administrator authorization because it stops the old root process. A
-brief development-network interruption is expected. Then use
-`./host/8570p/devnet up` for the router. If the old router configuration is
-running, `adopt` refuses to stop it; shut it down with the old helper first.
-The old `notes/net/8570p-env.sh` and `notes/net/8570p-router.sh` remain only
-for this transition.
+## Host requirements
 
 The development host needs `dnsmasq`, `grub-mknetdir`, `NetworkManager`,
-`nftables`, `iptables`, `polkit`, `pkexec`, `modinfo`, and the matching ASIX
-module. These programs are already present on the current host.
+`nftables`, `iptables`, `polkit`, `pkexec`, `modinfo`, and an ASIX module built
+for its running kernel.
