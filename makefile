@@ -76,6 +76,10 @@ PUB_C_SRCS := usr/pub/io.c usr/pub/mem.c usr/pub/printf.c usr/pub/string.c usr/p
 PUB_ASM_SRCS := usr/pub/sysapi.asm usr/pub/native_api.asm usr/pub/start.asm
 PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
             $(patsubst usr/%.asm,$(USER_OBJ_DIR)/%.o,$(PUB_ASM_SRCS))
+POSIX_OBJS := $(USER_OBJ_DIR)/pub/mem.o $(USER_OBJ_DIR)/pub/string.o \
+              $(USER_OBJ_DIR)/pub/sysapi.o $(USER_OBJ_DIR)/posix/compat.o \
+              $(USER_OBJ_DIR)/posix/start.o
+$(USER_OBJ_DIR)/posix/compat.o: private u_cflags := -Iusr/posix/include $(u_cflags)
 
 $(STAGE_READY): usr/pkglist $(PRESET_FILE) $(PACKAGE_MAKEFILES) makefile
 	@rm -f -- $@
@@ -118,6 +122,19 @@ $(target_bin): $(target_elf)
 define user_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
 $(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS)
+	@mkdir -p $$(dir $$@)
+	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
+$(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
+	@mkdir -p $$(dir $$@)
+	cp -- $$< $$@
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(3)
+endef
+
+# An opted-in source-level POSIX program links wrappers, never native aliases.
+define posix_program
+USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
+$(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): private u_cflags := -Iusr/posix/include $(u_cflags)
+$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(POSIX_OBJS)
 	@mkdir -p $$(dir $$@)
 	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
 $(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
