@@ -76,6 +76,7 @@
 #define OS_SYS_GETRANDOM              71
 #define OS_SYS_PTY_GETINDEX           72
 #define OS_SYS_GETPPID                73
+#define OS_SYS_WAITPID_POSIX          74
 
 #define OS_SYS_LIMIT                 128
 

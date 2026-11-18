@@ -158,6 +158,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->interrupt_wait_queue = NULL;
     new_task->state = TASK_STATE_READY;
     new_task->exit_complete = false;
+    new_task->termination_signal = 0;
     new_task->ticks = DEFUALT_TICKS;
     /* start up 栈空间 */
     registers_t *reg = (void *)((uint64_t)new_task + DEFAULT_PCB_SIZE - sizeof(registers_t));
@@ -436,7 +437,13 @@ _Noreturn void sys_exit(int exit_status){
     schedule_exit(exit_status);
 }
 
-static int waitpid_impl(int pid, int *status, bool nonblock)
+_Noreturn void sys_exit_signal(int signum)
+{
+    get_current()->termination_signal = signum;
+    sys_exit(128 + signum);
+}
+
+static int waitpid_impl(int pid, int *status, bool nonblock, bool posix_status)
 {
     uint32_t cpu_id = get_logic_cpu_id();
     CPU_ITEM *this_cpu = &cpus->items[cpu_id];
@@ -457,12 +464,15 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
                  * is published under this child's parent list lock. */
                 if (child->exit_complete) {
                     int exit_code = child->exit_status;
+                    int termination_signal = child->termination_signal;
                     int child_pid = child->pid;
                     list_del_init(&child->child_list_item);
                     spin_unlock(&now_pcb->childs.lock);
                     io_set_intr(intr);
                     if (status)
-                        *status = exit_code;
+                        *status = posix_status ?
+                            (termination_signal ? termination_signal :
+                             ((exit_code & 0xff) << 8)) : exit_code;
                     free_task(child);
                     return child_pid;
                 }
@@ -490,12 +500,18 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
 
 int sys_waitpid(int pid, int *status)
 {
-    return waitpid_impl(pid, status, false);
+    return waitpid_impl(pid, status, false, false);
 }
 
 int sys_waitpid_nonblock(int pid, int *status)
 {
-    return waitpid_impl(pid, status, true);
+    return waitpid_impl(pid, status, true, false);
+}
+
+int sys_waitpid_posix(int pid, int *status, int options)
+{
+    if (options & ~1) return OS_ERR_INVALID; /* WNOHANG */
+    return waitpid_impl(pid, status, options & 1, true);
 }
 
 /* A parent may request termination only for its own user child. The target
@@ -524,7 +540,7 @@ void task_check_termination(void)
     pcb_t *task = get_current();
     if (!task->is_ker &&
         __atomic_load_n(&task->terminate_requested, __ATOMIC_ACQUIRE))
-        sys_exit(143);
+        sys_exit_signal(SIGTERM);
 }
 
 pcb_t *get_current(void){

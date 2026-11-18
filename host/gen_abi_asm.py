@@ -26,8 +26,8 @@ def main():
     require(numbers.get("OS_SYS_LIMIT") == 128, "syscall table limit changed")
     calls = {name: value for name, value in numbers.items()
              if name != "OS_SYS_LIMIT"}
-    require(sorted(calls.values()) == list(range(74)),
-            "syscall IDs must remain unique and contiguous from 0 through 73")
+    require(sorted(calls.values()) == list(range(len(calls))),
+            "syscall IDs must remain unique and contiguous from zero")
     require(calls["OS_SYS_FORK"] == 24 and
             calls["OS_SYS_SIGRETURN"] == 63 and
             calls["OS_SYS_EXECV"] == 25,
@@ -48,7 +48,7 @@ def main():
     user_asm = (root / "usr/pub/sysapi.asm").read_text()
     stubs = re.findall(r"\bmov (?:e|r)ax,\s*(OS_SYS_[A-Z0-9_]+)\s*\n"
                        r"\s*int 0x80", user_asm)
-    require(len(stubs) == 73 and len(set(stubs)) == 73 and
+    require(len(stubs) == len(calls) - 1 and len(set(stubs)) == len(stubs) and
             set(stubs) == set(calls) - {"OS_SYS_EXECV"},
             "user syscall stubs do not match the kernel table")
 

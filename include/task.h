@@ -98,6 +98,7 @@ typedef struct pcb
     
     enum task_state state;
     int exit_status;
+    uint8_t termination_signal; /* Zero for exit(), signal number otherwise. */
     /* Published under parent's childs.lock; waitpid never reads state. */
     bool exit_complete;
     
@@ -134,6 +135,7 @@ int kernel_thread_link_init_on_cpu(char *name, void *addr, void *arg,
 int sys_waitpid(int pid, int *status);
 /* Returns 0 while a matching child still runs, -1 if none exists. */
 int sys_waitpid_nonblock(int pid, int *status);
+int sys_waitpid_posix(int pid, int *status, int options);
 int sys_terminate_child(int pid);
 void task_check_termination(void);
 uintptr_t sys_signal_action(int signum, uintptr_t handler, uintptr_t restorer);
@@ -146,6 +148,7 @@ int sys_signal_return(registers_t *regs);
 bool signal_pending_unblocked(pcb_t *task);
 void signal_wake_sleepers(void);
 _Noreturn void sys_exit(int exit_status);
+_Noreturn void sys_exit_signal(int signum);
 
 void schedule(void);
 /* Called by task_switch_unlock after switching to the next kernel stack. */

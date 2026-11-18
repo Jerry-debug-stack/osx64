@@ -35,6 +35,7 @@ _Noreturn void sys_exit(int exit_status);
 void sys_yield(void);
 int sys_waitpid(int pid, int *status);
 int sys_waitpid_nonblock(int pid, int *status);
+int sys_waitpid_posix(int pid, int *status, int options);
 int sys_sync(void);
 int sys_execv(const char* path, char* const argv[]);
 int sys_reboot(int cmd);
@@ -375,4 +376,5 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_GETRANDOM] = sys_getrandom,
     [OS_SYS_PTY_GETINDEX] = sys_pty_getindex,
     [OS_SYS_GETPPID] = sys_getppid,
+    [OS_SYS_WAITPID_POSIX] = sys_waitpid_posix,
 };

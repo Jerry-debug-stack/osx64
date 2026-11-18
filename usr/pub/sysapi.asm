@@ -24,6 +24,7 @@ global __os_sys_exit
 global __os_sys_yield
 global __os_sys_waitpid
 global __os_sys_waitpid_nonblock
+global __os_sys_waitpid_posix
 global __os_sys_terminate_child
 global __os_sys_sync
 global __os_sys_fork
@@ -237,6 +238,11 @@ section .text
 
     __os_sys_waitpid_nonblock:
         mov rax,OS_SYS_WAITPID_NONBLOCK
+        int 0x80
+        ret
+
+    __os_sys_waitpid_posix:
+        mov rax,OS_SYS_WAITPID_POSIX
         int 0x80
         ret
 

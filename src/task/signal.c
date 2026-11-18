@@ -177,22 +177,22 @@ void signal_dispatch_on_return(registers_t *regs)
     __atomic_fetch_and(&task->sig_pending, ~(1U << signum), __ATOMIC_ACQ_REL);
     uintptr_t handler = (uintptr_t)task->sig_handlers[signum];
     if (signum == SIGKILL || handler == (uintptr_t)SIG_DFL)
-        sys_exit(128 + signum);
+        sys_exit_signal(signum);
     if (handler == (uintptr_t)SIG_IGN) return;
     if (task->signal_depth == SIGNAL_NEST_MAX || !task->sig_restorer)
-        sys_exit(128 + signum);
+        sys_exit_signal(signum);
 
     /* The interrupted function may use the 128-byte SysV red zone.  The
      * frame is above the new handler's return address, away from its stack. */
     if (regs->rsp < USER_HEAP_START + 128 + sizeof(user_signal_frame_t) + 24 ||
         regs->rsp > USER_STACK_TOP)
-        sys_exit(128 + signum);
+        sys_exit_signal(signum);
     uint64_t frame_address =
         (regs->rsp - 128 - sizeof(user_signal_frame_t)) & ~15ULL;
     uint64_t call_rsp = frame_address - 8;
     if (!user_buffer_accessible(task->cr3, (void *)call_rsp,
                                 sizeof(user_signal_frame_t) + 8, true))
-        sys_exit(128 + signum);
+        sys_exit_signal(signum);
 
     signal_context_t *context = &task->signal_contexts[task->signal_depth++];
     context->regs = *regs;
