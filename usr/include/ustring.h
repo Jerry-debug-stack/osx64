@@ -14,6 +14,7 @@ char *strcpy(char *dest, const char *source);
 bool u_copy_string(char *dest, size_t capacity, const char *source);
 int strcmp(const char *s1, const char *s2);
 char *strchr(const char *s, int c);
+char *strstr(const char *haystack, const char *needle);
 char *strrchr(const char *s, int c);
 char *strtok_r(char *str, const char *delim, char **saveptr);
 int strncmp(const char *s1, const char *s2, size_t n);

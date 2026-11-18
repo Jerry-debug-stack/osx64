@@ -57,7 +57,8 @@ static size_t crlf_at(const char *text, size_t size, size_t from)
     return size;
 }
 
-static int parse_headers(const char *text, size_t size, http_body_t *body)
+static int parse_headers(const char *text, size_t size, http_body_t *body,
+                         const char *program)
 {
     size_t end = crlf_at(text, size, 0);
     if (end == size || end < 12 ||
@@ -109,12 +110,10 @@ static int parse_headers(const char *text, size_t size, http_body_t *body)
     /* A partial-content response is not a complete downloadable resource. */
     if (status != 200 && status != 204) {
         if (status >= 300 && status < 400 && location[0])
-            dprintf(2, name_is(location, 8, "https://") ?
-                   "httpget: redirect (%d) to %s; HTTPS unsupported\n" :
-                   "httpget: redirect (%d) to %s; not followed\n",
-                   status, location);
+            dprintf(2, "%s: redirect (%d) to %s; not followed\n",
+                    program, status, location);
         else
-            dprintf(2, "httpget: HTTP status %d\n", status);
+            dprintf(2, "%s: HTTP status %d\n", program, status);
         return OS_ERR_REMOTE_REJECTED;
     }
     if (status == 204 || status == 205) body->done = 1;
@@ -204,7 +203,9 @@ static int feed_body(http_body_t *body, const char *data, size_t size)
     return 0;
 }
 
-int http_save_response(int fd, const char *path)
+int http_save_response_stream(void *context, http_receive_fn receive,
+                              http_finish_fn finish, const char *program,
+                              const char *path)
 {
     int status = OS_ERR_UNCLASSIFIED;
     int temp_created = 0;
@@ -224,7 +225,7 @@ int http_save_response(int fd, const char *path)
         }
         size_t capacity = HTTP_HEADER_MAX - used;
         if (capacity > TCP_RECV_MAX) capacity = TCP_RECV_MAX;
-        int got = tcp_recv(fd, headers + used, capacity, 8000);
+        int got = receive(context, headers + used, capacity);
         if (got <= 0) {
             status = got < 0 ? got : OS_ERR_TRUNCATED;
             goto out;
@@ -237,7 +238,7 @@ int http_save_response(int fd, const char *path)
                 break;
             }
     }
-    status = parse_headers(headers, header_end, &body);
+    status = parse_headers(headers, header_end, &body, program);
     if (status < 0) goto out;
     size_t path_len = strlen(path);
     if (!path_len || path_len + 32 >= USER_PATH_MAX_BYTES) {
@@ -247,7 +248,7 @@ int http_save_response(int fd, const char *path)
     int existing = open(path, O_RDONLY, 0);
     if (existing >= 0) {
         close(existing);
-        dprintf(2, "httpget: destination already exists\n");
+        dprintf(2, "%s: destination already exists\n", program);
         status = OS_ERR_EXISTS;
         goto out;
     }
@@ -272,7 +273,7 @@ int http_save_response(int fd, const char *path)
     if (status < 0) goto out;
     while (!body.done) {
         char chunk[1024];
-        int got = tcp_recv(fd, chunk, sizeof(chunk), 8000);
+        int got = receive(context, chunk, sizeof(chunk));
         if (got < 0) {
             status = got;
             goto out;
@@ -288,9 +289,8 @@ int http_save_response(int fd, const char *path)
         status = feed_body(&body, chunk, got);
         if (status < 0) goto out;
     }
-    status = tcp_close(fd, 3000);
+    status = finish(context);
     if (status < 0) goto out;
-    fd = -1;
     status = close(body.file);
     if (status < 0) {
         body.file = -1;
@@ -304,17 +304,37 @@ int http_save_response(int fd, const char *path)
     published = 1;
     status = sync();
     if (status < 0) goto out;
-    printf("httpget: saved %lu bytes to %s\n", body.written, path);
+    printf("%s: saved %lu bytes to %s\n", program, body.written, path);
 out:
-    if (fd >= 0) close(fd);
     if (body.file >= 0) close(body.file);
     if (status && temp_created && !published) unlink(temporary);
     if (status)
         dprintf(2, published ?
-                "httpget: saved file, but final sync failed (%d)\n" :
-                "httpget: download failed; destination unchanged (%d)\n",
-                status);
+                "%s: saved file, but final sync failed (%d)\n" :
+                "%s: download failed; destination unchanged (%d)\n",
+                program, status);
     free(temporary);
     free(headers);
     return status;
+}
+
+static int tcp_receive(void *context, void *buffer, size_t size)
+{
+    return tcp_recv(*(int *)context, buffer, size, 8000);
+}
+
+static int tcp_finish(void *context)
+{
+    int *fd = context;
+    int result = tcp_close(*fd, 3000);
+    if (!result) *fd = -1;
+    return result;
+}
+
+int http_save_response(int fd, const char *path)
+{
+    int result = http_save_response_stream(&fd, tcp_receive, tcp_finish,
+                                           "httpget", path);
+    if (fd >= 0) close(fd);
+    return result;
 }
