@@ -25,5 +25,6 @@ char *getcwd(char *buffer, size_t size);
 int unlink(const char *path);
 int rmdir(const char *path);
 _Noreturn void _exit(int status);
+unsigned sleep(unsigned seconds);
 
 #endif

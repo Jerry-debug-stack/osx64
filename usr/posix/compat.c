@@ -28,6 +28,7 @@ extern int __os_sys_rmdir(const char *);
 extern int __os_sys_mkdir(const char *, int);
 extern int __os_sys_fstat(int, void *);
 extern int __os_sys_kill(int, int);
+extern int __os_sys_sleep_ms(uint32_t);
 extern sighandler_t __os_sys_signal(int, sighandler_t);
 extern int __os_sys_waitpid_posix(int, int *, int);
 extern _Noreturn void __os_sys_exit(int);
@@ -244,6 +245,20 @@ sighandler_t signal(int signum, sighandler_t handler)
 _Noreturn void _exit(int status)
 {
     __os_sys_exit(status);
+}
+
+unsigned sleep(unsigned seconds)
+{
+    unsigned remaining = seconds;
+    while (remaining) {
+        int result = __os_sys_sleep_ms(1000);
+        if (result < 0) {
+            failed(result);
+            return remaining;
+        }
+        remaining--;
+    }
+    return 0;
 }
 
 pid_t waitpid(pid_t pid, int *status, int options)

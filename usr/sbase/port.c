@@ -1,6 +1,8 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "mem.h"
@@ -88,5 +90,36 @@ void *ecalloc(size_t count, size_t size)
 {
     void *result = calloc(count, size);
     if (!result) eprintf("calloc: out of memory\n");
+    return result;
+}
+
+void *erealloc(void *ptr, size_t size)
+{
+    void *result = realloc(ptr, size);
+    if (!result) eprintf("realloc: out of memory\n");
+    return result;
+}
+
+long long estrtonum(const char *text, long long minimum, long long maximum)
+{
+    const char *start = text;
+    unsigned long long limit;
+    unsigned long long value = 0;
+    int negative = 0;
+    if (*text == '+' || *text == '-') negative = *text++ == '-';
+    if (!*text || minimum > maximum)
+        eprintf("invalid number %s\n", start);
+    limit = negative ? (unsigned long long)LLONG_MAX + 1 : LLONG_MAX;
+    for (; *text; text++) {
+        if (*text < '0' || *text > '9' ||
+            value > (limit - (unsigned)(*text - '0')) / 10)
+            eprintf("invalid number %s\n", start);
+        value = value * 10 + (unsigned)(*text - '0');
+    }
+    long long result = negative ?
+        (value == (unsigned long long)LLONG_MAX + 1 ? LLONG_MIN : -(long long)value) :
+        (long long)value;
+    if (result < minimum || result > maximum)
+        eprintf("number out of range %s\n", start);
     return result;
 }

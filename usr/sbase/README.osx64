@@ -1,13 +1,24 @@
 sbase source: https://git.suckless.org/sbase
 Pinned commit: c546c3a5724c81cee9a11d816a38ccdf17472129
 
-vendor/cat.c, vendor/tee.c, vendor/arg.h, vendor/libutil/concat.c,
-and vendor/libutil/writeall.c came from that commit. The complete upstream
-license is in vendor/LICENSE. vendor/util.h and port.c are local adapter code.
-The changes to copied source are: libutil/writeall.c treats a zero-byte write
-with data remaining as an I/O error, and tee.c closes output files and reports
-close errors. The tee port also casts argc for its size_t comparisons. The
-I/O changes avoid false success after a failed output.
+The selected cat, tee, head, echo, wc, and tail sources, arg.h, utf.h, and
+the selected libutil/libutf helpers came from that commit. The complete
+upstream license is in vendor/LICENSE. vendor/util.h and port.c are local
+adapter code. The POSIX stdio and stdlib subset lives in usr/posix.
+
+Changes to copied source:
+- libutil/writeall.c treats a zero-byte write with data remaining as an I/O
+  error; tee.c closes output files and reports close errors.
+- tee.c casts argc for its size_t comparisons.
+- head.c uses LLONG_MAX as its 64-bit size_t limit.
+- tail.c uses the same limit, casts the positive read count for comparison,
+  and initializes its buffer cursor before the mode switch.
+- libutf/fgetrune.c reports an incomplete UTF-8 sequence at EOF as Runeerror.
+
+The local stdio subset buffers input, writes output directly, and implements
+only the printf conversions these commands currently need. It is not a full
+libc; newly ported tools must declare and implement their additional needs.
 
 These programs use the opt-in POSIX link set. Other base commands still use
-the native user ABI.
+the native user ABI. Replaced native cat/head/tail sources are removed from
+the working tree and remain available in Git history.

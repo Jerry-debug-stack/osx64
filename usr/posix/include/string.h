@@ -3,4 +3,6 @@
 
 #include "ustring.h"
 
+char *strerror(int error);
+
 #endif

@@ -78,8 +78,10 @@ PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
             $(patsubst usr/%.asm,$(USER_OBJ_DIR)/%.o,$(PUB_ASM_SRCS))
 POSIX_OBJS := $(USER_OBJ_DIR)/pub/mem.o $(USER_OBJ_DIR)/pub/string.o \
               $(USER_OBJ_DIR)/pub/sysapi.o $(USER_OBJ_DIR)/posix/compat.o \
+              $(USER_OBJ_DIR)/posix/stdio.o $(USER_OBJ_DIR)/posix/stdlib.o \
               $(USER_OBJ_DIR)/posix/start.o
 $(USER_OBJ_DIR)/posix/compat.o: private u_cflags := -Iusr/posix/include $(u_cflags)
+$(USER_OBJ_DIR)/posix/stdio.o $(USER_OBJ_DIR)/posix/stdlib.o: private u_cflags := -Iusr/posix/include $(u_cflags)
 
 $(STAGE_READY): usr/pkglist $(PRESET_FILE) $(PACKAGE_MAKEFILES) makefile
 	@rm -f -- $@

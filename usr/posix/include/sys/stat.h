@@ -18,6 +18,7 @@ struct stat {
 #define S_IFIFO 0010000
 #define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
 #define S_ISREG(mode) (((mode) & S_IFMT) == S_IFREG)
+#define S_ISFIFO(mode) (((mode) & S_IFMT) == S_IFIFO)
 
 int fstat(int fd, struct stat *result);
 int stat(const char *path, struct stat *result);
