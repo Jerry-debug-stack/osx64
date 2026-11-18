@@ -1394,7 +1394,7 @@ void uhci_topology_thread(void)
             scanned = requested;
             usb_scan_finished(USB_SCAN_UHCI, scanned);
         }
-        mdelay(10);
+        (void)sys_sleep_ms(10);
     }
 }
 
@@ -2166,6 +2166,7 @@ void uhci_kernel_thread(void) {
             if (report_failure)
                 wb_printf("[ UHCI  ] controller failed; waiting for HCHalted before DMA reclaim\n");
         }
-        sys_yield();  // 让出 CPU，避免忙等
+        /* Poll frame completions without keeping a CPU runnable at idle. */
+        (void)sys_sleep_ms(1);
     }
 }

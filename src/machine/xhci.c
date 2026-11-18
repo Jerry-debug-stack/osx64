@@ -2711,7 +2711,7 @@ void xhci_topology_thread(void)
             scanned = requested;
             usb_scan_finished(USB_SCAN_XHCI, scanned);
         }
-        mdelay(10);
+        (void)sys_sleep_ms(10);
     }
 }
 

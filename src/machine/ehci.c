@@ -2534,7 +2534,7 @@ void ehci_topology_thread(void)
             scanned = requested;
             usb_scan_finished(USB_SCAN_EHCI, scanned);
         }
-        mdelay(10);
+        (void)sys_sleep_ms(10);
     }
 }
 
@@ -3674,6 +3674,7 @@ ehci_request_done:
                           active_qh_token);
             }
         }
-        sys_yield();
+        /* Poll qTD completions without keeping a CPU runnable at idle. */
+        (void)sys_sleep_ms(1);
     }
 }

@@ -7,6 +7,7 @@
 #include "mm/mm.h"
 #include "machine/uart.h"
 #include "user_boot.h"
+#include "lib/timer.h"
 
 extern bool tty_ready;
 extern bool boot_log_copy;
@@ -134,7 +135,8 @@ void display_server(UNUSED void *arg)
                 }
             }
         }
-        sys_yield();
+        /* Keyboard and PTY output are sampled; sleep between scans. */
+        (void)sys_sleep_ms(5);
     }
 }
 
