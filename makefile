@@ -133,7 +133,7 @@ endef
 # An opted-in source-level POSIX program links wrappers, never native aliases.
 define posix_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
-$(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): private u_cflags := -Iusr/posix/include $(u_cflags)
+$(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): private u_cflags := -Iusr/posix/include $(5) $(u_cflags)
 $(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(POSIX_OBJS)
 	@mkdir -p $$(dir $$@)
 	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^

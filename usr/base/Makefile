@@ -8,7 +8,6 @@ $(eval $(call user_program,lsblk,usr/base/lsblk.c usr/base/sysinfo.c,os/bin/lsbl
 $(eval $(call user_program,lspci,usr/base/lspci.c usr/base/sysinfo.c,os/bin/lspci,base))
 $(eval $(call user_program,lsusb,usr/base/lsusb.c usr/base/sysinfo.c,os/bin/lsusb,base))
 $(eval $(call user_program,date,usr/base/date.c,os/bin/date,base))
-$(eval $(call user_program,cat,usr/base/cat.c,os/bin/cat,base))
 $(eval $(call user_program,sleep,usr/base/sleep.c,os/bin/sleep,base))
 $(eval $(call user_program,head,usr/base/head.c usr/base/textutil.c,os/bin/head,base))
 $(eval $(call user_program,tail,usr/base/tail.c usr/base/textutil.c,os/bin/tail,base))

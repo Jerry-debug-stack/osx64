@@ -28,6 +28,7 @@ extern int __os_sys_rmdir(const char *);
 extern int __os_sys_mkdir(const char *, int);
 extern int __os_sys_fstat(int, void *);
 extern int __os_sys_kill(int, int);
+extern sighandler_t __os_sys_signal(int, sighandler_t);
 extern int __os_sys_waitpid_posix(int, int *, int);
 extern _Noreturn void __os_sys_exit(int);
 
@@ -231,6 +232,13 @@ int kill(pid_t pid, int signal_number)
         return -1;
     }
     return result < 0 ? failed(result) : result;
+}
+
+sighandler_t signal(int signum, sighandler_t handler)
+{
+    sighandler_t previous = __os_sys_signal(signum, handler);
+    if (previous == SIG_ERR) errno = EINVAL;
+    return previous;
 }
 
 _Noreturn void _exit(int status)

@@ -1,0 +1,13 @@
+sbase source: https://git.suckless.org/sbase
+Pinned commit: c546c3a5724c81cee9a11d816a38ccdf17472129
+
+vendor/cat.c, vendor/tee.c, vendor/arg.h, vendor/libutil/concat.c,
+and vendor/libutil/writeall.c came from that commit. The complete upstream
+license is in vendor/LICENSE. vendor/util.h and port.c are local adapter code.
+The changes to copied source are: libutil/writeall.c treats a zero-byte write
+with data remaining as an I/O error, and tee.c closes output files and reports
+close errors. The tee port also casts argc for its size_t comparisons. The
+I/O changes avoid false success after a failed output.
+
+These programs use the opt-in POSIX link set. Other base commands still use
+the native user ABI.
