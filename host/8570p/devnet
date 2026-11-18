@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd -- "$base/../.." && pwd)
+source "$repo/pxe/8570p.env"
+pxe_unit=osx64-8570p-pxe.service
+router_unit=osx64-8570p-router.service
+
+stage() {
+    mkdir -p -- "$PXE_DIR"
+    if [[ ! -s $PXE_DIR/boot/grub/i386-pc/core.0 ]]; then
+        grub-mknetdir --net-directory="$PXE_DIR"
+    fi
+    make -C "$repo" -j4 pxe-stage
+}
+
+check_legacy() {
+    if ! systemctl is-active --quiet "$pxe_unit" &&
+       pgrep -a -x dnsmasq | grep -Eq 'dnsmasq\.conf|dnsmasq-router\.conf'; then
+        echo 'An unmanaged dnsmasq is running. Stop the old PXE helper before starting the systemd unit.' >&2
+        exit 1
+    fi
+}
+
+case ${1:-} in
+    stage) stage ;;
+    pxe)
+        check_legacy
+        stage
+        systemctl start "$pxe_unit"
+        ;;
+    up)
+        check_legacy
+        stage
+        systemctl start "$pxe_unit"
+        systemctl start "$router_unit"
+        ;;
+    down)
+        systemctl stop "$router_unit"
+        systemctl stop "$pxe_unit"
+        ;;
+    status)
+        systemctl --no-pager --plain status "$pxe_unit" "$router_unit"
+        ;;
+    install)
+        pkexec bash "$base/install.sh" "$(id -un)" "${2:-$repo/../notes/net/driver/ax_usb_nic-$(uname -r).ko}"
+        ;;
+    adopt)
+        stage
+        pkexec /usr/local/libexec/osx64-8570p/adopt.sh
+        ;;
+    *) echo "usage: $0 install [ASIX_MODULE]|adopt|stage|pxe|up|down|status" >&2; exit 2 ;;
+esac

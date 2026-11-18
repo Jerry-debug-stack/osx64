@@ -1,0 +1,6 @@
+table ip osx64_8570p_router {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        iifname "enp0s13f0u1u4" oifname "Mihomo" ip saddr 192.168.77.103 masquerade
+    }
+}

@@ -1,0 +1,11 @@
+// Installed with @OPERATOR@ replaced by the checkout owner's local username.
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units" ||
+        subject.user !== "@OPERATOR@") return;
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+    if ((unit === "osx64-8570p-pxe.service" ||
+         unit === "osx64-8570p-router.service") &&
+        (verb === "start" || verb === "stop" || verb === "restart"))
+        return polkit.Result.YES;
+});
