@@ -16,7 +16,6 @@ typedef struct text_line_reader {
     int eof;
 } text_line_reader_t;
 
-int text_parse_count(const char *value, size_t max, size_t *result);
 int text_open_input(const char *path);
 int text_write(const void *bytes, size_t length);
 /* Returns 1 for a line, 0 at EOF, -1 for a read, allocation, or length error. */

@@ -3,20 +3,6 @@
 #include "uio.h"
 #include "mem.h"
 
-int text_parse_count(const char *value, size_t max, size_t *result)
-{
-    if (!value || !*value || !result) return -1;
-    size_t count = 0;
-    for (const char *p = value; *p; p++) {
-        if (*p < '0' || *p > '9') return -1;
-        size_t digit = (size_t)(*p - '0');
-        if (digit > max || count > (max - digit) / 10) return -1;
-        count = count * 10 + digit;
-    }
-    *result = count;
-    return 0;
-}
-
 int text_open_input(const char *path)
 {
     return path ? open(path, O_RDONLY, 0) : 0;

@@ -123,9 +123,9 @@ $(target_bin): $(target_elf)
 # Called from each selected package Makefile: name, C sources, system path, owner.
 define user_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
-$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS)
+$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS) usr/$(4)/Makefile
 	@mkdir -p $$(dir $$@)
-	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
+	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$(filter-out usr/$(4)/Makefile,$$^)
 $(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $$(dir $$@)
 	cp -- $$< $$@
@@ -136,9 +136,9 @@ endef
 define posix_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
 $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): private u_cflags := -Iusr/posix/include $(5) $(u_cflags)
-$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(POSIX_OBJS)
+$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(POSIX_OBJS) usr/$(4)/Makefile
 	@mkdir -p $$(dir $$@)
-	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
+	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$(filter-out usr/$(4)/Makefile,$$^)
 $(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $$(dir $$@)
 	cp -- $$< $$@
