@@ -5,6 +5,15 @@ nasm            = nasm
 ld              = ld
 gcc             = gcc -O2 -o
 objcopy         = objcopy
+
+# KVM is the default local run path; override QEMU_ACCEL=tcg QEMU_CPU=max
+# on hosts where /dev/kvm is unavailable.
+QEMU            ?= qemu-system-x86_64
+QEMU_ACCEL      ?= kvm
+QEMU_CPU        ?= host
+QEMU_DEBUG_SOCK ?= /tmp/osx64-debug.sock
+QEMU_DEBUG      = -chardev socket,id=dbg,path=$(QEMU_DEBUG_SOCK),server=on,wait=off -serial chardev:dbg
+QEMU_RUN        = rm -f $(QEMU_DEBUG_SOCK); $(QEMU) -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
 kinc            = include
 uinc            = usr/include
 
@@ -249,10 +258,10 @@ clean:
 	rm -rf target
 
 run: all
-	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
+	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
 
 run_headless: all
-	qemu-system-x86_64 -smp 4 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
+	$(QEMU_RUN) -smp 5 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
 
 target/ahci-scratch.img:
 	@mkdir -p $(dir $@)
@@ -261,13 +270,13 @@ target/ahci-scratch.img:
 	printf 'OSX64-AHCI-SCRATCH-2026' | dd of=$@ bs=1 conv=notrunc status=none
 
 run_headless_scratch: all target/ahci-scratch.img
-	qemu-system-x86_64 -smp 4 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 -drive file=target/ahci-scratch.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1
+	$(QEMU_RUN) -smp 5 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 -drive file=target/ahci-scratch.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 $(QEMU_DEBUG)
 
 rerun:
-	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
+	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
 
 usb_rerun:
-	qemu-system-x86_64 -smp 4 -m 4096 -vga std -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
+	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial null $(QEMU_DEBUG) -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
 	-drive file=usb_extended.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 \
 	-device usb-ehci,id=ehci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=ehci.0
 #	-device piix3-usb-uhci,id=usb-uhci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=usb-uhci.0 \

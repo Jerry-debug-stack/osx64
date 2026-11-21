@@ -33,6 +33,7 @@ void color_print(const char* str, uint32_t color_back, uint32_t color_fore);
 uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore, ...);
 uint32_t wb_printf(const char *fmt,...);
 uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...);
+void panic(const char *fmt, ...) __attribute__((noreturn));
 void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t color_fore);
 void screen_switch(int idx);
 void sync_screen(void);

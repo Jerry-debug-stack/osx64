@@ -5,10 +5,21 @@
 #include "lib/string.h"
 #include "view/view.h"
 #include "machine/cpu.h"
+#include "machine/msr.h"
 #include "machine/uart.h"
 #include "lib/io.h"
 
 extern GLOBAL_CPU *cpus;
+
+void init_cpu_local(uint32_t id)
+{
+    CPU_ITEM *cpu = &cpus->items[id];
+    cpu->logic_id = id;
+    msr_write(IA32_FS_BASE, 0);
+    msr_write(IA32_GS_BASE, (uint64_t)cpu);
+    msr_write(IA32_KERNEL_GS_BASE, 0);
+}
+
 
 /* 所有的异常处理函数 */
 void Divide_Error(void);
@@ -35,7 +46,6 @@ void VirtualizationException(void);
 void intr0(void);
 void intr1(void);
 void intr2(void);
-void intr2_bsp(void);
 void intr3(void);
 void intr4(void);
 void intr5(void);
@@ -69,7 +79,7 @@ void make_idt_descriptor(uint64_t* idt_table, uint32_t n, uint64_t addr, uint64_
 
 void init_protect(uint8_t is_bsp)
 {
-    uint32_t id = get_logic_cpu_id();
+    uint32_t id = get_logic_cpu_id_bootstrap();
     CPU_ITEM * cpu = &cpus->items[id];
     uint64_t* gdt_table = cpu->gdt_table = kmalloc(64);
     uint64_t* idt_table = cpu->idt_table = kmalloc(4096);
@@ -121,7 +131,7 @@ void init_protect(uint8_t is_bsp)
     if (is_bsp) {
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_8259A_MASTER, (unsigned long)intr0, 0, 0, IDT_INTERRUPT_GATE);
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_KEYBOARD, (unsigned long)intr1, 0, 0, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2_bsp, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2, 0, 0, IDT_INTERRUPT_GATE);
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SERIAL_2_4, (unsigned long)intr3, 0, 0, IDT_INTERRUPT_GATE);
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SERIAL_1_3, (unsigned long)intr4, 0, 0, IDT_INTERRUPT_GATE);
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PARALLEL_2, (unsigned long)intr5, 0, 0, IDT_INTERRUPT_GATE);
@@ -165,6 +175,15 @@ void init_protect(uint8_t is_bsp)
     /* With no I/O bitmap in the TSS, CPL3 IN/OUT must fault. */
     tss->io_map_base = sizeof(tss_t);
     load_protect(gdt_ptr, idt_ptr);
+
+    /* Ring-3 data selector keeps user %gs/%fs usable; the bases are MSRs. */
+    uint16_t user_data = SELECTOR_APPLICATION_DS;
+    __asm__ __volatile__("movw %0, %%fs" :: "r"(user_data));
+    __asm__ __volatile__("movw %0, %%gs" :: "r"(user_data));
+    cpu->logic_id = id;
+    msr_write(IA32_FS_BASE, 0);
+    msr_write(IA32_GS_BASE, (uint64_t)cpu);
+    msr_write(IA32_KERNEL_GS_BASE, 0);
 }
 
 void make_idt_descriptor(uint64_t* idt_table, uint32_t n, uint64_t addr, uint64_t ist, uint64_t dpl, uint64_t type)

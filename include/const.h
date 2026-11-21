@@ -4,9 +4,9 @@
 #include "user_layout.h"
 #include "usyscall_nr.h"
 
-#define CLOCK_FREQ      5000
-#define DEFUALT_TICKS   10
-#define RELOAD_TICKS (1193182 / CLOCK_FREQ)
+#define HPET_FALLBACK_HZ 5000
+#define SCHED_QUANTUM_NS (2ULL * 1000 * 1000)
+#define LOAD_BALANCE_NS  (64ULL * 200 * 1000)
 
 #define VIRTUAL_ADDR_0 0xffff800000000000
 #define PHYSIC_ADDR_AP_CODE_DATA       0x10000

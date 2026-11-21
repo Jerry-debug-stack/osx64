@@ -6,9 +6,11 @@
 
 /* ====================== 锁类型定义 ====================== */
 
-/* 自旋锁（用于短临界区，不可中断） */
+/* IRQ-safe spinlock: after multi_core_start, spin_lock() disables local
+ * interrupts for the whole critical section.  Never sleep while holding. */
 typedef struct {
     volatile uint32_t lock;
+    uint64_t saved_flags;
 } spinlock_t;
 
 /* 互斥锁（用于可能睡眠的长临界区） */
@@ -32,6 +34,8 @@ void spin_lock_init(spinlock_t *lock);
 void spin_lock(spinlock_t *lock);
 void spin_unlock(spinlock_t *lock);
 int spin_trylock(spinlock_t *lock);
+void spin_lock_preempt(spinlock_t *lock);
+void spin_unlock_preempt(spinlock_t *lock);
 /* 互斥锁操作 */
 void mutex_init(mutex_t *lock);
 void mutex_lock(mutex_t *lock);

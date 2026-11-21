@@ -18,6 +18,8 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr);
 static int ext2_unlink(struct inode *dir, struct dentry *dentry);
 static int ext2_link(struct inode *dir, struct inode *target, const char *name);
 static int ext2_symlink(struct inode *dir, struct dentry *dentry, const char *target);
+static int ext2_mknod(struct inode *dir, struct dentry *dentry, int mode,
+                      uint32_t rdev);
 static ssize_t ext2_readlink(struct inode *inode, char *buf, size_t size);
 static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct inode *new_dir, const char *new_name);
 
@@ -64,6 +66,7 @@ static struct inode_operations ext2_inode_ops = {
     .delete = ext2_delete,
     .lookup = ext2_lookup,
     .mkdir = ext2_mkdir,
+    .mknod = ext2_mknod,
     .rename = ext2_rename,
     .rmdir = ext2_rmdir,
     .setattr = ext2_setattr,
@@ -575,6 +578,52 @@ out_vfs_inode:
 out_inode:
     ext2_free_inode(sb, ino);
     return ret;
+}
+
+static int ext2_mknod(struct inode *dir, struct dentry *dentry, int mode,
+                      UNUSED uint32_t rdev)
+{
+    if (!dir || !dentry || (mode & S_IFMT) != S_IFIFO)
+        return OS_ERR_UNSUPPORTED;
+
+    struct super_block *sb = dir->sb;
+    int allocated_ino = ext2_alloc_inode(sb);
+    if (allocated_ino < 0)
+        return allocated_ino;
+    uint32_t ino = (uint32_t)allocated_ino;
+
+    struct ext2_inode ei;
+    memset(&ei, 0, sizeof(ei));
+    ei.i_mode = S_IFIFO | (mode & 07777);
+    ei.i_uid = 0;
+    ei.i_gid = 0;
+    ei.i_size = 0;
+    ei.i_atime = ei.i_ctime = ei.i_mtime = (uint32_t)get_time();
+    ei.i_links_count = 1;
+    ei.i_blocks = 0;
+    if (ext2_write_inode(sb, ino, &ei) < 0) {
+        ext2_free_inode(sb, ino);
+        return OS_ERR_IO;
+    }
+
+    inode_t *inode = ext2_create_VFS_inode(sb, &ei, ino);
+    if (!inode) {
+        ext2_free_inode(sb, ino);
+        return OS_ERR_NO_MEMORY;
+    }
+
+    int added = ext2_dir_add_entry(dir, dentry->name, ino, EXT2_FT_FIFO);
+    if (added < 0) {
+        inode_put(inode);
+        ext2_free_inode(sb, ino);
+        return added;
+    }
+    dentry->inode = inode;
+
+    struct ext2_inode *dir_ei = dir->private_data;
+    dir_ei->i_mtime = dir_ei->i_ctime = (uint32_t)get_time();
+    (void)ext2_write_inode(sb, dir->ino, dir_ei);
+    return 0;
 }
 
 static int ext2_symlink(struct inode *dir, struct dentry *dentry,

@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <sys/resource.h>
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -88,7 +89,16 @@ extern int __os_sys_tty_setattr(int, const void *);
 extern int __os_sys_clock_gettime(void *);
 extern int __os_sys_clock_getmonotonic(void *);
 extern int __os_sys_clock_settime(const void *);
+extern int __os_sys_get_cpu_time(uint64_t *, uint64_t *, uint64_t *, uint64_t *);
+extern int __os_sys_mknodat(int, const char *, int, uint32_t);
+extern int __os_sys_fchmodat(int, const char *, int, int);
+extern int __os_sys_setsid(void);
+extern int __os_sys_getsid(int);
+extern int __os_sys_getpgrp(void);
+extern int __os_sys_setpgid(int, int);
+extern int __os_sys_chroot(const char *);
 extern int __os_sys_sleep_ms(uint32_t);
+extern int __os_sys_sleep_ns(uint64_t);
 extern void __os_sys_exit(int) __attribute__((noreturn));
 
 /* osx64 kernel stat_t; keep in sync with include/fs/fs.h. */
@@ -170,6 +180,9 @@ static int os_errno(int result)
     case OS_ERR_TOO_MANY_LINKS: return EMLINK;
     case OS_ERR_NOT_PERMITTED: return EPERM;
     case OS_ERR_ACCESS: return EACCES;
+    case OS_ERR_NO_DEVICE: return ENXIO;
+    case OS_ERR_SPIPE: return ESPIPE;
+    case OS_ERR_NO_PROCESS: return ESRCH;
     case OS_ERR_SYMLINK_LOOP: return ELOOP;
     case OS_ERR_BROKEN_PIPE: return EPIPE;
     default: return EIO;
@@ -257,13 +270,26 @@ int openat(int dirfd, const char *path, int flags, ...)
     return result < 0 ? failed(result) : result;
 }
 
+int mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
+{
+    mode = (mode & S_IFMT) | ((mode & 07777) & ~current_umask);
+    int result = __os_sys_mknodat(dirfd, path, (int)mode, (uint32_t)dev);
+    return result < 0 ? failed(result) : result;
+}
+
 int mknod(const char *path, mode_t mode, dev_t dev)
 {
-    (void)path;
-    (void)mode;
-    (void)dev;
-    set_errno(ENOTSUP);
-    return -1;
+    return mknodat(AT_FDCWD, path, mode, dev);
+}
+
+int mkfifo(const char *path, mode_t mode)
+{
+    return mknod(path, S_IFIFO | (mode & 07777), 0);
+}
+
+int mkfifoat(int dirfd, const char *path, mode_t mode)
+{
+    return mknodat(dirfd, path, S_IFIFO | (mode & 07777), 0);
 }
 
 int utimensat(int dirfd, const char *path,
@@ -287,39 +313,14 @@ int fchmod(int fd, mode_t mode)
 
 int chmod(const char *path, mode_t mode)
 {
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        return -1;
-    int result = fchmod(fd, mode);
-    int saved_errno = errno;
-    close(fd);
-    if (result < 0) {
-        set_errno(saved_errno);
-        return -1;
-    }
-    return 0;
+    int result = __os_sys_fchmodat(AT_FDCWD, path, (int)mode, 0);
+    return result < 0 ? failed(result) : result;
 }
 
 int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
 {
-    if (flags & ~AT_SYMLINK_NOFOLLOW) {
-        set_errno(EINVAL);
-        return -1;
-    }
-    int open_flags = O_RDONLY;
-    if (flags & AT_SYMLINK_NOFOLLOW)
-        open_flags |= O_NOFOLLOW;
-    int fd = openat(dirfd, path, open_flags);
-    if (fd < 0)
-        return -1;
-    int result = fchmod(fd, mode);
-    int saved_errno = errno;
-    close(fd);
-    if (result < 0) {
-        set_errno(saved_errno);
-        return -1;
-    }
-    return 0;
+    int result = __os_sys_fchmodat(dirfd, path, (int)mode, flags);
+    return result < 0 ? failed(result) : result;
 }
 
 int unlinkat(int dirfd, const char *path, int flags)
@@ -433,6 +434,21 @@ gid_t getgid(void)
 
 gid_t getegid(void)
 {
+    return 0;
+}
+
+int getpriority(int which, id_t who)
+{
+    (void)which;
+    (void)who;
+    return 0;
+}
+
+int setpriority(int which, id_t who, int prio)
+{
+    (void)which;
+    (void)who;
+    (void)prio;
     return 0;
 }
 
@@ -734,18 +750,7 @@ int lstat(const char *path, struct stat *status)
 
 int stat(const char *path, struct stat *status)
 {
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        return -1;
-
-    int result = fstat(fd, status);
-    int saved_errno = errno;
-    int close_result = close(fd);
-    if (result < 0) {
-        set_errno(saved_errno);
-        return -1;
-    }
-    return close_result;
+    return fstatat(AT_FDCWD, path, status, 0);
 }
 
 int ioctl(int fd, unsigned long request, ...)
@@ -984,7 +989,7 @@ int clock_getres(clockid_t clock_id, struct timespec *resolution)
     case CLOCK_MONOTONIC:
         if (resolution) {
             resolution->tv_sec = 0;
-            resolution->tv_nsec = 200000; /* CLOCK_FREQ = 5000 Hz */
+            resolution->tv_nsec = 1; /* HPET clock source */
         }
         return 0;
     default:
@@ -1016,13 +1021,31 @@ long sysconf(int name)
     }
 }
 
+int __os_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
+                       uint64_t *child_user_ns, uint64_t *child_sys_ns)
+{
+    int result = __os_sys_get_cpu_time(self_user_ns, self_sys_ns,
+                                       child_user_ns, child_sys_ns);
+    return result < 0 ? failed(result) : result;
+}
+
 clock_t times(struct tms *buffer)
 {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
         return (clock_t)-1;
-    if (buffer)
+    uint64_t self_user = 0, self_sys = 0;
+    uint64_t child_user = 0, child_sys = 0;
+    if (__os_get_cpu_time(&self_user, &self_sys,
+                          &child_user, &child_sys) < 0)
+        return (clock_t)-1;
+    if (buffer) {
         memset(buffer, 0, sizeof(*buffer));
+        buffer->tms_utime = (clock_t)(self_user / 200000);
+        buffer->tms_stime = (clock_t)(self_sys / 200000);
+        buffer->tms_cutime = (clock_t)(child_user / 200000);
+        buffer->tms_cstime = (clock_t)(child_sys / 200000);
+    }
     return (clock_t)((uint64_t)now.tv_sec * 5000 +
                      (uint64_t)now.tv_nsec / 200000);
 }
@@ -1042,30 +1065,49 @@ int clock_settime(clockid_t clock_id, const struct timespec *tp)
     return result < 0 ? failed(result) : result;
 }
 
-int nanosleep(const struct timespec *request, struct timespec *remaining)
+int clock_nanosleep(clockid_t clock_id, int flags,
+                    const struct timespec *request,
+                    struct timespec *remaining)
 {
     if (!request || request->tv_sec < 0 || request->tv_nsec < 0 ||
-        request->tv_nsec >= 1000000000L) {
-        set_errno(EINVAL);
-        return -1;
-    }
+        request->tv_nsec >= 1000000000L ||
+        (flags & ~TIMER_ABSTIME) ||
+        (clock_id != CLOCK_MONOTONIC && clock_id != CLOCK_REALTIME))
+        return EINVAL;
     if (remaining) {
         remaining->tv_sec = 0;
         remaining->tv_nsec = 0;
     }
 
-    uint64_t milliseconds = (uint64_t)request->tv_sec * 1000;
-    milliseconds += (uint64_t)request->tv_nsec / 1000000;
-    if (milliseconds > UINT32_MAX) {
-        set_errno(EINVAL);
-        return -1;
+    uint64_t delta_ns;
+    if (flags & TIMER_ABSTIME) {
+        struct timespec now;
+        if (clock_gettime(clock_id, &now) != 0)
+            return errno;
+        int64_t target = (int64_t)request->tv_sec * 1000000000LL +
+                         request->tv_nsec;
+        int64_t current = (int64_t)now.tv_sec * 1000000000LL +
+                          now.tv_nsec;
+        if (target <= current)
+            return 0;
+        delta_ns = (uint64_t)(target - current);
+    } else {
+        delta_ns = (uint64_t)request->tv_sec * 1000000000ULL +
+                   (uint64_t)request->tv_nsec;
     }
-    /* The current kernel sleep API has 1 ms granularity. Discard the
-     * sub-millisecond remainder until a high-resolution timer exists. */
-    if (!milliseconds)
+    if (!delta_ns)
         return 0;
-    int result = __os_sys_sleep_ms((uint32_t)milliseconds);
-    return result < 0 ? failed(result) : 0;
+    int result = __os_sys_sleep_ns(delta_ns);
+    return result < 0 ? errno : 0;
+}
+
+int nanosleep(const struct timespec *request, struct timespec *remaining)
+{
+    int error = clock_nanosleep(CLOCK_MONOTONIC, 0, request, remaining);
+    if (!error)
+        return 0;
+    set_errno(error);
+    return -1;
 }
 
 unsigned int sleep(unsigned int seconds)
@@ -1501,6 +1543,96 @@ int getdents(int fd, void *dirp, size_t count)
     return result < 0 ? failed(result) : result;
 }
 
+#define OS_POPEN_MAX 8
+static struct {
+    FILE *fp;
+    pid_t pid;
+} popen_table[OS_POPEN_MAX];
+
+FILE *popen(const char *cmd, const char *type)
+{
+    if (!cmd || !type || (type[0] != 'r' && type[0] != 'w')) {
+        set_errno(EINVAL);
+        return NULL;
+    }
+    int fds[2];
+    if (pipe(fds) < 0)
+        return NULL;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return NULL;
+    }
+    if (pid == 0) {
+        if (type[0] == 'r') {
+            dup2(fds[1], STDOUT_FILENO);
+        } else {
+            dup2(fds[0], STDIN_FILENO);
+        }
+        close(fds[0]);
+        close(fds[1]);
+        char *const argv[] = { (char *)"bash", (char *)"-c",
+                               (char *)cmd, NULL };
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int fd = type[0] == 'r' ? fds[0] : fds[1];
+    close(type[0] == 'r' ? fds[1] : fds[0]);
+    FILE *fp = fdopen(fd, type);
+    if (!fp) {
+        close(fd);
+        waitpid(pid, NULL, 0);
+        return NULL;
+    }
+    for (int i = 0; i < OS_POPEN_MAX; i++) {
+        if (!popen_table[i].fp) {
+            popen_table[i].fp = fp;
+            popen_table[i].pid = pid;
+            return fp;
+        }
+    }
+    fclose(fp);
+    waitpid(pid, NULL, 0);
+    set_errno(EMFILE);
+    return NULL;
+}
+
+int pclose(FILE *fp)
+{
+    pid_t pid = -1;
+    for (int i = 0; i < OS_POPEN_MAX; i++) {
+        if (popen_table[i].fp == fp) {
+            pid = popen_table[i].pid;
+            popen_table[i].fp = NULL;
+            popen_table[i].pid = 0;
+            break;
+        }
+    }
+    if (pid < 0) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    fclose(fp);
+    int status;
+    if (waitpid(pid, &status, 0) < 0)
+        return -1;
+    return status;
+}
+
+int sigaction(int sig, const struct sigaction *act, struct sigaction *oldact)
+{
+    if (oldact)
+        oldact->sa_handler = signal(sig, SIG_DFL);
+    if (act) {
+        if (signal(sig, act->sa_handler) == SIG_ERR) {
+            set_errno(EINVAL);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int kill(pid_t pid, int signal_number)
 {
     int result = __os_sys_kill(pid, signal_number);
@@ -1549,6 +1681,29 @@ pid_t getppid(void)
 {
     return __os_sys_getppid();
 }
+pid_t getpgrp(void)
+{
+    return (pid_t)__os_sys_getpgrp();
+}
+
+int setpgid(pid_t pid, pid_t pgid)
+{
+    int result = __os_sys_setpgid((int)pid, (int)pgid);
+    return result < 0 ? failed(result) : result;
+}
+
+pid_t setsid(void)
+{
+    int result = __os_sys_setsid();
+    return result < 0 ? failed(result) : (pid_t)result;
+}
+
+pid_t getsid(pid_t pid)
+{
+    int result = __os_sys_getsid((int)pid);
+    return result < 0 ? failed(result) : (pid_t)result;
+}
+
 
 int link(const char *old_path, const char *new_path)
 {
@@ -1599,4 +1754,10 @@ void _exit(int status)
     __os_sys_exit(status);
     for (;;) {
     }
+}
+
+int chroot(const char *path)
+{
+    int result = __os_sys_chroot(path);
+    return result < 0 ? failed(result) : result;
 }

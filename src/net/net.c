@@ -714,12 +714,12 @@ int net_register_device(net_device_t *device)
     if (!device || !device->send || !device->poll ||
         !device->link_up || active_device)
         return -1;
-    if (irq_event_init(&net_event, 5))
+    if (irq_event_init(&net_event))
         return -1;
     net_event_ready = 1;
-    if (!irq_event_init(&tcp_event, 10))
+    if (!irq_event_init(&tcp_event))
         tcp_event_ready = 1;
-    if (!irq_event_init(&udp_event, 5))
+    if (!irq_event_init(&udp_event))
         udp_event_ready = 1;
     active_device = device;
     net_ipv4_config_t config = config_snapshot(NULL);
@@ -2937,6 +2937,8 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
         !user_buffer_accessible(task->cr3, user_data, capacity, true))
         return OS_ERR_BAD_ADDRESS;
     uint64_t started = hpet_counter_now();
+    uint64_t deadline_ns = timeout_ms == NET_TIMEOUT_INFINITE ? UINT64_MAX :
+                           hpet_time_ns() + (uint64_t)timeout_ms * 1000000ULL;
     /* Sample before checking the queue: a packet arriving before sleep
      * changes the sequence and prevents a lost wakeup. */
     uint64_t seen = udp_event_ready ? irq_event_sequence(&udp_event) : 0;
@@ -2978,10 +2980,16 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
-        if (udp_event_ready)
-            irq_event_wait(&udp_event, &seen);
-        else
+        if (udp_event_ready) {
+            wait_result_t wr = irq_event_wait_until(&udp_event, &seen,
+                                                    deadline_ns);
+            if (wr == WAIT_TIMEOUT)
+                return NET_ERR_TIMEOUT;
+            if (wr == WAIT_INTERRUPTED)
+                return NET_ERR_INTERRUPTED;
+        } else {
             sys_yield();
+        }
     }
 }
 
@@ -2995,6 +3003,24 @@ static void tcp_wait_for_change(uint64_t *seen)
         irq_event_wait(&tcp_event, seen);
     else
         sys_yield();
+}
+
+static wait_result_t tcp_wait_for_change_until(uint64_t *seen,
+                                               uint64_t started,
+                                               uint32_t timeout_ms)
+{
+    if (!tcp_event_ready) {
+        sys_yield();
+        return WAIT_EVENT;
+    }
+    if (timeout_ms == NET_TIMEOUT_INFINITE)
+        return irq_event_wait_until(&tcp_event, seen, UINT64_MAX);
+    uint64_t elapsed_ms = hpet_elapsed_ms(started, hpet_counter_now());
+    if (elapsed_ms >= timeout_ms)
+        return WAIT_TIMEOUT;
+    uint64_t deadline_ns = hpet_time_ns() +
+                           (uint64_t)(timeout_ms - elapsed_ms) * 1000000ULL;
+    return irq_event_wait_until(&tcp_event, seen, deadline_ns);
 }
 
 static tcp_socket_t *tcp_fd_socket(int fd)
@@ -3208,7 +3234,12 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
             return NET_ERR_TIMEOUT;
         if (signal_pending_unblocked(get_current()))
             return NET_ERR_INTERRUPTED;
-        tcp_wait_for_change(&seen);
+        wait_result_t wr = tcp_wait_for_change_until(&seen, started,
+                                                     timeout_ms);
+        if (wr == WAIT_TIMEOUT)
+            return NET_ERR_TIMEOUT;
+        if (wr == WAIT_INTERRUPTED)
+            return NET_ERR_INTERRUPTED;
     }
     file_t *file = kmalloc(sizeof(*file));
     tcp_socket_t *replacement = kmalloc(sizeof(*replacement));
@@ -3493,7 +3524,10 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
                  waited_ms >= timeout_ms) ||
                 waited_ms >= TCP_SYN_FAILURE_MS ||
                 hpet_elapsed_ms(sent, now) >= rto) break;
-            tcp_wait_for_change(&seen);
+            wait_result_t wr = tcp_wait_for_change_until(&seen, started,
+                                                         timeout_ms);
+            if (wr == WAIT_TIMEOUT)
+                break;
         }
         elapsed = hpet_elapsed_ms(started, hpet_counter_now());
         if (elapsed >= timeout_ms || elapsed >= TCP_SYN_FAILURE_MS)
@@ -3939,7 +3973,7 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
         }
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms) break;
-        tcp_wait_for_change(&seen);
+        (void)tcp_wait_for_change_until(&seen, started, timeout_ms);
     }
     kfree(data);
     if (buffer) kfree(buffer);
@@ -4023,7 +4057,12 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
             return NET_ERR_TIMEOUT;
         if (signal_pending_unblocked(get_current()))
             return NET_ERR_INTERRUPTED;
-        tcp_wait_for_change(&seen);
+        wait_result_t wr = tcp_wait_for_change_until(&seen, started,
+                                                     timeout_ms);
+        if (wr == WAIT_TIMEOUT)
+            return NET_ERR_TIMEOUT;
+        if (wr == WAIT_INTERRUPTED)
+            return NET_ERR_INTERRUPTED;
     }
 }
 
@@ -4047,7 +4086,12 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
             return NET_ERR_TIMEOUT;
         if (signal_pending_unblocked(get_current()))
             return NET_ERR_INTERRUPTED;
-        tcp_wait_for_change(&seen);
+        wait_result_t wr = tcp_wait_for_change_until(&seen, started,
+                                                     timeout_ms);
+        if (wr == WAIT_TIMEOUT)
+            return NET_ERR_TIMEOUT;
+        if (wr == WAIT_INTERRUPTED)
+            return NET_ERR_INTERRUPTED;
     }
     uint8_t frame[14 + 20 + 20];
     size_t bytes = 0;
@@ -4119,7 +4163,12 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
             }
             if (signal_pending_unblocked(get_current()))
                 return NET_ERR_INTERRUPTED;
-            tcp_wait_for_change(&seen);
+            wait_result_t wr = tcp_wait_for_change_until(&seen, started,
+                                                         timeout_ms);
+            if (wr == WAIT_TIMEOUT)
+                return NET_ERR_TIMEOUT;
+            if (wr == WAIT_INTERRUPTED)
+                return NET_ERR_INTERRUPTED;
         }
     }
     return 0;

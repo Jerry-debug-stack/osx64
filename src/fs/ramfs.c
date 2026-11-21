@@ -257,6 +257,47 @@ fail_free_node:
     return OS_ERR_NO_MEMORY;
 }
 
+static int ramfs_mknod(inode_t *dir, dentry_t *dentry, int mode,
+                       UNUSED uint32_t rdev)
+{
+    if (!dir || !dentry || (mode & S_IFMT) != S_IFIFO)
+        return OS_ERR_UNSUPPORTED;
+    if (strlen(dentry->name) > MAX_NAME)
+        return OS_ERR_TOO_LARGE;
+
+    ramfs_node_t *dir_node = dir->private_data;
+    ramfs_node_t *child_node = ramfs_alloc_node(dir->sb, S_IFIFO |
+                                                (mode & 07777));
+    if (!child_node)
+        return OS_ERR_NO_MEMORY;
+    inode_t *inode = ramfs_new_inode(dir->sb, child_node->mode);
+    if (!inode)
+        goto fail_node;
+
+    ramfs_dirent_t *de = kmalloc(sizeof(*de));
+    if (!de)
+        goto fail_inode;
+    de->name = kstrdup(dentry->name);
+    if (!de->name) {
+        kfree(de);
+        goto fail_inode;
+    }
+    de->ino = child_node->ino;
+
+    ramfs_attach_inode(inode, child_node);
+    spin_lock(&dir_node->lock);
+    list_add_tail(&de->list, &dir_node->dir_entries);
+    spin_unlock(&dir_node->lock);
+    dentry->inode = inode;
+    return 0;
+
+fail_inode:
+    kfree(inode);
+fail_node:
+    ramfs_discard_node(dir->sb, child_node);
+    return OS_ERR_NO_MEMORY;
+}
+
 static int ramfs_symlink(inode_t *dir, dentry_t *dentry, const char *target)
 {
     if (!dir || !dentry || !target || !target[0])
@@ -658,6 +699,7 @@ struct inode_operations ramfs_inode_ops = {
     .lookup = ramfs_lookup,
     .create = ramfs_create,
     .mkdir  = ramfs_mkdir,
+    .mknod  = ramfs_mknod,
     .rmdir  = ramfs_rmdir,
     .unlink = ramfs_unlink,
     .link = ramfs_link,
@@ -784,6 +826,8 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
         ud->d_type = DT_REG;
     else if (S_ISLNK(child_node->mode))
         ud->d_type = DT_LNK;
+    else if (S_ISFIFO(child_node->mode))
+        ud->d_type = DT_FIFO;
     else
         ud->d_type = DT_UNKNOWN;
 

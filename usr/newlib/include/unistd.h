@@ -7,6 +7,11 @@
 int brk(void *addr);
 int getentropy(void *buffer, size_t length);
 int usleep(useconds_t useconds);
+pid_t getpgrp(void);
+int setpgid(pid_t pid, pid_t pgid);
+pid_t setsid(void);
+pid_t getsid(pid_t pid);
+int chroot(const char *path);
 int symlink(const char *target, const char *link_path);
 ssize_t readlink(const char *path, char *buf, size_t size);
 pid_t waitpid(pid_t pid, int *status, int options);

@@ -816,7 +816,7 @@ void init_ahci_mem(void)
 {
     memset(&ahci_mgr, 0, sizeof(ahci_mgr));
     ahci_hba_count = 0;
-    if (irq_event_init(&ahci_mgr.event, 10))
+    if (irq_event_init(&ahci_mgr.event))
         ahci_mgr.poll_fallback = 1;
     else
         ahci_mgr.event_ready = 1;

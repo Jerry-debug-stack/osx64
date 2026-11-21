@@ -96,6 +96,17 @@
 #define OS_SYS_FCHMOD                 91
 #define OS_SYS_UTIMENSAT              92
 #define OS_SYS_FUTIMENS               93
+#define OS_SYS_GET_CPU_TIME           94
+#define OS_SYS_MKNODAT                95
+#define OS_SYS_FCHMODAT               96
+#define OS_SYS_SETSID                 97
+#define OS_SYS_GETSID                 98
+#define OS_SYS_CHROOT                 99
+#define OS_SYS_SLEEP_NS               100
+#define OS_SYS_TIMER_TEST             101
+#define OS_SYS_TIMER_LAZY_TEST         102
+#define OS_SYS_WAIT_TEST               103
+#define OS_SYS_WAIT_WAKE               104
 
 #define OS_SYS_LIMIT                 128
 

@@ -2533,7 +2533,7 @@ static void xhci_hub_maintain_children(xhci_controller_state_t *state,
                 child->failed = 1;
         }
         if (!parent->children[port] && parent->hub_parked[port] &&
-            atomic_64_read(&wall_clock_ticks) >=
+            hpet_time_ns() >=
                 parent->hub_park_retry_after[port] &&
             !xhci_unrecoverable(state)) {
             mutex_lock(&state->io_lock);
@@ -2544,7 +2544,7 @@ static void xhci_hub_maintain_children(xhci_controller_state_t *state,
                 !(status & USB_HUB_PORT_CONNECTION))
                 parent->hub_parked[port] = 0;
             parent->hub_park_retry_after[port] =
-                atomic_64_read(&wall_clock_ticks) + CLOCK_FREQ;
+                hpet_time_ns() + 1000000000ULL;
             mutex_unlock(&state->io_lock);
         }
         if (!parent->children[port] && !parent->hub_parked[port] &&

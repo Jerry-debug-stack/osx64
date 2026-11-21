@@ -19,6 +19,13 @@ int sys_fchmod(int fd, int mode);
 int sys_utimensat(int dirfd, const char *path, const k_timespec_t *times,
                   int flags);
 int sys_futimens(int fd, const k_timespec_t *times);
+int sys_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
+                     uint64_t *child_user_ns, uint64_t *child_sys_ns);
+int sys_mknodat(int dirfd, const char *path, int mode, uint32_t rdev);
+int sys_fchmodat(int dirfd, const char *path, int mode, int flags);
+int sys_setsid(void);
+int sys_getsid(int pid);
+int sys_chroot(const char *path);
 int sys_unlinkat(int dirfd, const char *path, int flags);
 int sys_mkdirat(int dirfd, const char *path, int mode);
 int sys_rmdirat(int dirfd, const char *path);
@@ -64,6 +71,11 @@ int sys_clock_getmonotonic(void *addr);
 int sys_clock_settime(const void *addr);
 int sys_getrandom(void *user, size_t requested);
 int sys_sleep_ms(uint32_t milliseconds);
+int sys_sleep_ns(uint64_t nanoseconds);
+int sys_timer_test(uint64_t nanoseconds, uint32_t signal);
+int sys_timer_lazy_test(uint64_t nanoseconds);
+int sys_wait_test(uint64_t nanoseconds);
+int sys_wait_test_wake(void);
 int sys_pipe(int pipe[2]);
 int sys_fstat(int fd, stat_t *stat);
 int sys_brk(uint64_t new_break);
@@ -174,6 +186,29 @@ static int user_fstatat(int dirfd, const char *path, stat_t *stat, int flags)
     return ret;
 }
 
+static int user_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
+                             uint64_t *child_user_ns, uint64_t *child_sys_ns)
+{
+    if (!user_buffer_accessible(get_current()->cr3, self_user_ns,
+                                sizeof(*self_user_ns), true) ||
+        !user_buffer_accessible(get_current()->cr3, self_sys_ns,
+                                sizeof(*self_sys_ns), true) ||
+        !user_buffer_accessible(get_current()->cr3, child_user_ns,
+                                sizeof(*child_user_ns), true) ||
+        !user_buffer_accessible(get_current()->cr3, child_sys_ns,
+                                sizeof(*child_sys_ns), true))
+        return OS_ERR_BAD_ADDRESS;
+    uint64_t self_user, self_sys, child_user, child_sys;
+    int ret = sys_get_cpu_time(&self_user, &self_sys, &child_user, &child_sys);
+    if (ret < 0)
+        return ret;
+    *self_user_ns = self_user;
+    *self_sys_ns = self_sys;
+    *child_user_ns = child_user;
+    *child_sys_ns = child_sys;
+    return 0;
+}
+
 static int user_utimensat(int dirfd, const char *path,
                           const k_timespec_t times[2], int flags)
 {
@@ -212,6 +247,39 @@ static int user_futimens(int fd, const k_timespec_t times[2])
         kernel_times[1].nsec = times[1].nsec;
     }
     return sys_futimens(fd, times ? kernel_times : NULL);
+}
+
+static int user_fchmodat(int dirfd, const char *path, int mode, int flags)
+{
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
+    if (!snapshot)
+        return error;
+    int ret = sys_fchmodat(dirfd, snapshot, mode, flags);
+    kfree(snapshot);
+    return ret;
+}
+
+static int user_chroot(const char *path)
+{
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
+    if (!snapshot)
+        return error;
+    int ret = sys_chroot(snapshot);
+    kfree(snapshot);
+    return ret;
+}
+
+static int user_mknodat(int dirfd, const char *path, int mode, uint32_t rdev)
+{
+    int error;
+    char *snapshot = user_path_snapshot(path, &error);
+    if (!snapshot)
+        return error;
+    int ret = sys_mknodat(dirfd, snapshot, mode, rdev);
+    kfree(snapshot);
+    return ret;
 }
 
 static int user_fchmod(int fd, int mode)
@@ -584,6 +652,12 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_FCHMOD] = user_fchmod,
     [OS_SYS_UTIMENSAT] = user_utimensat,
     [OS_SYS_FUTIMENS] = user_futimens,
+    [OS_SYS_GET_CPU_TIME] = user_get_cpu_time,
+    [OS_SYS_MKNODAT] = user_mknodat,
+    [OS_SYS_FCHMODAT] = user_fchmodat,
+    [OS_SYS_SETSID] = sys_setsid,
+    [OS_SYS_GETSID] = sys_getsid,
+    [OS_SYS_CHROOT] = user_chroot,
     [OS_SYS_LINKAT] = user_linkat,
     [OS_SYS_SYMLINKAT] = user_symlinkat,
     [OS_SYS_READLINKAT] = user_readlinkat,
@@ -623,6 +697,11 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_NET_SET_CONFIG] = net_set_config,
     [OS_SYS_NET_PROBE_ADDRESS] = net_probe_address,
     [OS_SYS_SLEEP_MS] = sys_sleep_ms,
+    [OS_SYS_SLEEP_NS] = sys_sleep_ns,
+    [OS_SYS_TIMER_TEST] = sys_timer_test,
+    [OS_SYS_TIMER_LAZY_TEST] = sys_timer_lazy_test,
+    [OS_SYS_WAIT_TEST] = sys_wait_test,
+    [OS_SYS_WAIT_WAKE] = sys_wait_test_wake,
     [OS_SYS_TCP_CONNECT] = net_tcp_connect,
     [OS_SYS_TCP_SEND] = net_tcp_send,
     [OS_SYS_TCP_RECV] = net_tcp_recv,

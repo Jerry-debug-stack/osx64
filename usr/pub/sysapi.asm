@@ -28,6 +28,12 @@ global __os_sys_faccessat
 global __os_sys_readlinkat
 global __os_sys_fchmod
 global __os_sys_futimens
+global __os_sys_get_cpu_time
+global __os_sys_mknodat
+global __os_sys_fchmodat
+global __os_sys_setsid
+global __os_sys_getsid
+global __os_sys_chroot
 global __os_sys_utimensat
 global __os_sys_symlinkat
 global __os_sys_linkat
@@ -72,6 +78,11 @@ global __os_sys_net_get_info
 global __os_sys_net_set_config
 global __os_sys_net_probe_address
 global __os_sys_sleep_ms
+global __os_sys_sleep_ns
+global __os_sys_timer_test
+global __os_sys_timer_lazy_test
+global __os_sys_wait_test
+global __os_sys_wait_wake
 global __os_sys_tcp_connect
 global __os_sys_tcp_send
 global __os_sys_tcp_recv
@@ -323,6 +334,36 @@ section .text
         int 0x80
         ret
 
+    __os_sys_get_cpu_time:
+        mov rax,OS_SYS_GET_CPU_TIME
+        int 0x80
+        ret
+
+    __os_sys_mknodat:
+        mov rax,OS_SYS_MKNODAT
+        int 0x80
+        ret
+
+    __os_sys_fchmodat:
+        mov rax,OS_SYS_FCHMODAT
+        int 0x80
+        ret
+
+    __os_sys_setsid:
+        mov rax,OS_SYS_SETSID
+        int 0x80
+        ret
+
+    __os_sys_getsid:
+        mov rax,OS_SYS_GETSID
+        int 0x80
+        ret
+
+    __os_sys_chroot:
+        mov rax,OS_SYS_CHROOT
+        int 0x80
+        ret
+
     __os_sys_exit:
         mov rax,OS_SYS_EXIT
         int 0x80
@@ -513,6 +554,11 @@ section .text
         int 0x80
         ret
 
+    __os_sys_sleep_ns:
+        mov rax,OS_SYS_SLEEP_NS
+        int 0x80
+        ret
+
     __os_sys_tcp_connect:
         mov rax,OS_SYS_TCP_CONNECT
         int 0x80
@@ -560,5 +606,25 @@ section .text
 
     __os_sys_tcp_send_urgent:
         mov rax,OS_SYS_TCP_SEND_URGENT
+        int 0x80
+        ret
+
+    __os_sys_timer_test:
+        mov rax,OS_SYS_TIMER_TEST
+        int 0x80
+        ret
+
+    __os_sys_timer_lazy_test:
+        mov rax,OS_SYS_TIMER_LAZY_TEST
+        int 0x80
+        ret
+
+    __os_sys_wait_test:
+        mov rax,OS_SYS_WAIT_TEST
+        int 0x80
+        ret
+
+    __os_sys_wait_wake:
+        mov rax,OS_SYS_WAIT_WAKE
         int 0x80
         ret

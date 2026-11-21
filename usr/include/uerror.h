@@ -48,6 +48,9 @@ enum os_error {
     OS_ERR_TOO_MANY_LINKS = -136,
     OS_ERR_NOT_PERMITTED = -137,
     OS_ERR_ACCESS = -139,
+    OS_ERR_NO_DEVICE = -140,
+    OS_ERR_SPIPE = -141,
+    OS_ERR_NO_PROCESS = -142,
     OS_ERR_SYMLINK_LOOP = -138,
 };
 

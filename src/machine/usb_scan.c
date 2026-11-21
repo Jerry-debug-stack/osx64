@@ -36,9 +36,9 @@ void usb_scan_finished(enum usb_scan_host host, uint64_t generation)
 
 static int usb_scan_wait(enum usb_scan_host host, uint64_t generation)
 {
-    uint64_t start = atomic_64_read(&wall_clock_ticks);
+    uint64_t start = hpet_time_ns();
     while (__atomic_load_n(&finished[host], __ATOMIC_ACQUIRE) < generation) {
-        if (atomic_64_read(&wall_clock_ticks) - start >= 30 * CLOCK_FREQ)
+        if (hpet_time_ns() - start >= 30 * 1000000000ULL)
             return OS_ERR_TIMEOUT;
         sys_yield();
     }
@@ -107,14 +107,14 @@ int usb_unplug_request(uint64_t disk_id)
         unplug_result[host] = USB_UNPLUG_NOT_FOUND;
     __atomic_store_n(&unplug_requested, generation, __ATOMIC_RELEASE);
 
-    uint64_t start = atomic_64_read(&wall_clock_ticks);
+    uint64_t start = hpet_time_ns();
     for (;;) {
         int waiting = 0;
         for (int host = 0; host < USB_SCAN_HOST_COUNT; host++)
             waiting |= __atomic_load_n(&unplug_done[host],
                                         __ATOMIC_ACQUIRE) < generation;
         if (!waiting) break;
-        if (atomic_64_read(&wall_clock_ticks) - start >= 30 * CLOCK_FREQ) {
+        if (hpet_time_ns() - start >= 30 * 1000000000ULL) {
             mutex_unlock(&unplug_lock);
             return OS_ERR_TIMEOUT;
         }

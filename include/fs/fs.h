@@ -26,6 +26,7 @@ typedef struct inode {
     struct inode_operations *inode_ops;
     bool                deleting;      // unlink后
     void               *private_data;
+    void               *fifo_data;
     /* ========== 两锁模型 ========== */
     /*
      * 1 结构锁（保护 size / truncate / setattr）
@@ -91,6 +92,8 @@ typedef struct file {
     uint64_t        pos;
     atomic_t        refcount;
     int             flags;
+    bool            backend_open_pending;
+    bool            fifo_counted;
     mutex_t         lock;
 } file_t;
 
@@ -148,6 +151,8 @@ typedef struct inode_operations {
     int (*symlink)(struct inode *dir, struct dentry *dentry, const char *target);
     ssize_t (*readlink)(struct inode *inode, char *buf, size_t size);
     int (*mkdir)(struct inode *dir, struct dentry *dentry, int mode);
+    int (*mknod)(struct inode *dir, struct dentry *dentry, int mode,
+                 uint32_t rdev);
     int (*rmdir)(struct inode *dir, struct dentry *dentry);
     int (*delete)(struct inode *dir);
     int (*rename)(struct inode *old_dir, struct dentry *old_dentry,struct inode *new_dir, const char *new_name);
@@ -263,6 +268,8 @@ int sys_open(const char *path, int flags, int mode);
 int sys_openat(int dirfd, const char *path, int flags, int mode);
 int sys_fstatat(int dirfd, const char *path, stat_t *stat, int flags);
 int sys_fchmod(int fd, int mode);
+int sys_mknodat(int dirfd, const char *path, int mode, uint32_t rdev);
+int sys_mknod(const char *path, int mode, uint32_t rdev);
 int sys_utimensat(int dirfd, const char *path, const k_timespec_t *times,
                   int flags);
 int sys_futimens(int fd, const k_timespec_t *times);

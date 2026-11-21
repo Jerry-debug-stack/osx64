@@ -1,51 +1,94 @@
 #include "lib/safelist.h"
 #include "lib/io.h"
 #include "task.h"
+#include "machine/cpu.h"
 
-/* ====================== 自旋锁实现 ====================== */
+/* ====================== 锁和调度安全点 ====================== */
 
-extern bool multi_core_start;
+extern GLOBAL_CPU *cpus;
 
-/* 自旋锁初始化 */
 void spin_lock_init(spinlock_t *lock)
 {
     lock->lock = 0;
+    lock->saved_flags = 0;
 }
 
-/* 获取自旋锁（忙等待） */
+/* IRQ-safe spinlock.  The lock itself records the caller's IF so nested
+ * irqsave-style locks restore the correct state. */
 void spin_lock(spinlock_t *lock)
 {
-    if (__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE))
-        preempt_disable();
-    while (atomic_compare_exchange(&lock->lock,0,1) == 1) {
+    uint64_t flags = io_cli();
+    while (atomic_compare_exchange(&lock->lock, 0, 1) == 1)
         __asm__ __volatile__("pause");
-    }
+    lock->saved_flags = flags;
     __sync_synchronize();
 }
 
-/* 释放自旋锁 */
 void spin_unlock(spinlock_t *lock)
 {
-    /* 内存屏障 */
+    uint64_t flags = lock->saved_flags;
     __sync_synchronize();
-    /* 原子释放 */
     __sync_lock_release(&lock->lock);
-    if (__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE))
-        preempt_enable();
+    io_set_intr((uint8_t)(flags & 1));
 }
 
-/* 尝试获取自旋锁（非阻塞） */
 int spin_trylock(spinlock_t *lock)
 {
-    if (__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE))
-        preempt_disable();
-    if (atomic_compare_exchange(&lock->lock,0,1) == 0) {
+    uint64_t flags = io_cli();
+    if (atomic_compare_exchange(&lock->lock, 0, 1) == 0) {
+        lock->saved_flags = flags;
         __sync_synchronize();
         return 1;
     }
-    if (__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE))
-        preempt_enable();
+    io_set_intr((uint8_t)(flags & 1));
     return 0;
+}
+
+/* Preemption-only spinlock: interrupts remain enabled.  A timer IRQ may
+ * interrupt the critical section and set CPU_ITEM.need_yield, but must not
+ * schedule.  The outermost unlock consumes need_yield under cli. */
+void spin_lock_preempt(spinlock_t *lock)
+{
+    pcb_t *current = get_current();
+    __atomic_fetch_add(&current->preempt_num, 1, __ATOMIC_ACQ_REL);
+    while (atomic_compare_exchange(&lock->lock, 0, 1) == 1)
+        __asm__ __volatile__("pause");
+    __sync_synchronize();
+}
+
+static void schedule_from_preempt_point(pcb_t *current, CPU_ITEM *cpu)
+{
+    if (current == cpu->idle) {
+        schedule();
+        return;
+    }
+
+    /* The interrupted task is still RUNNING.  It must be put on the ready
+     * queue before the scheduler switches away from it; otherwise the task
+     * remains RUNNING but is no longer reachable by any CPU. */
+    spin_lock(&cpu->ready_list.lock);
+    if (current->ready_list_item.next == &current->ready_list_item) {
+        current->state = TASK_STATE_READY;
+        list_add_tail(&current->ready_list_item, &cpu->ready_list.list);
+        cpu->total_ready_num++;
+    }
+    __schedule_locked(0);
+}
+
+void spin_unlock_preempt(spinlock_t *lock)
+{
+    pcb_t *current = get_current();
+    CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
+
+    __sync_synchronize();
+    __sync_lock_release(&lock->lock);
+
+    uint8_t intr = io_cli();
+    if (__atomic_sub_fetch(&current->preempt_num, 1, __ATOMIC_ACQ_REL) == 0 &&
+        __atomic_exchange_n(&cpu->need_yield, 0, __ATOMIC_ACQ_REL)) {
+        schedule_from_preempt_point(current, cpu);
+    }
+    io_set_intr(intr);
 }
 
 /* ====================== 互斥锁实现 ====================== */
@@ -67,21 +110,22 @@ void mutex_init(mutex_t *lock)
 /* 获取互斥锁（可能睡眠） */
 void mutex_lock(mutex_t *lock)
 {
+    uint8_t entry_intr = io_cli();
     for (;;) {
         spin_lock(&lock->queue_lock);
         if (__sync_bool_compare_and_swap(&lock->locked, 0, 1)) {
             spin_unlock(&lock->queue_lock);
+            io_set_intr(entry_intr);
             return;
         }
 
         wait_queue_entry_t wait;
         wait.task = get_current();
         INIT_LIST_HEAD(&wait.list);
-        uint8_t intr = io_cli();
         list_add_tail(&wait.list, &lock->wait_queue);
         wait.task->state = TASK_STATE_SLEEP_NOT_INTR_ABLE;
         __schedule_other_locked(&lock->queue_lock);
-        io_set_intr(intr);
+        io_set_intr(entry_intr);
 
         // 正常唤醒时节点已摘除；意外唤醒时也不能留下栈上的等待节点。
         spin_lock(&lock->queue_lock);

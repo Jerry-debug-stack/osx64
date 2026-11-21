@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include "lib/my_list.h"
 #include "lib/safelist.h"
+#include "lib/timer_types.h"
 #include "lib/wait_queue.h"
 #include "uterminal.h"
 #include "unet.h"
@@ -48,6 +49,15 @@ enum task_state{
     TASK_DEAD
 };
 
+typedef struct wait_ctx {
+    timer_t timer;              /* TIMER_WAIT */
+    list_head_t expired_item;
+    wait_queue_t *wq;
+    uint32_t refs;
+    volatile uint8_t timed_out;
+    volatile uint8_t timer_done;
+} wait_ctx_t;
+
 typedef struct pcb
 {
     /* 直接通过与运算就可以解决问题 */
@@ -58,7 +68,9 @@ typedef struct pcb
     bool is_ker;
     uint64_t cr3;
     uint64_t user_brk;
-    int ticks;
+    timer_t sched_timer;
+    uint64_t slice_remaining_ns;
+    bool sched_timer_queued;
     uint32_t cpuid;
     list_head_t all_list;
     /* parent relationship */
@@ -70,7 +82,8 @@ typedef struct pcb
     list_head_t child_list_item;
     list_head_t wait_list_item;
     wait_queue_t wait_queue;
-    int preempt_count;
+    wait_ctx_t io_wait;
+    uint32_t preempt_num;
     uint64_t io_wakeup_stamp;
     uint8_t io_wakeup_sampled;
     /* 定时器 */
@@ -84,10 +97,22 @@ typedef struct pcb
     signal_handler_t sig_handlers[32];
     uintptr_t sig_restorer;
     int pgid;
+    int sid;
+    /* Raw HPET CPU accounting; converted to nanoseconds only at read time. */
+    uint64_t cpu_hpet_ticks;
+    uint64_t child_cpu_hpet_ticks;
+    uint64_t child_sys_hpet_ticks;
+    uint64_t run_start_hpet;
+    uint64_t sys_hpet_ticks;
+    uint64_t syscall_run_start_hpet;
+    bool in_syscall;
     wait_queue_t *interrupt_wait_queue;
     /* 文件系统 */
     fd_entry_t fds[NR_OPEN_DEFAULT];
     struct dentry *cwd;
+    struct dentry *root;
+    uint64_t user_gs_base;
+    uint64_t user_fs_base;
     struct pty_pair *tty_restore_pair;
     termios_t tty_restore_settings;
     uint64_t tty_restore_version;
@@ -140,8 +165,14 @@ void task_check_termination(void);
 uintptr_t sys_signal_action(int signum, uintptr_t handler, uintptr_t restorer);
 int sys_kill(int pid, int signum);
 int sys_getpid(void);
+int sys_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
+                     uint64_t *child_user_ns, uint64_t *child_sys_ns);
+void syscall_account_enter(void);
+void syscall_account_exit(void);
 int sys_getpgrp(void);
 int sys_setpgid(int pid, int pgid);
+int sys_setsid(void);
+int sys_getsid(int pid);
 void signal_dispatch_on_return(registers_t *regs);
 int sys_signal_return(registers_t *regs);
 bool signal_pending_unblocked(pcb_t *task);
@@ -157,14 +188,6 @@ void task_switch_complete_exit(pcb_t *old);
 void __schedule_locked(uint8_t intr);
 void __schedule_other_locked(spinlock_t *wq_lock);
 void sys_yield(void);
-static inline void preempt_disable(void) {
-    pcb_t *current = get_current();
-    __atomic_fetch_add(&current->preempt_count, 1, __ATOMIC_RELAXED);
-}
-static inline void preempt_enable(void) {
-    pcb_t *current = get_current();
-    __atomic_fetch_sub(&current->preempt_count, 1, __ATOMIC_RELAXED);
-}
 
 int sys_execv(const char* path, char* const argv[]);
 int sys_execve(const char* path, char* const argv[], char* const envp[]);

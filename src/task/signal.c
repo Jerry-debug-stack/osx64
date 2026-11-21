@@ -114,10 +114,16 @@ void signal_wake_sleepers(void)
         wait_queue_t *wq = task->interrupt_wait_queue;
         if (!wq || !signal_pending_unblocked(task)) continue;
         if (!spin_trylock(&wq->lock)) { retry = true; continue; }
-        if (task->state == TASK_STATE_SLEEP_INTERRUPTABLE &&
-            !try_put_to_ready_list_first_irq(task))
-            retry = true;
+        bool woke = false;
+        if (task->state == TASK_STATE_SLEEP_INTERRUPTABLE) {
+            if (!try_put_to_ready_list_first_irq(task))
+                retry = true;
+            else
+                woke = true;
+        }
         spin_unlock(&wq->lock);
+        if (woke)
+            task_wakeup_notify(task->cpuid, false);
     }
     spin_unlock(&task_manager.all_list.lock);
     if (retry)
@@ -201,6 +207,39 @@ int sys_getppid(void)
 int sys_getpgrp(void)
 {
     return __atomic_load_n(&get_current()->pgid, __ATOMIC_ACQUIRE);
+}
+
+int sys_setsid(void)
+{
+    pcb_t *current = get_current();
+    if (current->is_ker)
+        return OS_ERR_INVALID;
+    if (current->pid == current->pgid)
+        return OS_ERR_NOT_PERMITTED;
+    current->sid = current->pid;
+    current->pgid = current->pid;
+    return current->sid;
+}
+
+int sys_getsid(int pid)
+{
+    pcb_t *current = get_current();
+    if (pid == 0)
+        return current->sid;
+    if (pid < 0)
+        return OS_ERR_INVALID;
+    int sid = OS_ERR_NO_PROCESS;
+    spin_lock(&task_manager.all_list.lock);
+    list_head_t *pos;
+    list_for_each(pos, &task_manager.all_list.list) {
+        pcb_t *task = container_of(pos, pcb_t, all_list);
+        if (task->pid == pid) {
+            sid = __atomic_load_n(&task->sid, __ATOMIC_ACQUIRE);
+            break;
+        }
+    }
+    spin_unlock(&task_manager.all_list.lock);
+    return sid;
 }
 
 int sys_setpgid(int pid, int pgid)
