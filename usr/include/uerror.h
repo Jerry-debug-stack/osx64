@@ -42,6 +42,9 @@ enum os_error {
     OS_ERR_SERVICE_FAILED = -132,
     OS_ERR_DNS_NO_ANSWER = -133,
     OS_ERR_DNS_NO_SERVER = -134,
+    /* The remote application replied with a valid protocol-level rejection.
+     * Its HTTP status or TFTP ERROR code is reported separately by the tool. */
+    OS_ERR_REMOTE_REJECTED = -135,
 };
 
 #endif

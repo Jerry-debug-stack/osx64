@@ -5,6 +5,7 @@
 #include "math.h"
 #include "uctype.h"
 #include "uio.h"
+#include "uerror.h"
 
 #include <stdarg.h> // 可变参数支持
 
@@ -531,7 +532,7 @@ int sscanf(const char *str, const char *fmt, ...) {
 static int u_vprintf_fd(int fd, const char *fmt, va_list args)
 {
     if (!fmt)
-        return -1;
+        return OS_ERR_INVALID;
     char local[1024];
     char *buf = local;
     uint32_t capacity = sizeof(local);
@@ -545,13 +546,13 @@ static int u_vprintf_fd(int fd, const char *fmt, va_list args)
             break;
         if (capacity > INT32_MAX / 2) {
             if (buf != local) free(buf);
-            return -1;
+            return OS_ERR_TOO_LARGE;
         }
         uint32_t next_capacity = capacity * 2;
         char *larger = malloc(next_capacity);
         if (!larger) {
             if (buf != local) free(buf);
-            return -1;
+            return OS_ERR_NO_MEMORY;
         }
         if (buf != local) free(buf);
         buf = larger;
@@ -559,7 +560,9 @@ static int u_vprintf_fd(int fd, const char *fmt, va_list args)
     }
     ssize_t result = u_write_all(fd, buf, written);
     if (buf != local) free(buf);
-    return result == (ssize_t)written ? (int)written : -1;
+    if (result < 0)
+        return (int)result;
+    return result == (ssize_t)written ? (int)written : OS_ERR_IO;
 }
 
 int dprintf(int fd, const char *fmt, ...)

@@ -47,3 +47,4 @@ $(eval $(call package_file,usr/ssh/vendor/tinyssh/LICENSE.md,os/licenses/tinyssh
 $(eval $(call package_file,usr/ssh/vendor/tinyssh/cryptoint/LICENSE,os/licenses/cryptoint-LICENSE,ssh))
 $(eval $(call package_file,usr/ssh/sshd.service,os/etc/services/system/sshd.service,ssh))
 SERVICE_UNITS += sshd
+BOOT_SERVICES += sshd

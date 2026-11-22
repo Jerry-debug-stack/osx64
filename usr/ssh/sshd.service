@@ -1,3 +1,4 @@
 Exec=sshd
 Type=simple
-Restart=no
+After=system:netmanager
+Restart=on-failure

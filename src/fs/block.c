@@ -239,34 +239,40 @@ int block_flush_disk(block_device_t *disk)
 
 int block_flush_all(void)
 {
-    block_device_t *disks[BLOCK_DEV_MAX];
-    size_t count = 0;
+    /* Device IDs increase monotonically. Take a bounded snapshot of the ID
+     * space, then pin one disk at a time so flushing never holds VFS locks.
+     * Removal may race us; an offline disk reports failure, and we continue. */
+    uint64_t stop_id = __atomic_load_n(&block_mgr.global_block_id,
+                                       __ATOMIC_ACQUIRE);
+    uint64_t next_id = 0;
     int result = 0;
 
-    /* Registration and removal hold these locks. Keep references while
-     * issuing commands without the VFS locks: a USB worker may need them. */
-    write_lock(&vfs_mgr.mount_lock);
-    write_lock(&vfs_mgr.namespace_lock);
-    spin_lock(&block_mgr.device_list.lock);
-    list_head_t *pos;
-    list_for_each(pos, &block_mgr.device_list.list) {
-        if (count == BLOCK_DEV_MAX) {
-            result = -1;
-            break;
+    while (next_id < stop_id) {
+        block_device_t *disk = NULL;
+        write_lock(&vfs_mgr.mount_lock);
+        write_lock(&vfs_mgr.namespace_lock);
+        spin_lock(&block_mgr.device_list.lock);
+        list_head_t *pos;
+        list_for_each(pos, &block_mgr.device_list.list) {
+            real_device_t *real = container_of(pos, real_device_t,
+                                               device_list_item);
+            block_device_t *candidate = &real->device;
+            if (candidate->id >= next_id && candidate->id < stop_id &&
+                (!disk || candidate->id < disk->id))
+                disk = candidate;
         }
-        real_device_t *real = container_of(pos, real_device_t, device_list_item);
-        disks[count] = &real->device;
-        block_get(disks[count]);
-        count++;
-    }
-    spin_unlock(&block_mgr.device_list.lock);
-    write_unlock(&vfs_mgr.namespace_lock);
-    write_unlock(&vfs_mgr.mount_lock);
+        if (disk)
+            block_get(disk);
+        spin_unlock(&block_mgr.device_list.lock);
+        write_unlock(&vfs_mgr.namespace_lock);
+        write_unlock(&vfs_mgr.mount_lock);
 
-    for (size_t i = 0; i < count; i++) {
-        if (block_flush_disk(disks[i]) != 0)
-            result = -1;
-        block_put(disks[i]);
+        if (!disk)
+            break;
+        next_id = disk->id + 1;
+        if (block_flush_disk(disk) < 0)
+            result = OS_ERR_IO;
+        block_put(disk);
     }
     return result;
 }

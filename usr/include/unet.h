@@ -33,8 +33,9 @@ typedef struct udp_peer {
  * every matching socket; unicast flows choose one socket by peer hash.
  * IPv4 multicast is not yet supported. */
 #define UDP_OPEN_REUSE 1U
-/* ping has two additional results: no reply before its deadline, and a
- * failure to enqueue the echo request. */
+/* ping has a distinct no-reply result. The send-failure alias remains for
+ * callers that need to name generic I/O failure; current transmit paths
+ * report UNAVAILABLE or AGAIN when the source is known. */
 #define NET_PING_ERR_NO_REPLY OS_ERR_NO_REPLY
 #define NET_PING_ERR_SEND OS_ERR_IO
 #define NET_PING_ERR_UNAVAILABLE OS_ERR_UNAVAILABLE
@@ -76,6 +77,10 @@ typedef struct net_tcp_status {
     uint8_t peer_eof;
     uint8_t connection_closed;
     uint8_t failure_reason;
+    /* Last OS_ERR_* from a background data send; zero if none. A later peer
+     * error can supersede failure_reason without erasing this observation.
+     * OS_ERR_AGAIN here describes TX contention, not a retryable connection. */
+    int32_t local_error;
 } net_tcp_status_t;
 
 #define NET_TCP_FAIL_NONE 0

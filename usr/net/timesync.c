@@ -14,6 +14,20 @@
 #define NTP_MAX_UNIX 4102444800ULL /* 2100-01-01 */
 #define SERVER_FILE "/root/etc/time/server"
 #define STATUS_FILE "/run/timesync.status"
+#define RTC_SYNC_FILE "/sys/time/rtc_sync"
+
+/* The network clock may be correct even if persisting it to RTC fails. */
+enum sync_result { SYNC_NETWORK_FAILED = -1, SYNC_COMPLETE = 0,
+                   SYNC_RTC_FAILED = 1 };
+
+static int sync_rtc(void)
+{
+    int fd = open(RTC_SYNC_FILE, O_WRONLY, 0);
+    if (fd < 0) return -1;
+    ssize_t written = write(fd, "1\n", 2);
+    int closed = close(fd);
+    return written == 2 && closed == 0 ? 0 : -1;
+}
 
 static void publish_status(const char *state, const char *server,
                            uint64_t epoch)
@@ -159,13 +173,20 @@ static int synchronized_once(const char *server, int daemon)
         .tv_nsec = ((uint64_t)corrected % 1000) * 1000000,
     };
     if (clock_settime(&set)) return -1;
-    if (daemon) publish_status("synchronized", server, set.tv_sec);
+    int rtc_result = sync_rtc();
+    if (daemon)
+        publish_status(rtc_result ? "rtc-write-failed" : "synchronized",
+                       server, set.tv_sec);
     printf("timesync: %u.%u.%u.%u:%u, clock moved %lu ms %s\n",
            address >> 24, (address >> 16) & 255,
            (address >> 8) & 255, address & 255, port,
            (uint64_t)(offset < 0 ? -offset : offset),
            offset < 0 ? "backward" : "forward");
-    return 0;
+    if (rtc_result) {
+        dprintf(2, "timesync: system clock set, RTC writeback failed\n");
+        return SYNC_RTC_FAILED;
+    }
+    return SYNC_COMPLETE;
 fail:
     close(fd);
     return -1;
@@ -190,19 +211,21 @@ int main(char *argv[])
     }
     const char *server = argument ? argument : configured;
     if (!daemon) {
-        if (synchronized_once(server, 0)) {
+        int result = synchronized_once(server, 0);
+        if (result == SYNC_NETWORK_FAILED) {
             printf("timesync: no valid reply from %s\n", server);
             return 1;
         }
-        return 0;
+        return result == SYNC_COMPLETE ? 0 : 1;
     }
     for (;;) {
         if (!argument && configured_server(configured)) configured[0] = 0;
         int result = *server ? synchronized_once(server, 1) : -1;
-        if (result) {
+        if (result == SYNC_NETWORK_FAILED) {
             publish_status("waiting", server, time());
             printf("timesync: waiting for valid reply from %s\n", server);
         }
-        if (sleep_ms(result ? NTP_RETRY_MS : NTP_SUCCESS_MS)) return 0;
+        if (sleep_ms(result == SYNC_COMPLETE ? NTP_SUCCESS_MS : NTP_RETRY_MS))
+            return 0;
     }
 }

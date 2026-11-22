@@ -96,6 +96,16 @@ char *strchr(const char *s, int c) {
     return (void *)0;
 }
 
+char *strstr(const char *haystack, const char *needle)
+{
+    if (!*needle) return (char *)haystack;
+    size_t length = strlen(needle);
+    for (; *haystack; haystack++)
+        if (*haystack == *needle && !strncmp(haystack, needle, length))
+            return (char *)haystack;
+    return (void *)0;
+}
+
 char *strrchr(const char *s, int c) {
     const char *last = (void*)0;
     char ch = (char)c;

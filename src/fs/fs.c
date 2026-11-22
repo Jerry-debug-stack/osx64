@@ -740,9 +740,15 @@ int sys_umount(const char *target_path)
     if (flush_disk) {
         ret = block_flush_disk(flush_disk);
         block_put(flush_disk);
-        if (ret < 0)
-            wb_printf("[ VFS   ] filesystem unmounted, device cache flush failed\n");
-        return ret == OS_ERR_UNCLASSIFIED ? OS_ERR_IO : ret;
+        if (ret < 0) {
+            if (ret == OS_ERR_UNCLASSIFIED)
+                ret = OS_ERR_IO;
+            wb_printf("[ VFS   ] filesystem unmounted, device cache flush failed (%d)\n", ret);
+            /* Positive magnitude preserves the error while distinguishing
+             * a completed unmount from a failure before detachment. */
+            return -ret;
+        }
+        return ret;
     }
     return 0;
 

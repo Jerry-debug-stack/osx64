@@ -7,6 +7,9 @@
 #include "archive.h"
 
 #define SOURCE_ROOT "/run/os"
+#define DISK_ROOT "/root/os"
+#define NEXT_ROOT RELEASE_META "/install-next"
+#define PREVIOUS_ROOT RELEASE_META "/install-previous"
 #define COPY_DEPTH_MAX 16
 
 static int path_join(char *out, size_t capacity, const char *base,
@@ -314,6 +317,64 @@ static int install(void)
 
 static int remove_tree(const char *path, unsigned depth);
 
+static int absent(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_NOFOLLOW, 0);
+    if (fd >= 0) { close(fd); return 0; }
+    return fd == OS_ERR_NOT_FOUND;
+}
+
+/* Keep the disk layout at /root/os. The old tree exists only during the
+ * directory switch, so a failed second rename can restore it immediately. */
+static int install_root(void)
+{
+    const char *root = getenv("OS_ROOT");
+    if (!root || strcmp(root, SOURCE_ROOT) != 0 ||
+        !regular_file(SOURCE_ROOT "/bin/bash")) {
+        dprintf(2, "osctl: install-root requires a PXE RAM user bundle\n");
+        return -1;
+    }
+    if (ensure_meta() != 0) {
+        dprintf(2, "osctl: cannot prepare %s\n", RELEASE_META);
+        return -1;
+    }
+    if (!absent(NEXT_ROOT) || !absent(PREVIOUS_ROOT)) {
+        dprintf(2, "osctl: staged or previous root already exists\n");
+        return -1;
+    }
+    printf("osctl: copying %s to %s\n", SOURCE_ROOT, NEXT_ROOT);
+    if (copy_tree(SOURCE_ROOT, NEXT_ROOT, 0) != 0 || sync() != 0 ||
+        !regular_file(NEXT_ROOT "/bin/bash")) {
+        dprintf(2, "osctl: copy failed; disk root unchanged\n");
+        if (!absent(NEXT_ROOT) && remove_tree(NEXT_ROOT, 0) != 0)
+            dprintf(2, "osctl: incomplete %s needs removal\n", NEXT_ROOT);
+        return -1;
+    }
+    if (rename(DISK_ROOT, PREVIOUS_ROOT) != 0) {
+        dprintf(2, "osctl: cannot move current disk root\n");
+        (void)remove_tree(NEXT_ROOT, 0);
+        return -1;
+    }
+    if (rename(NEXT_ROOT, DISK_ROOT) != 0) {
+        dprintf(2, "osctl: cannot activate new root\n");
+        if (rename(PREVIOUS_ROOT, DISK_ROOT) != 0)
+            dprintf(2, "osctl: restore %s manually from %s\n",
+                    DISK_ROOT, PREVIOUS_ROOT);
+        (void)remove_tree(NEXT_ROOT, 0);
+        return -1;
+    }
+    if (sync() != 0) {
+        dprintf(2, "osctl: new root active, sync failed; old root retained\n");
+        return -1;
+    }
+    if (remove_tree(PREVIOUS_ROOT, 0) != 0 || sync() != 0) {
+        dprintf(2, "osctl: new root active, old root cleanup failed\n");
+        return -1;
+    }
+    printf("osctl: installed %s\n", DISK_ROOT);
+    return 0;
+}
+
 static int install_archive(const char *source)
 {
     if (archive_process(source, NULL, 0) != 0) {
@@ -503,13 +564,15 @@ static int remove_release(const char *id)
 int main(char *argv[])
 {
     if (!argv || !argv[0]) {
-        dprintf(2, "usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
+        dprintf(2, "usage: osctl list | status | install | install-root | install-archive FILE | use ID | rollback | remove ID\n");
         exit(2);
     }
     int result = -1;
     if (strcmp(argv[0], "list") == 0 && !argv[1]) result = list();
     else if (strcmp(argv[0], "status") == 0 && !argv[1]) result = status();
     else if (strcmp(argv[0], "install") == 0 && !argv[1]) result = install();
+    else if (strcmp(argv[0], "install-root") == 0 && !argv[1])
+        result = install_root();
     else if (strcmp(argv[0], "install-archive") == 0 && argv[1] && !argv[2])
         result = install_archive(argv[1]);
     else if (strcmp(argv[0], "use") == 0 && argv[1] && !argv[2])
@@ -519,7 +582,7 @@ int main(char *argv[])
     else if (strcmp(argv[0], "remove") == 0 && argv[1] && !argv[2])
         result = remove_release(argv[1]);
     else {
-        dprintf(2, "usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
+        dprintf(2, "usage: osctl list | status | install | install-root | install-archive FILE | use ID | rollback | remove ID\n");
         exit(2);
     }
     if (result != 0) dprintf(2, "osctl: operation failed\n");

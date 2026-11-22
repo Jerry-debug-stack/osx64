@@ -6,7 +6,6 @@
 #include "lib/safelist.h"
 #include "lib/atomic.h"
 
-#define BLOCK_DEV_MAX 32
 
 struct inode;
 

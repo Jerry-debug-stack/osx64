@@ -196,6 +196,7 @@ typedef struct tcp_socket {
     uint8_t sack_recovery_active;
     uint8_t sack_rescue_sent;
     net_icmp_error_t last_error;
+    int32_t local_error; /* Original background data transmission failure. */
     /* Preallocated so packet reception never allocates under tcp_lock. */
     struct tcp_socket *pending[TCP_LISTEN_BACKLOG];
     uint64_t handshake_started, syn_last_sent_at;
@@ -853,12 +854,12 @@ static int send_data_frame(uint8_t *frame, size_t length,
         (void)config_snapshot(&current_generation);
         if (!active_device || current_generation != generation ||
             !active_device->link_up(active_device->context))
-            return -1;
+            return OS_ERR_UNAVAILABLE;
         refresh_frame_route(frame, length, generation);
         if (!active_device->send(active_device->context, frame, length))
             return 0;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= 20)
-            return -1;
+            return OS_ERR_AGAIN;
         sys_yield();
     }
 }
@@ -1003,9 +1004,10 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     const net_ipv4_config_t zero = {0};
     int result = wait_probe(hpet_counter_now() % 1000, generation);
     for (unsigned n = 0; n < 3 && result == 0; n++) {
-        if (send_arp(1, broadcast, address, NULL, &zero, generation,
-                     false)) {
-            result = OS_ERR_IO;
+        int sent = send_arp(1, broadcast, address, NULL, &zero, generation,
+                            false);
+        if (sent < 0) {
+            result = sent;
             break;
         }
         unsigned wait_ms = n == 2 ? 2000 :
@@ -2758,9 +2760,11 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
         spin_unlock(&state_lock);
         if (changed) return OS_ERR_UNAVAILABLE;
         if (found) return 0;
-        if (request && send_arp(1, broadcast, destination, NULL, config,
-                                generation, false))
-            return OS_ERR_IO;
+        if (request) {
+            int result = send_arp(1, broadcast, destination, NULL, config,
+                                  generation, false);
+            if (result < 0) return result;
+        }
         uint64_t started = hpet_counter_now();
         while (hpet_elapsed_ms(started, hpet_counter_now()) <
                ARP_REQUEST_INTERVAL_MS) {
@@ -2887,19 +2891,19 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         put32(ip + 16, peer.ip);
         put16(ip + 10, checksum(ip, 20));
         memcpy(ip + 20, udp + offset, piece);
-        if (send_data_frame(frame, 14 + 20 + piece, generation)) {
-            failed = 1;
+        failed = send_data_frame(frame, 14 + 20 + piece, generation);
+        if (failed < 0) {
             break;
         }
     }
     kfree(udp);
-    if (failed) {
+    if (failed < 0) {
         spin_lock(&udp_lock);
         if (sock->sent[sent_slot].ip_id == ip_id &&
             sock->sent[sent_slot].generation == generation)
             sock->sent[sent_slot].valid = 0;
         spin_unlock(&udp_lock);
-        return OS_ERR_IO;
+        return failed;
     }
     return (int)length;
 }
@@ -3317,6 +3321,7 @@ int net_tcp_get_status(int fd, net_tcp_status_t *user_status)
         .failure_reason = sock->icmp_hard ? NET_TCP_FAIL_ICMP :
                           sock->reset ? NET_TCP_FAIL_RESET :
                           sock->failure_reason,
+        .local_error = sock->local_error,
     };
     uint32_t read_seq = sock->rcv_nxt - sock->rx_count - sock->peer_fin;
     if (sock->rcv_up_valid && (int32_t)(sock->rcv_up - read_seq) > 0)
@@ -3451,8 +3456,9 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             failure = OS_ERR_UNAVAILABLE;
             break;
         }
-        if (send_data_frame(frame, bytes, generation)) {
-            failure = OS_ERR_IO;
+        int tx_status = send_data_frame(frame, bytes, generation);
+        if (tx_status < 0) {
+            failure = tx_status;
             break;
         }
         uint64_t sent = hpet_counter_now();
@@ -3526,7 +3532,7 @@ static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
         if (sock->state != TCP_ESTABLISHED &&
             sock->state != TCP_CLOSE_WAIT) {
             spin_unlock(&tcp_lock);
-            return -1;
+            return OS_ERR_IO;
         }
         if ((int32_t)(sock->snd_una - first) > 0) {
             size_t skipped = sock->snd_una - first;
@@ -3547,7 +3553,8 @@ static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
             flags, data + offset, piece) : 0;
         spin_unlock(&tcp_lock);
         if (!piece) break;
-        if (send_data_frame(frame, frame_bytes, sock->generation)) return -1;
+        int result = send_data_frame(frame, frame_bytes, sock->generation);
+        if (result < 0) return result;
         first += (uint32_t)piece;
         offset += piece;
     }
@@ -3556,7 +3563,7 @@ static int tcp_send_range(tcp_socket_t *sock, const uint8_t *data,
 
 /* One bounded network-thread send action. TCP packet reception may advance
  * the ACK/window under tcp_lock. Return 2 when all accepted bytes are
- * acknowledged, 1 after a segment, 0 while waiting, -1 on failure. */
+ * acknowledged, 1 after a segment, 0 while waiting, OS_ERR_* on failure. */
 static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
 {
     tcp_tx_state_t *tx = &sock->tx;
@@ -3575,14 +3582,14 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
     sock->fast_retransmit_pending = 0;
     sock->fast_retransmit_forced = 0;
     spin_unlock(&tcp_lock);
-    if (dead) return -1;
+    if (dead) return OS_ERR_IO;
     /* Keep confirmed bytes from pinning the front of the bounded send
      * buffer. tx_busy excludes appends while copying; tcp_lock publishes
      * base/length/sent together for tcp_get_status. */
     if (unacked != tx->base) {
         size_t confirmed = (size_t)(unacked - tx->base);
         if (confirmed > tx->sent || confirmed > tx->length)
-            return -1;
+            return OS_ERR_IO;
         memmove(tx->data, tx->data + confirmed, tx->length - confirmed);
         spin_lock(&tcp_lock);
         tx->base = unacked;
@@ -3620,7 +3627,7 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
         if (sock->state != TCP_CLOSED)
             sock->failure_reason = NET_TCP_FAIL_TIMEOUT;
         spin_unlock(&tcp_lock);
-        return -1;
+        return OS_ERR_TIMEOUT;
     }
     if (!window) tx->sws_started = 0;
     if (fast_retransmit && unacked != next && window) {
@@ -3661,8 +3668,9 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
                 sock->fast_retransmit_pending = 1;
         }
         spin_unlock(&tcp_lock);
-        if (tcp_send_range(sock, tx->data, first, first + piece,
-                           (size_t)(first - tx->base))) return -1;
+        int result = tcp_send_range(sock, tx->data, first, first + piece,
+                                    (size_t)(first - tx->base));
+        if (result < 0) return result;
         tx->timer_started = hpet_counter_now();
         return 1;
     }
@@ -3686,8 +3694,8 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
         } else if (unacked == next) {
             return 0;
         }
-        if (tcp_send_range(sock, tx->data, first, first + 1, offset))
-            return -1;
+        int result = tcp_send_range(sock, tx->data, first, first + 1, offset);
+        if (result < 0) return result;
         tx->zero_window_started = hpet_counter_now();
         tx->probe_interval = tx->probe_interval >= TCP_RTO_MAX_MS / 2 ?
                              TCP_RTO_MAX_MS : tx->probe_interval * 2;
@@ -3710,10 +3718,11 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
         uint32_t generation = sock->generation;
         spin_unlock(&tcp_lock);
         if (advise) route_negative_advice(destination, generation);
-        if (!piece) return -1;
+        if (!piece) return OS_ERR_IO;
         if (piece > next - unacked) piece = next - unacked;
-        if (tcp_send_range(sock, tx->data, unacked, unacked + piece,
-                           (size_t)(unacked - tx->base))) return -1;
+        int result = tcp_send_range(sock, tx->data, unacked, unacked + piece,
+                                    (size_t)(unacked - tx->base));
+        if (result < 0) return result;
         tx->timer_started = hpet_counter_now();
         return 1;
     }
@@ -3789,9 +3798,9 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
         }
         spin_unlock(&tcp_lock);
         if (piece) {
-            if (tcp_send_range(sock, tx->data, first,
-                               first + (uint32_t)piece, tx->sent))
-                return -1;
+            int result = tcp_send_range(sock, tx->data, first,
+                                        first + (uint32_t)piece, tx->sent);
+            if (result < 0) return result;
             spin_lock(&tcp_lock);
             tx->sent += piece;
             spin_unlock(&tcp_lock);
@@ -3824,8 +3833,9 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
     }
     spin_unlock(&tcp_lock);
     if (piece) {
-        if (tcp_send_range(sock, tx->data, first, first + piece,
-                           (size_t)(first - tx->base))) return -1;
+        int result = tcp_send_range(sock, tx->data, first, first + piece,
+                                    (size_t)(first - tx->base));
+        if (result < 0) return result;
         tx->timer_started = hpet_counter_now();
         return 1;
     }
@@ -4066,7 +4076,8 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
     }
     spin_unlock(&tcp_lock);
     if (bytes) {
-        if (send_data_frame(frame, bytes, sock->generation)) return OS_ERR_IO;
+        int sent = send_data_frame(frame, bytes, sock->generation);
+        if (sent < 0) return sent;
         uint64_t timer_started = hpet_counter_now();
         for (;;) {
             spin_lock(&tcp_lock);
@@ -4095,9 +4106,10 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
                     generation = sock->generation;
                 }
                 spin_unlock(&tcp_lock);
-                if (retry_bytes && send_data_frame(frame, retry_bytes,
-                                                   generation))
-                    return OS_ERR_IO;
+                if (retry_bytes) {
+                    sent = send_data_frame(frame, retry_bytes, generation);
+                    if (sent < 0) return sent;
+                }
                 timer_started = hpet_counter_now();
                 continue;
             }
@@ -4157,8 +4169,11 @@ static void tcp_drain_accepted(void)
         if (notify) {
             if (step < 0) {
                 if (!sock->reset && !sock->icmp_hard &&
-                    !sock->failure_reason)
+                    !sock->failure_reason) {
                     sock->failure_reason = NET_TCP_FAIL_LOCAL;
+                    sock->local_error = step == OS_ERR_UNCLASSIFIED ?
+                                        OS_ERR_IO : step;
+                }
                 sock->state = TCP_CLOSED;
             }
             finished_data = sock->tx.data;
@@ -4331,13 +4346,16 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
 
     uint64_t started = hpet_counter_now();
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
+    int arp_error = 0;
     for (unsigned attempt = 0; !have_mac && attempt < 3; attempt++) {
         spin_lock(&state_lock);
         bool request = arp_request_due(hop, hpet_counter_now());
         spin_unlock(&state_lock);
-        if (request && send_arp(1, broadcast, hop, NULL, &config,
-                                generation, false))
-            break;
+        if (request) {
+            arp_error = send_arp(1, broadcast, hop, NULL, &config,
+                                 generation, false);
+            if (arp_error < 0) break;
+        }
         uint64_t retry = hpet_counter_now();
         while (hpet_elapsed_ms(retry, hpet_counter_now()) < 333 &&
                (timeout_ms == NET_TIMEOUT_INFINITE ||
@@ -4349,7 +4367,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
             if (have_mac) break;
         }
     }
-    int result = NET_ERR_TIMEOUT;
+    int result = arp_error < 0 ? arp_error : NET_ERR_TIMEOUT;
     uint32_t now_generation;
     (void)config_snapshot(&now_generation);
     if (have_mac && now_generation == generation &&
@@ -4375,8 +4393,8 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
         spin_lock(&state_lock);
         echo.sent_ticks = hpet_counter_now();
         spin_unlock(&state_lock);
-        result = NET_PING_ERR_SEND;
-        if (send_data_frame(frame, sizeof(frame), generation) == 0) {
+        result = send_data_frame(frame, sizeof(frame), generation);
+        if (result == 0) {
             result = NET_PING_ERR_NO_REPLY;
             while (timeout_ms == NET_TIMEOUT_INFINITE ||
                    hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {

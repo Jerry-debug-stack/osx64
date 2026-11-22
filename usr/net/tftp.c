@@ -17,9 +17,8 @@
 /* A server ERROR is printed at receipt and is distinct from a timeout.
  * The timeout value matches the UDP syscall result passed through here. */
 enum tftp_receive_result {
-    TFTP_RECEIVE_ERROR = NET_ERR_FAILURE,
     TFTP_RECEIVE_TIMEOUT = NET_ERR_TIMEOUT,
-    TFTP_RECEIVE_SERVER_ERROR = -4,
+    TFTP_RECEIVE_SERVER_ERROR = OS_ERR_REMOTE_REJECTED,
 };
 
 static uint16_t number(const unsigned char *p)
@@ -49,7 +48,8 @@ static int decimal(const char *text, unsigned max, unsigned *result)
 static int request(unsigned char *out, int opcode, const char *name)
 {
     size_t length = strlen(name);
-    if (!length || length > 500) return -1;
+    if (!length) return OS_ERR_INVALID;
+    if (length > 500) return OS_ERR_TOO_LARGE;
     set_number(out, opcode);
     memcpy(out + 2, name, length + 1);
     memcpy(out + 3 + length, "octet", 6);
@@ -59,7 +59,10 @@ static int request(unsigned char *out, int opcode, const char *name)
 static int send_packet(int fd, const udp_peer_t *peer,
                        const unsigned char *packet, size_t size)
 {
-    return udp_sendto(fd, peer, packet, size) == (int)size ? 0 : -1;
+    int sent = udp_sendto(fd, peer, packet, size);
+    if (sent < 0)
+        return sent;
+    return sent == (int)size ? 0 : OS_ERR_IO;
 }
 
 static void unknown_tid(int fd, const udp_peer_t *peer)
@@ -72,7 +75,8 @@ static void unknown_tid(int fd, const udp_peer_t *peer)
 static int uptime_ms(uint64_t *value)
 {
     utimespec_t now;
-    if (clock_getmonotonic(&now)) return -1;
+    int result = clock_getmonotonic(&now);
+    if (result < 0) return result;
     *value = now.tv_sec * 1000 + now.tv_nsec / 1000000;
     return 0;
 }
@@ -83,9 +87,11 @@ static int receive_packet(int fd, udp_peer_t *server, int *tid_known,
                           uint16_t initial_opcode, uint16_t initial_block)
 {
     uint64_t started, now;
-    if (uptime_ms(&started)) return TFTP_RECEIVE_ERROR;
+    int result = uptime_ms(&started);
+    if (result < 0) return result;
     for (;;) {
-        if (uptime_ms(&now)) return TFTP_RECEIVE_ERROR;
+        result = uptime_ms(&now);
+        if (result < 0) return result;
         if (now - started >= TFTP_RETRY_MS) return TFTP_RECEIVE_TIMEOUT;
         udp_peer_t source;
         int size = udp_recvfrom(fd, &source, packet, capacity,
@@ -128,8 +134,9 @@ static int receive_with_retries(int fd, udp_peer_t *server, int *tid_known,
         int size = receive_packet(fd, server, tid_known, incoming, capacity,
                                   initial_opcode, initial_block);
         if (size != TFTP_RECEIVE_TIMEOUT) return size;
-        if (send_packet(fd, last_peer, last, last_size))
-            return TFTP_RECEIVE_ERROR;
+        int result = send_packet(fd, last_peer, last, last_size);
+        if (result < 0)
+            return result;
     }
     return TFTP_RECEIVE_TIMEOUT;
 }
@@ -139,17 +146,19 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
 {
     unsigned char outgoing[516], incoming[516];
     int request_size = request(outgoing, TFTP_RRQ, remote);
-    if (request_size < 0) return -1;
+    if (request_size < 0) return request_size;
 
     /* VFS rename refuses replacement. Leave an existing destination alone. */
     int existing = open(local, O_RDONLY, 0);
     if (existing >= 0) {
         close(existing);
-        printf("tftp: destination already exists\n");
-        return -1;
+        dprintf(2, "tftp: destination already exists\n");
+        return OS_ERR_EXISTS;
     }
+    if (existing != OS_ERR_NOT_FOUND)
+        return existing;
     size_t path_len = strlen(local);
-    if (path_len + 24 >= USER_PATH_MAX_BYTES) return -1;
+    if (path_len + 24 >= USER_PATH_MAX_BYTES) return OS_ERR_TOO_LARGE;
     char temporary[USER_PATH_MAX_BYTES];
     memcpy(temporary, local, path_len);
     u_format(temporary + path_len, sizeof(temporary) - path_len,
@@ -157,14 +166,15 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
     int file = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (file < 0) {
         dprintf(2, "tftp: cannot create temporary file\n");
-        return -1;
+        return file;
     }
-    if (send_packet(sock, &server, outgoing, request_size)) {
+    int sent = send_packet(sock, &server, outgoing, request_size);
+    if (sent < 0) {
         close(file);
         unlink(temporary);
-        return -1;
+        return sent;
     }
-    int status = -1;
+    int status = OS_ERR_UNCLASSIFIED;
     int tid_known = 0;
     uint16_t expected = 1;
     size_t last_size = request_size;
@@ -174,7 +184,10 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
         int size = receive_with_retries(sock, &server, &tid_known, incoming,
                                         sizeof(incoming), outgoing, last_size,
                                         &last_peer, TFTP_DATA, 1);
-        if (size < 0) break;
+        if (size < 0) {
+            status = size;
+            break;
+        }
         if (number(incoming) != TFTP_DATA) continue;
         uint16_t block = number(incoming + 2);
         if (block == (uint16_t)(expected - 1) && tid_known) {
@@ -184,13 +197,21 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
         }
         if (block != expected || size > 516) continue;
         int bytes = size - 4;
-        if (u_write_all(file, incoming + 4, bytes) != bytes) break;
+        ssize_t written = u_write_all(file, incoming + 4, bytes);
+        if (written != bytes) {
+            status = written < 0 ? written : OS_ERR_IO;
+            break;
+        }
         total += bytes;
         set_number(outgoing, TFTP_ACK);
         set_number(outgoing + 2, block);
         last_size = 4;
         last_peer = server;
-        if (send_packet(sock, &server, outgoing, last_size)) break;
+        sent = send_packet(sock, &server, outgoing, last_size);
+        if (sent < 0) {
+            status = sent;
+            break;
+        }
         expected++;
         if (bytes < TFTP_BLOCK) {
             /* Answer one retransmitted final DATA after a lost ACK. */
@@ -205,12 +226,14 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
             break;
         }
     }
-    if (close(file)) status = -1;
-    if (!status && sync()) status = -1;
-    if (!status && rename(temporary, local)) status = -1;
-    if (!status && sync()) {
-        dprintf(2, "tftp: destination renamed, but final sync failed\n");
-        status = -1;
+    int result = close(file);
+    if (result < 0 && status == 0) status = result;
+    if (!status) status = sync();
+    if (!status) status = rename(temporary, local);
+    if (!status) {
+        status = sync();
+        if (status < 0)
+            dprintf(2, "tftp: destination renamed, but final sync failed\n");
     }
     if (status) unlink(temporary);
     else printf("tftp: received %lu bytes into %s\n", total, local);
@@ -223,31 +246,45 @@ static int put_file(int sock, udp_peer_t server, const char *remote,
     int file = open(local, O_RDONLY, 0);
     if (file < 0) {
         dprintf(2, "tftp: cannot open source\n");
-        return -1;
+        return file;
     }
     stat_t source_stat;
-    if (fstat(file, &source_stat) || !S_ISREG(source_stat.mode)) {
-        printf("tftp: source must be a regular file\n");
+    int result = fstat(file, &source_stat);
+    if (result < 0) {
+        dprintf(2, "tftp: cannot stat source\n");
         close(file);
-        return -1;
+        return result;
+    }
+    if (!S_ISREG(source_stat.mode)) {
+        dprintf(2, "tftp: source must be a regular file\n");
+        close(file);
+        return OS_ERR_INVALID;
     }
     unsigned char outgoing[516], incoming[516];
     int request_size = request(outgoing, TFTP_WRQ, remote);
-    if (request_size < 0 || send_packet(sock, &server, outgoing, request_size)) {
+    if (request_size < 0) {
         close(file);
-        return -1;
+        return request_size;
+    }
+    int sent = send_packet(sock, &server, outgoing, request_size);
+    if (sent < 0) {
+        close(file);
+        return sent;
     }
     size_t last_size = request_size;
     udp_peer_t last_peer = server;
     uint16_t awaited = 0;
     uint64_t total = 0;
-    int tid_known = 0, status = -1;
+    int tid_known = 0, status = OS_ERR_UNCLASSIFIED;
     int final = 0;
     for (;;) {
         int size = receive_with_retries(sock, &server, &tid_known, incoming,
                                         sizeof(incoming), outgoing, last_size,
                                         &last_peer, TFTP_ACK, 0);
-        if (size < 0) break;
+        if (size < 0) {
+            status = size;
+            break;
+        }
         if (size != 4 || number(incoming) != TFTP_ACK) continue;
         uint16_t block = number(incoming + 2);
         if (block != awaited) {
@@ -257,7 +294,10 @@ static int put_file(int sock, udp_peer_t server, const char *remote,
         }
         if (final) { status = 0; break; }
         int bytes = read(file, (char *)outgoing + 4, TFTP_BLOCK);
-        if (bytes < 0) break;
+        if (bytes < 0) {
+            status = bytes;
+            break;
+        }
         total += bytes;
         final = bytes < TFTP_BLOCK;
         awaited++;
@@ -265,9 +305,14 @@ static int put_file(int sock, udp_peer_t server, const char *remote,
         set_number(outgoing + 2, awaited);
         last_size = 4 + bytes;
         last_peer = server;
-        if (send_packet(sock, &server, outgoing, last_size)) break;
+        sent = send_packet(sock, &server, outgoing, last_size);
+        if (sent < 0) {
+            status = sent;
+            break;
+        }
     }
-    close(file);
+    result = close(file);
+    if (result < 0 && status == 0) status = result;
     if (!status) printf("tftp: sent %lu bytes from %s\n", total, local);
     return status;
 }
