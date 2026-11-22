@@ -10,6 +10,8 @@
 #include "lib/timer.h"
 #include "fs/fs.h"
 #include "fs/pty.h"
+#include "fs/fcntl.h"
+#include "user_layout.h"
 
 extern GLOBAL_CPU *cpus;
 
@@ -104,6 +106,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     wait_queue_init(&new_task->wait_queue);
     spin_list_init(&new_task->timers);
     new_task->cr3 = (uint64_t)vir_ptable4;
+    new_task->user_brk = USER_HEAP_START;
     new_task->cpuid = 0;
     new_task->preempt_count = 0;
     new_task->io_wakeup_sampled = 0;
@@ -142,9 +145,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
         new_task->cwd = NULL;
         new_task->parent = NULL;
     }
-    for (int i = 0; i < NR_OPEN_DEFAULT; i++){
-        new_task->files[i] = NULL;
-    }
+    memset(new_task->fds, 0, sizeof(new_task->fds));
     new_task->is_ker = is_ker;
     new_task->magic = TASK_MAGIC;
     new_task->signal = 0;
@@ -154,7 +155,6 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     memset(new_task->sig_handlers, 0, sizeof(new_task->sig_handlers));
     new_task->sig_restorer = 0;
     new_task->pgid = 0;
-    new_task->signal_depth = 0;
     new_task->interrupt_wait_queue = NULL;
     new_task->state = TASK_STATE_READY;
     new_task->exit_complete = false;
@@ -391,6 +391,8 @@ void task_switch_complete_exit(pcb_t *old)
     old->state = TASK_ZOMBIE;
     old->exit_complete = true;
     spin_unlock(&parent->childs.lock);
+    /* The child remains referenced by parent->childs under parent_lock. */
+    signal_queue(parent, SIGCHLD);
     /* No further access to old: waitpid may now reclaim its PCB. */
     wake_up_all(&parent->wait_queue);
     spin_unlock(&task_manager.parent_lock);
@@ -666,6 +668,25 @@ static void free_task(pcb_t *task){
     kfree(task);
 }
 
+int sys_brk(uint64_t new_break)
+{
+    pcb_t *task = get_current();
+    if (task->is_ker)
+        return OS_ERR_INVALID;
+    if (new_break < USER_HEAP_START || new_break > USER_HEAP_END)
+        return OS_ERR_NO_MEMORY;
+
+    uint64_t old_break = task->user_brk;
+    if (new_break < old_break) {
+        uint64_t first = (new_break + 4095) & ~UINT64_C(4095);
+        uint64_t end = (old_break + 4095) & ~UINT64_C(4095);
+        for (uint64_t page = first; page < end; page += 4096)
+            (void)unmap_page_4k(page, task->cr3);
+    }
+    task->user_brk = new_break;
+    return 0;
+}
+
 void sys_yield(void){
     uint8_t intr = io_cli();
     uint32_t id = get_logic_cpu_id();
@@ -843,6 +864,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     
     intr = io_cli();
     current->cr3 = cr3;
+    current->user_brk = USER_HEAP_START;
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(phy_cr3) : "memory");
     put_page_4k((uint64_t)easy_linear2phy(temp),VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE,cr3,1);
     io_set_intr(intr);
@@ -854,9 +876,10 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     if (load_result < 0)
         sys_exit(-1);
 
-    /* 清理除了std以外的所有文件 */
-    for (uint32_t i = 3; i < NR_OPEN_DEFAULT; i++){
-        sys_close(i);
+    /* POSIX close-on-exec: descriptors without FD_CLOEXEC survive exec. */
+    for (uint32_t i = 0; i < NR_OPEN_DEFAULT; i++){
+        if (current->fds[i].flags & FD_CLOEXEC)
+            sys_close(i);
     }
     (void)io_cli();
     current->is_ker = false;
@@ -865,7 +888,6 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         if (current->sig_handlers[i] != SIG_IGN)
             current->sig_handlers[i] = SIG_DFL;
     current->sig_restorer = 0;
-    current->signal_depth = 0;
     __atomic_store_n(&current->sig_blocked, 0, __ATOMIC_RELEASE);
 
     current->fpu.used_fpu = false;
@@ -908,20 +930,19 @@ int fork_enter(unsigned long rsp)
         return OS_ERR_NO_MEMORY;
     }
     child->cr3 = (uint64_t)cr3;
+    child->user_brk = current->user_brk;
     child->pgid = current->pgid;
     memcpy(child->sig_handlers, current->sig_handlers,
            sizeof(child->sig_handlers));
     child->sig_restorer = current->sig_restorer;
     child->sig_blocked = current->sig_blocked;
-    child->signal_depth = current->signal_depth;
-    memcpy(child->signal_contexts, current->signal_contexts,
-           sizeof(child->signal_contexts));
 
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
     {
-        child->files[i] = current->files[i];
-        if (current->files[i]){
-            atomic_inc(&current->files[i]->refcount);
+        child->fds[i].file = current->fds[i].file;
+        child->fds[i].flags = current->fds[i].flags;
+        if (current->fds[i].file){
+            atomic_inc(&current->fds[i].file->refcount);
         }
     }
 

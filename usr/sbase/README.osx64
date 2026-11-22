@@ -1,24 +1,46 @@
 sbase source: https://git.suckless.org/sbase
 Pinned commit: c546c3a5724c81cee9a11d816a38ccdf17472129
 
-The selected cat, tee, head, echo, wc, and tail sources, arg.h, utf.h, and
-the selected libutil/libutf helpers came from that commit. The complete
-upstream license is in vendor/LICENSE. vendor/util.h and port.c are local
-adapter code. The POSIX stdio and stdlib subset lives in usr/posix.
+This port builds sbase tools directly against newlib and the vendored
+sbase libutil/libutf helpers.  The path-oriented tools use the osx64 VFS
+`*at` family; libutil/cp.c, libutil/rm.c, and libutil/recurse.c are now
+vendored as well.
 
-Changes to copied source:
-- libutil/writeall.c treats a zero-byte write with data remaining as an I/O
-  error; tee.c closes output files and reports close errors.
-- tee.c casts argc for its size_t comparisons.
-- head.c uses LLONG_MAX as its 64-bit size_t limit.
-- tail.c uses the same limit, casts the positive read count for comparison,
-  and initializes its buffer cursor before the mode switch.
-- libutf/fgetrune.c reports an incomplete UTF-8 sequence at EOF as Runeerror.
+Current tool set includes:
 
-The local stdio subset buffers input, writes output directly, and implements
-only the printf conversions these commands currently need. It is not a full
-libc; newly ported tools must declare and implement their additional needs.
+    basename cal cat chgrp chmod chown cksum cmp cols comm cp cut date dd
+    dirname du echo env expand expr false find fold getconf grep head
+    hostname join kill link ln logname ls md5sum mkdir mktemp mv nl nohup
+    od paste pathchk printenv printf pwd readlink rev rm rmdir sed seq
+    sha1sum sha224sum sha256sum sha384sum sha512-224sum sha512-256sum
+    sha512sum sleep sort split sponge strings sync tail tee test touch tr
+    true tsort tty uname unexpand uniq unlink uudecode uuencode wc which
+    whoami xargs xinstall yes
 
-These programs use the opt-in POSIX link set. Other base commands still use
-the native user ABI. Replaced native cat/head/tail sources are removed from
-the working tree and remain available in Git history.
+Root-only policy:
+
+- uid/gid are always 0;
+- chown/chgrp accept only 0 or -1;
+- unknown user/group names and non-root numeric IDs fail;
+- ls -l displays root/root;
+- no permission enforcement between processes.
+
+Deferred or intentionally unsupported:
+
+- tar and cp -a special files;
+- mkfifo/mknod (mknod currently returns ENOTSUP);
+- flock and chroot;
+- bc/dc/ed/cron/tftp/logger;
+- getconf values beyond the sysconf/pathconf subset in syscalls.c.
+
+Local OS-specific adjustments:
+
+- libposix uses ASCII collation;
+- seq uses integer arithmetic because the newlib profile has no float printf;
+- touch parses date fields locally (UTC);
+- newlib compat headers provide fnmatch/regex/ioctl/utsname/sysmacros and
+  the missing POSIX declarations.
+
+The native base implementations of the replaced tools have been removed;
+their sbase versions install to the same paths.  Programs are built with
+newlib_program and link the shared usr/sbase/vendor/libsbase.a archive.

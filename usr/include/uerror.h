@@ -45,6 +45,10 @@ enum os_error {
     /* The remote application replied with a valid protocol-level rejection.
      * Its HTTP status or TFTP ERROR code is reported separately by the tool. */
     OS_ERR_REMOTE_REJECTED = -135,
+    OS_ERR_TOO_MANY_LINKS = -136,
+    OS_ERR_NOT_PERMITTED = -137,
+    OS_ERR_ACCESS = -139,
+    OS_ERR_SYMLINK_LOOP = -138,
 };
 
 #endif

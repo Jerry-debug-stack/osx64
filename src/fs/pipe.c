@@ -97,8 +97,10 @@ ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED 
             wake_up_all(&pipe->read_wq);
         spin_unlock(&pipe->lock);
         count += copied;
-        if (copied < chunk)
+        if (copied < chunk) {
+            signal_queue(get_current(), SIGPIPE);
             return count ? (ssize_t)count : OS_ERR_BROKEN_PIPE;
+        }
     }
     return count;
 }
@@ -188,7 +190,7 @@ int sys_pipe(int pipe_buf[2]){
     /* fd_alloc found the lowest free slot; find the next without publishing
      * a temporary non-file pointer in the descriptor table. */
     int b = a + 1;
-    while (b < NR_OPEN_DEFAULT && current->files[b])
+    while (b < NR_OPEN_DEFAULT && current->fds[b].file)
         b++;
     if (b == NR_OPEN_DEFAULT)
         return OS_ERR_TOO_MANY_FILES;
@@ -221,8 +223,10 @@ int sys_pipe(int pipe_buf[2]){
     file2->private_data = NULL;
     atomic_set(&file2->refcount,1);
 
-    current->files[a] = file1;
-    current->files[b] = file2;
+    current->fds[a].file = file1;
+    current->fds[a].flags = 0;
+    current->fds[b].file = file2;
+    current->fds[b].flags = 0;
 
     pipe_buf[0] = a;
     pipe_buf[1] = b;

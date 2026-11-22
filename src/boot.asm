@@ -376,6 +376,7 @@ section .text64high
         irq_err_save
         jmp handler
     handler:
+        mov rdi,rsp
         call exception_handler
         pop rax
         mov ds,rax

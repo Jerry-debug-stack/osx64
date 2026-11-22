@@ -19,7 +19,23 @@ global __os_sys_getcwd
 global __os_sys_mount
 global __os_sys_umount
 global __os_sys_reload_partition
-global __os_sys_getdent
+global __os_sys_getdents
+global __os_sys_link
+global __os_sys_symlink
+global __os_sys_readlink
+global __os_sys_lstat
+global __os_sys_faccessat
+global __os_sys_readlinkat
+global __os_sys_fchmod
+global __os_sys_futimens
+global __os_sys_utimensat
+global __os_sys_symlinkat
+global __os_sys_linkat
+global __os_sys_renameat
+global __os_sys_mkdirat
+global __os_sys_unlinkat
+global __os_sys_fstatat
+global __os_sys_openat
 global __os_sys_exit
 global __os_sys_yield
 global __os_sys_waitpid
@@ -36,6 +52,9 @@ global __os_sys_clock_settime
 global __os_sys_getrandom
 global __os_sys_pipe
 global __os_sys_fstat
+global __os_sys_brk
+global __os_sys_fcntl
+global __os_sys_sigprocmask
 global __os_sys_uuid_config
 global __os_sys_usb_scan
 global __os_sys_usb_unplug
@@ -216,8 +235,91 @@ section .text
         int 0x80
         ret
 
-    __os_sys_getdent:
-        mov rax,OS_SYS_GETDENT
+    __os_sys_getdents:
+        mov rax,OS_SYS_GETDENTS
+        int 0x80
+        ret
+
+    __os_sys_link:
+        mov rax,OS_SYS_LINK
+        int 0x80
+        ret
+
+    __os_sys_symlink:
+        mov rax,OS_SYS_SYMLINK
+        int 0x80
+        ret
+
+    __os_sys_readlink:
+        mov rax,OS_SYS_READLINK
+        int 0x80
+        ret
+
+    __os_sys_lstat:
+        mov rax,OS_SYS_LSTAT
+        int 0x80
+        ret
+
+
+    __os_sys_openat:
+        mov rax,OS_SYS_OPENAT
+        int 0x80
+        ret
+
+    __os_sys_fstatat:
+        mov rax,OS_SYS_FSTATAT
+        int 0x80
+        ret
+
+    __os_sys_unlinkat:
+        mov rax,OS_SYS_UNLINKAT
+        int 0x80
+        ret
+
+    __os_sys_mkdirat:
+        mov rax,OS_SYS_MKDIRAT
+        int 0x80
+        ret
+
+    __os_sys_renameat:
+        mov rax,OS_SYS_RENAMEAT
+        int 0x80
+        ret
+
+    __os_sys_faccessat:
+        mov rax,OS_SYS_FACCESSAT
+        int 0x80
+        ret
+
+
+    __os_sys_linkat:
+        mov rax,OS_SYS_LINKAT
+        int 0x80
+        ret
+
+    __os_sys_symlinkat:
+        mov rax,OS_SYS_SYMLINKAT
+        int 0x80
+        ret
+
+    __os_sys_readlinkat:
+        mov rax,OS_SYS_READLINKAT
+        int 0x80
+        ret
+
+    __os_sys_fchmod:
+        mov rax,OS_SYS_FCHMOD
+        int 0x80
+        ret
+
+
+    __os_sys_utimensat:
+        mov rax,OS_SYS_UTIMENSAT
+        int 0x80
+        ret
+
+    __os_sys_futimens:
+        mov rax,OS_SYS_FUTIMENS
         int 0x80
         ret
 
@@ -308,6 +410,21 @@ section .text
     
     __os_sys_fstat:
         mov rax,OS_SYS_FSTAT
+        int 0x80
+        ret
+
+    __os_sys_brk:
+        mov rax,OS_SYS_BRK
+        int 0x80
+        ret
+
+    __os_sys_fcntl:
+        mov rax,OS_SYS_FCNTL
+        int 0x80
+        ret
+
+    __os_sys_sigprocmask:
+        mov rax,OS_SYS_SIGPROCMASK
         int 0x80
         ret
 

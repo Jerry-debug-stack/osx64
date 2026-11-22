@@ -24,9 +24,26 @@ typedef struct utimespec {
 } utimespec_t;
 
 typedef struct stat {
+    /* Existing fields keep their old meaning; new fields are appended. */
     uint64_t block_size;
     uint64_t file_size;
     uint32_t mode;
+    uint32_t _pad0;
+    uint64_t dev;
+    uint64_t ino;
+    uint64_t rdev;
+    uint64_t blksize;
+    uint64_t blocks;
+    int64_t  atime_sec;
+    int64_t  mtime_sec;
+    int64_t  ctime_sec;
+    uint32_t nlink;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t atime_nsec;
+    uint32_t mtime_nsec;
+    uint32_t ctime_nsec;
+    uint32_t _pad1;
 } stat_t;
 
 uint64_t time(void);
@@ -51,7 +68,7 @@ int mount(const char *dev_path,const char *to_path);
 int umount(const char *target_path);
 int reload_partition(char *target);
 /* One directory entry per call: record bytes > 0, 0 at EOF, OS_ERR_* on failure. */
-int getdent(int fd, struct dirent *dirp, unsigned int count);
+int getdents(int fd, void *dirp, size_t count);
 _Noreturn void exit(int exit_status);
 void yield(void);
 int waitpid(int pid, int *status);
@@ -77,6 +94,7 @@ int getrandom(void *buffer, size_t length);
 int sleep_ms(uint32_t milliseconds);
 int pipe(int pipe[2]);
 int fstat(int fd, stat_t *stat);
+int brk(void *addr);
 int uuid_config(char *path, char uuid[37], bool read);
 int usb_scan(void);
 int usb_unplug(const char *path);

@@ -94,11 +94,31 @@ typedef struct file {
     mutex_t         lock;
 } file_t;
 
+typedef struct fd_entry {
+    file_t *file;
+    uint8_t flags;
+} fd_entry_t;
+
 #define ATTR_SIZE      0x0001
+#define ATTR_MODE      0x0002
+#define ATTR_ATIME     0x0004
+#define ATTR_MTIME     0x0008
+
+#define OS_UTIME_NOW   (-2)
+#define OS_UTIME_OMIT  (-1)
+
+typedef struct k_timespec {
+    int64_t sec;
+    int64_t nsec;
+} k_timespec_t;
 
 typedef struct iattr {
     unsigned int ia_valid;   /* 哪些字段有效 */
-    //umode_t      ia_mode;
+    uint32_t     ia_mode;
+    int64_t      ia_atime_sec;
+    int64_t      ia_mtime_sec;
+    uint32_t     ia_atime_nsec;
+    uint32_t     ia_mtime_nsec;
     //kuid_t       ia_uid;
     //kgid_t       ia_gid;
     loff_t       ia_size;
@@ -124,6 +144,9 @@ typedef struct inode_operations {
     int (*lookup)(struct inode *dir, struct dentry *dentry);
     int (*create)(struct inode *dir, struct dentry *dentry, int mode);
     int (*unlink)(struct inode *dir, struct dentry *dentry);
+    int (*link)(struct inode *dir, struct inode *target, const char *name);
+    int (*symlink)(struct inode *dir, struct dentry *dentry, const char *target);
+    ssize_t (*readlink)(struct inode *inode, char *buf, size_t size);
     int (*mkdir)(struct inode *dir, struct dentry *dentry, int mode);
     int (*rmdir)(struct inode *dir, struct dentry *dentry);
     int (*delete)(struct inode *dir);
@@ -148,6 +171,21 @@ typedef struct file_operations {
     int     (*readdir)(struct file *file, struct dirent *dirp, unsigned int count);
 } file_operations_t;
 
+/*
+ * VFS lock hierarchy: mount_lock -> namespace_lock -> inode locks.
+ *
+ * mount_lock:
+ *   Protects the mount tree, mount/dentry transitions, and the lifetime of
+ *   super_block objects. Mount and unmount take it for write. Operations that
+ *   use dentry->in_mnt after namespace_lock is released must hold mount_lock
+ *   for read (or pin the super_block with sb_get) until they are done.
+ *
+ * namespace_lock:
+ *   Protects dentry tree lookup/mutation and dentry cache eviction. Lookup
+ *   takes it for read; create/unlink/link/rename/mount take it for write.
+ *   It prevents namespace changes, but it does NOT by itself pin a
+ *   super_block. Never acquire mount_lock while holding namespace_lock.
+ */
 typedef struct vfs_manager {
     spin_list_head_t mount_list;
     spin_list_head_t inode_list;
@@ -161,9 +199,26 @@ typedef struct vfs_manager {
 extern vfs_manager_t vfs_mgr;
 
 typedef struct stat {
+    /* Existing fields keep their old meaning; new fields are appended. */
     uint64_t block_size;
     uint64_t file_size;
     uint32_t mode;
+    uint32_t _pad0;
+    uint64_t dev;
+    uint64_t ino;
+    uint64_t rdev;
+    uint64_t blksize;
+    uint64_t blocks;
+    int64_t  atime_sec;
+    int64_t  mtime_sec;
+    int64_t  ctime_sec;
+    uint32_t nlink;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t atime_nsec;
+    uint32_t mtime_nsec;
+    uint32_t ctime_nsec;
+    uint32_t _pad1;
 } stat_t;
 
 /* 从零引用的子项取得引用时，调用者须持有 namespace_lock。 */
@@ -199,7 +254,29 @@ dentry_t *dentry_create(const char *name,inode_t *inode);
 /* Caller serializes namespace changes. The child holds a parent reference. */
 void dentry_set_parent(dentry_t *parent, dentry_t *child);
 
+/*
+ * sys_open()/sys_openat() pins dentry->in_mnt while opening.  The returned
+ * file owns one
+ * super_block reference; vfs_close() releases exactly that reference.
+ */
 int sys_open(const char *path, int flags, int mode);
+int sys_openat(int dirfd, const char *path, int flags, int mode);
+int sys_fstatat(int dirfd, const char *path, stat_t *stat, int flags);
+int sys_fchmod(int fd, int mode);
+int sys_utimensat(int dirfd, const char *path, const k_timespec_t *times,
+                  int flags);
+int sys_futimens(int fd, const k_timespec_t *times);
+int sys_unlinkat(int dirfd, const char *path, int flags);
+int sys_mkdirat(int dirfd, const char *path, int mode);
+int sys_rmdirat(int dirfd, const char *path);
+int sys_renameat(int olddirfd, const char *oldpath,
+                 int newdirfd, const char *newpath);
+int sys_faccessat(int dirfd, const char *path, int mode, int flags);
+int sys_access(const char *path, int mode);
+int sys_linkat(int olddirfd, const char *oldpath,
+               int newdirfd, const char *newpath, int flags);
+int sys_symlinkat(const char *target, int newdirfd, const char *linkpath);
+int sys_readlinkat(int dirfd, const char *path, char *buf, size_t size);
 ssize_t sys_read(int fd, char *buf, size_t count);
 ssize_t kernel_read(int fd, char *buf, size_t count);
 int sys_fstat(int fd, stat_t *stat);
@@ -211,6 +288,10 @@ off_t sys_lseek(int fd, off_t offset, int whence);
 int sys_mkdir(const char *path, int mode);
 int sys_rmdir(const char *path);
 int sys_unlink(const char *path);
+int sys_link(const char *old_path, const char *new_path);
+int sys_symlink(const char *target, const char *link_path);
+int sys_readlink(const char *path, char *buf, size_t size);
+int sys_lstat(const char *path, stat_t *stat);
 int sys_chdir(const char *path);
 int sys_ftruncate(int fd, off_t length);
 int sys_truncate(const char *path, off_t length);
@@ -221,12 +302,18 @@ int sys_getcwd(char *buf, size_t size);
 int sys_mount(const char *dev_path,const char *to_path);
 int sys_umount(const char *target_path);
 int sys_reload_partition(char *target);
-int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count);
+int sys_getdents(int fd, void __user *dirp, size_t count);
 
 #include "fs/block.h"
 
 int vfs_mount(partition_t *part, const char *target_path, int fstype);
 int sys_umount(const char *target_path);
+/*
+ * vfs_lookup*() takes namespace_lock internally for the walk and returns a
+ * dentry reference. It does not pin the dentry's super_block. A caller that
+ * uses dentry->in_mnt after the walk must hold mount_lock for read, or
+ * sb_get() the target super_block before releasing that protection.
+ */
 dentry_t *vfs_lookup(dentry_t *start,const char *target_path);
 dentry_t *vfs_lookup_status(dentry_t *start, const char *target_path,
                             int *status);

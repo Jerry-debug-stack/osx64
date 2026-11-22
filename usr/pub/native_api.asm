@@ -96,10 +96,10 @@ extern __os_sys_reload_partition
 reload_partition:
     jmp __os_sys_reload_partition
 
-global getdent
-extern __os_sys_getdent
-getdent:
-    jmp __os_sys_getdent
+global getdents
+extern __os_sys_getdents
+getdents:
+    jmp __os_sys_getdents
 
 global exit
 extern __os_sys_exit
@@ -175,6 +175,11 @@ global fstat
 extern __os_sys_fstat
 fstat:
     jmp __os_sys_fstat
+
+global brk
+extern __os_sys_brk
+brk:
+    jmp __os_sys_brk
 
 global uuid_config
 extern __os_sys_uuid_config

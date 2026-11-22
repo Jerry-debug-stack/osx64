@@ -2671,7 +2671,7 @@ static udp_socket_t *udp_fd_socket(int fd)
 {
     pcb_t *task = get_current();
     if (fd < 0 || fd >= NR_OPEN_DEFAULT) return NULL;
-    file_t *file = task->files[fd];
+    file_t *file = task->fds[fd].file;
     return file && file->file_ops == &udp_file_ops ? file->private_data : NULL;
 }
 
@@ -2683,7 +2683,7 @@ int net_udp_open_ex(uint16_t port, uint32_t flags)
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
-        if (!task->files[i]) { fd = i; break; }
+        if (!task->fds[i].file) { fd = i; break; }
     if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     file_t *file = kmalloc(sizeof(*file));
     udp_socket_t *sock = kmalloc(sizeof(*sock));
@@ -2728,7 +2728,8 @@ int net_udp_open_ex(uint16_t port, uint32_t flags)
     file->flags = O_RDWR;
     atomic_set(&file->refcount, 1);
     mutex_init(&file->lock);
-    task->files[fd] = file;
+    task->fds[fd].file = file;
+    task->fds[fd].flags = 0;
     return fd;
 }
 
@@ -3000,7 +3001,7 @@ static tcp_socket_t *tcp_fd_socket(int fd)
 {
     pcb_t *task = get_current();
     if (fd < 0 || fd >= NR_OPEN_DEFAULT) return NULL;
-    file_t *file = task->files[fd];
+    file_t *file = task->fds[fd].file;
     return file && file->file_ops == &tcp_file_ops ? file->private_data : NULL;
 }
 
@@ -3101,7 +3102,7 @@ int net_tcp_listen(uint16_t port)
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
-        if (!task->files[i]) { fd = i; break; }
+        if (!task->fds[i].file) { fd = i; break; }
     if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     /* A listener reserves sixteen full receive buffers. Reject the common
      * duplicate-port/full-table cases before allocating about 2.4 MiB.
@@ -3162,7 +3163,8 @@ int net_tcp_listen(uint16_t port)
     file->flags = O_RDWR;
     atomic_set(&file->refcount, 1);
     mutex_init(&file->lock);
-    task->files[fd] = file;
+    task->fds[fd].file = file;
+    task->fds[fd].flags = 0;
     return fd;
 }
 
@@ -3177,7 +3179,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         return OS_ERR_BAD_ADDRESS;
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
-        if (!task->files[i]) { fd = i; break; }
+        if (!task->fds[i].file) { fd = i; break; }
     if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
@@ -3262,7 +3264,8 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
     file->flags = O_RDWR;
     atomic_set(&file->refcount, 1);
     mutex_init(&file->lock);
-    task->files[fd] = file;
+    task->fds[fd].file = file;
+    task->fds[fd].flags = 0;
     *user_peer = peer;
     return fd;
 }
@@ -3359,7 +3362,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     if (arp_result) return arp_result;
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
-        if (!task->files[i]) { fd = i; break; }
+        if (!task->fds[i].file) { fd = i; break; }
     if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     file_t *file = kmalloc(sizeof(*file));
     tcp_socket_t *sock = kmalloc(sizeof(*sock));
@@ -3421,7 +3424,8 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     file->flags = O_RDWR;
     atomic_set(&file->refcount, 1);
     mutex_init(&file->lock);
-    task->files[fd] = file;
+    task->fds[fd].file = file;
+    task->fds[fd].flags = 0;
 
     uint8_t frame[14 + 20 + 32];
     size_t bytes = tcp_frame(frame, sock, sock->snd_una, TCP_SYN, NULL, 0);
@@ -4433,9 +4437,9 @@ int net_get_error(int fd, net_icmp_error_t *user_error)
         *user_error = task->last_connect_error;
         return 1;
     }
-    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->files[fd])
+    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->fds[fd].file)
         return OS_ERR_BAD_FD;
-    file_t *file = task->files[fd];
+    file_t *file = task->fds[fd].file;
     net_icmp_error_t error;
     bool valid = false;
     if (file->file_ops == &udp_file_ops) {

@@ -9,6 +9,7 @@
 #include "uterminal.h"
 #include "unet.h"
 #include "usignal.h"
+#include "fs/fs.h"
 
 struct pty_pair;
 
@@ -29,14 +30,13 @@ typedef struct registers {
                 rip,cs,rflags,rsp,ss;
 } registers_t;
 
-#define SIGNAL_NEST_MAX 4
-typedef struct signal_context {
-    registers_t regs;
-    uint8_t fpu_save_area[512] __attribute__((aligned(16)));
-    uint64_t user_frame;
-    uint32_t old_blocked;
-    bool used_fpu;
-} signal_context_t;
+/* Stack layout produced by irq_err_save plus the exception stub. */
+typedef struct exception_frame {
+    uint64_t    ds,es,r15,r14,r13,r12,r11,r10,r9,r8,
+                rsi,rdi,rbp,rdx,rcx,rbx,rax,
+                interrupt_num,error_no,
+                rip,cs,rflags,rsp,ss;
+} exception_frame_t;
 
 enum task_state{
     TASK_STATE_READY,
@@ -57,6 +57,7 @@ typedef struct pcb
     int pid;
     bool is_ker;
     uint64_t cr3;
+    uint64_t user_brk;
     int ticks;
     uint32_t cpuid;
     list_head_t all_list;
@@ -83,11 +84,9 @@ typedef struct pcb
     signal_handler_t sig_handlers[32];
     uintptr_t sig_restorer;
     int pgid;
-    int signal_depth;
-    signal_context_t signal_contexts[SIGNAL_NEST_MAX];
     wait_queue_t *interrupt_wait_queue;
     /* 文件系统 */
-    struct file *files[NR_OPEN_DEFAULT];
+    fd_entry_t fds[NR_OPEN_DEFAULT];
     struct dentry *cwd;
     struct pty_pair *tty_restore_pair;
     termios_t tty_restore_settings;
@@ -147,6 +146,8 @@ void signal_dispatch_on_return(registers_t *regs);
 int sys_signal_return(registers_t *regs);
 bool signal_pending_unblocked(pcb_t *task);
 void signal_wake_sleepers(void);
+void signal_queue(pcb_t *task, int signum);
+void signal_dispatch_synchronous(registers_t *regs, int signum);
 _Noreturn void sys_exit(int exit_status);
 _Noreturn void sys_exit_signal(int signum);
 

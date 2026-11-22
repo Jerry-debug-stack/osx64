@@ -6,6 +6,7 @@
 #include "uio.h"
 #include "uprintf.h"
 #include "ustring.h"
+#include "dirent_iter.h"
 #include "vendor/lua.h"
 
 #define LUA_FILE_LIMIT (8U * 1024U * 1024U)
@@ -358,17 +359,13 @@ static int os_listdir(lua_State *L)
         return error_pair(L, "listdir: cannot open directory");
     lua_newtable(L);
     int index = 1, failed = 0;
-    _Alignas(dirent_t) char record[4096];
-    for (;;)
+    dirent_iter_t iterator;
+    dirent_iter_init(&iterator, fd);
+    dirent_t *entry;
+    while ((entry = dirent_iter_next(&iterator)) != NULL)
     {
-        int bytes = getdent(fd, (dirent_t *)record, sizeof(record));
-        if (bytes <= 0) {
-            if (bytes < 0) failed = 2;
-            break;
-        }
-        dirent_t *entry = (dirent_t *)record;
         size_t header = offsetof(dirent_t, d_name);
-        if (entry->d_reclen <= header || entry->d_reclen != bytes)
+        if (entry->d_reclen <= header)
         {
             failed = 1;
             break;
@@ -385,6 +382,7 @@ static int os_listdir(lua_State *L)
         lua_pushlstring(L, entry->d_name, length);
         lua_seti(L, -2, index++);
     }
+    if (iterator.error < 0) failed = 2;
     close(fd);
     if (failed)
     {
