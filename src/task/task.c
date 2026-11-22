@@ -991,13 +991,31 @@ void init_cwd_for_started_tasks(struct dentry *root){
     spin_unlock(&task_manager.all_list.lock);
 }
 
+/* Kernel services defaulted to CPU0, and every service manager/shell was
+ * created from CPU0, so sleeping tasks all woke there.  Spread default
+ * tasks round-robin across non-debug CPUs; explicit IRQ-affine callers keep
+ * using kernel_thread_link_init_on_cpu(). */
+static uint32_t default_task_cpu(void)
+{
+    static uint32_t cursor;
+    uint32_t total = cpus->total_num;
+    if (!total)
+        return 0;
+    for (uint32_t i = 0; i < total; i++) {
+        uint32_t id = cursor++ % total;
+        if (!cpus->items[id].debug_core)
+            return id;
+    }
+    return 0;
+}
+
 int kernel_thread_default(char *name, void *addr,void *arg){
-    pcb_t *new = kernel_thread(name,addr,get_current(),0,arg);
+    pcb_t *new = kernel_thread(name,addr,get_current(),default_task_cpu(),arg);
     return new->pid;
 }
 
 int kernel_thread_link_init(char *name, void *addr,void *arg){
-    pcb_t *new = kernel_thread(name,addr,pcb_of_init,0,arg);
+    pcb_t *new = kernel_thread(name,addr,pcb_of_init,default_task_cpu(),arg);
     return new->pid;
 }
 
@@ -1239,9 +1257,12 @@ int fork_enter(unsigned long rsp)
     registers_t *regs = (void *)(t_start + 1);
     regs->rax = 0;
 
+    /* Forked services and shells should not all inherit CPU0. */
+    uint32_t child_cpu = default_task_cpu();
+    child->cpuid = child_cpu;
     publish_task(child);
     int ret = child->pid;
-    add_to_cpu_n_ready_list(child,0);
+    add_to_cpu_n_ready_list(child, child_cpu);
 
     return ret;
 }

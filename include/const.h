@@ -38,6 +38,7 @@ int put_user(char num,char *buf);
 #define MAX_SYSCALL_NUM          OS_SYS_LIMIT
 
 #define MULTI_CORE_BALANCE_DELTA        1
+#define MULTI_CORE_BALANCE_BATCH        8
 
 #ifdef __GNUC__
 #define UNUSED __attribute__((unused))

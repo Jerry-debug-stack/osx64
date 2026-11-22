@@ -12,7 +12,7 @@ PXE host address:    192.168.77.1/24 on enp0s13f0u1u4
 Target MAC:          a0:d3:c1:6f:64:58
 Host USB NIC:        6c:1f:f7:d1:b1:fb (ASIX AX88179)
 Serial bridge:       067b:23a3 ATEN/Prolific, sysfs ttyUSB0 = 188:0
-Active PXE release:  ssh-power-1
+Active PXE release:  balance-batch-1
 TFTP root:           /var/lib/tftp/osx64
 Root UUID:           64034b95-dae9-4691-b1d0-59aed7d4f10a
 Controller requests: osx64/.pxe-control/requests

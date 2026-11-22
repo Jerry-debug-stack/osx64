@@ -632,29 +632,44 @@ static bool load_balance(uint32_t id)
     CPU_ITEM *source = &cpus->items[busiest];
     alloc_load_balance_lock(local, source);
 
-    bool moved = false;
-    /* Recheck under both locks: another pull may have changed either side. */
+    uint32_t moved = 0;
+    /* Recheck under both locks: another pull may have changed either side.
+     * Move half the excess in one trigger so a burst does not need one
+     * load-balance tick per task.  The batch cap bounds lock hold time. */
     if (source->total_ready_num >= local->total_ready_num +
                                 2 * MULTI_CORE_BALANCE_DELTA) {
-        list_head_t *head = &source->ready_list.list;
-        list_head_t *pos = head->prev;
-        while (pos != head) {
-            pcb_t *task = container_of(pos, pcb_t, ready_list_item);
-            pos = pos->prev;
-            if (task_timer_travel(task, source, local)) {
-                moved = true;
-                break;
+        uint32_t excess = source->total_ready_num - local->total_ready_num;
+        uint32_t target = (excess + 1) / 2;
+        if (target > MULTI_CORE_BALANCE_BATCH)
+            target = MULTI_CORE_BALANCE_BATCH;
+        while (moved < target &&
+               source->total_ready_num > local->total_ready_num) {
+            list_head_t *head = &source->ready_list.list;
+            list_head_t *pos = head->prev;
+            bool progress = false;
+            while (pos != head) {
+                pcb_t *task = container_of(pos, pcb_t, ready_list_item);
+                list_head_t *prev = pos->prev;
+                if (task_timer_travel(task, source, local)) {
+                    moved++;
+                    progress = true;
+                    break;
+                }
+                pos = prev;
             }
+            if (!progress)
+                break;
         }
     }
     unlock_load_balance_lock(local, source);
     if (moved) {
         local->load_pull_count++;
+        local->load_pull_tasks += moved;
         /* Destination is the current CPU and owns the new list entries.
          * Source is intentionally not re-armed; it may take one lazy wake. */
         arm_tsc_timer(local);
     }
-    return moved;
+    return moved != 0;
 }
 
 uint64_t sys_time(void){

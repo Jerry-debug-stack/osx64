@@ -157,7 +157,8 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
             "current_pid %d\ncurrent_state %d\ncurrent_name %s\n"
             "type0 %lu\ntype1 %lu\ntype2 %lu\ntype3 %lu\n"
             "type4 %lu\ntype5 %lu\ntype6 %lu\ntype7 %lu\n"
-            "early %lu\ntsc_hz %lu\n",
+            "early %lu\ntsc_hz %lu\n"
+            "load_pull_count %lu\nload_pull_tasks %lu\n",
             sizeof(timer_text), now, armed,
             (long)(armed >= now ? armed - now : 0),
             head_type, head_deadline,
@@ -173,7 +174,9 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
             __atomic_load_n(&cpu->timer_type_count[6], __ATOMIC_RELAXED),
             __atomic_load_n(&cpu->timer_type_count[7], __ATOMIC_RELAXED),
             __atomic_load_n(&cpu->timer_early_count, __ATOMIC_RELAXED),
-            cpu->tsc_hz);
+            cpu->tsc_hz,
+            __atomic_load_n(&cpu->load_pull_count, __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->load_pull_tasks, __ATOMIC_RELAXED));
         text = timer_text;
     } else if (attr->cpu_irq_stats) {
         if (attr->cpu_id >= cpus->total_num)

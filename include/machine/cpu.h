@@ -63,6 +63,7 @@ typedef struct
     int debug_will_pid;
     uint32_t debug_will_state;
     uint64_t load_pull_count;
+    uint64_t load_pull_tasks;
     uint64_t timer_migrate_count;
     uint64_t lazy_rearm_count;
 } CPU_ITEM;
