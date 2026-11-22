@@ -5,7 +5,6 @@
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "task.h"
-#include "uconst.h"
 
 /* A user page may fault during a copy. Stage it outside the pipe spinlock;
  * the pipe ring lock serializes readers and VFS serializes writers. */
@@ -13,53 +12,18 @@
 
 int fd_alloc(pcb_t *proc);
 
-void fifo_inode_cleanup(inode_t *inode)
-{
-    if (inode && inode->fifo_data) {
-        kfree(inode->fifo_data);
-        inode->fifo_data = NULL;
-    }
-}
-
 static int pipe_delete(struct inode *dir){
     if (dir->private_data)
         kfree(dir->private_data);
     return 0;
 }
 
-static pipe_t *new_pipe(bool named){
-    pipe_t *new = kmalloc(sizeof(pipe_t));
-    if (!new)
-        return NULL;
-    memset(new, 0, sizeof(*new));
-    new->named = named;
-    new->readers = named ? 0 : 1;
-    new->writers = named ? 0 : 1;
-    spin_lock_init(&new->lock);
-    mutex_init(&new->write_lock);
-    new->buf_head = new->buf_tail = 0;
-    wait_queue_init(&new->read_wq);
-    wait_queue_init(&new->write_wq);
-    wait_queue_init(&new->open_wq);
-    return new;
-}
-
-static pipe_t *pipe_state(inode_t *inode)
-{
-    if (!inode)
-        return NULL;
-    return inode->fifo_data ? (pipe_t *)inode->fifo_data :
-                              (pipe_t *)inode->private_data;
-}
-
 ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_t *ppos)
 {
-    pipe_t *pipe = pipe_state(file->inode);
+    pipe_t *pipe = file->inode->private_data;
     size_t count = 0;
     char staged[PIPE_IO_STAGE_BYTES];
 
-    if (!pipe)
-        return OS_ERR_BAD_FD;
     while (count < len) {
         size_t chunk = len - count;
         if (chunk > sizeof(staged))
@@ -75,38 +39,26 @@ ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_
             spin_unlock(&pipe->lock);
             memcpy(buf + count, staged, copied);
             count += copied;
+            /* A pipe read may return available data while the writer stays
+             * open; waiting to fill len stalls interactive pipelines. */
             return count;
         }
-        if (pipe->writers == 0) {
+        if (!pipe->writer_open) {
             spin_unlock(&pipe->lock);
             break;
         }
-        if (file->flags & O_NONBLOCK) {
-            spin_unlock(&pipe->lock);
-            return count ? (ssize_t)count : OS_ERR_AGAIN;
-        }
-        if (signal_pending_unblocked(get_current())) {
-            spin_unlock(&pipe->lock);
-            return count ? (ssize_t)count : OS_ERR_INTERRUPTED;
-        }
         spin_lock(&pipe->read_wq.lock);
         spin_unlock(&pipe->lock);
-        if (sleep_on_interruptible_locked(&pipe->read_wq))
-            return count ? (ssize_t)count : OS_ERR_INTERRUPTED;
+        sleep_on_locked(&pipe->read_wq);
     }
     return count;
 }
 
-ssize_t pipe_write(struct file *file, const char __user *buf, size_t len, UNUSED int64_t *ppos)
-{
-    pipe_t *pipe = pipe_state(file->inode);
+ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED int64_t *ppos){
+    pipe_t *pipe = file->inode->private_data;
     size_t count = 0;
     char staged[PIPE_IO_STAGE_BYTES];
-    int result = 0;
 
-    if (!pipe)
-        return OS_ERR_BAD_FD;
-    mutex_lock(&pipe->write_lock);
     while (count < len) {
         size_t chunk = len - count;
         if (chunk > sizeof(staged))
@@ -116,26 +68,16 @@ ssize_t pipe_write(struct file *file, const char __user *buf, size_t len, UNUSED
         uint32_t newly_written = 0;
         spin_lock(&pipe->lock);
         while (copied < chunk) {
-            if (pipe->readers == 0)
+            if (!pipe->reader_open)
                 break;
             uint32_t next = (pipe->buf_head + 1) % PIPE_BUFSIZE;
             if (next == pipe->buf_tail) {
                 if (newly_written)
                     wake_up_all(&pipe->read_wq);
                 newly_written = 0;
-                if (file->flags & O_NONBLOCK) {
-                    spin_unlock(&pipe->lock);
-                    result = (count + copied) ? (int)(count + copied) :
-                                               OS_ERR_AGAIN;
-                    goto out;
-                }
                 spin_lock(&pipe->write_wq.lock);
                 spin_unlock(&pipe->lock);
-                if (sleep_on_interruptible_locked(&pipe->write_wq)) {
-                    result = (count + copied) ? (int)(count + copied) :
-                                               OS_ERR_INTERRUPTED;
-                    goto out;
-                }
+                sleep_on_locked(&pipe->write_wq);
                 spin_lock(&pipe->lock);
                 continue;
             }
@@ -147,119 +89,25 @@ ssize_t pipe_write(struct file *file, const char __user *buf, size_t len, UNUSED
             wake_up_all(&pipe->read_wq);
         spin_unlock(&pipe->lock);
         count += copied;
-        if (copied < chunk) {
-            signal_queue(get_current(), SIGPIPE);
-            result = count ? (int)count : OS_ERR_BROKEN_PIPE;
-            goto out;
-        }
+        if (copied < chunk)
+            return count ? (ssize_t)count : -1;
     }
-    result = (int)count;
-out:
-    mutex_unlock(&pipe->write_lock);
-    return result;
+    return count;
 }
 
-static int pipe_release(struct inode *inode, struct file *file)
-{
-    pipe_t *pipe = pipe_state(inode);
-    if (!pipe)
-        return OS_ERR_BAD_FD;
+static int pipe_release(struct inode *inode, struct file *file){
+    pipe_t *pipe = inode->private_data;
     spin_lock(&pipe->lock);
-    if (file->fifo_counted) {
-        if ((file->flags & O_ACCMODE) == O_RDONLY) {
-            if (pipe->readers)
-                pipe->readers--;
-        } else {
-            if (pipe->writers)
-                pipe->writers--;
-        }
-        file->fifo_counted = false;
-    }
+    if ((file->flags & O_ACCMODE) == O_RDONLY)
+        pipe->reader_open = false;
+    else
+        pipe->writer_open = false;
+    /* Keep the pipe alive until both queues have been woken: the other
+     * endpoint may close and drop the last inode reference concurrently. */
     wake_up_all(&pipe->read_wq);
     wake_up_all(&pipe->write_wq);
-    wake_up_all(&pipe->open_wq);
     spin_unlock(&pipe->lock);
     return 0;
-}
-
-static int fifo_open(struct inode *inode, struct file *file)
-{
-    if (!inode || (inode->mode & S_IFMT) != S_IFIFO)
-        return OS_ERR_INVALID;
-
-    pipe_t *pipe = inode->fifo_data;
-    if (!pipe) {
-        write_lock(&inode->i_meta_lock);
-        pipe = inode->fifo_data;
-        if (!pipe) {
-            pipe = new_pipe(true);
-            if (!pipe) {
-                write_unlock(&inode->i_meta_lock);
-                return OS_ERR_NO_MEMORY;
-            }
-            inode->fifo_data = pipe;
-        }
-        write_unlock(&inode->i_meta_lock);
-    }
-
-    int access = file->flags & O_ACCMODE;
-    bool nonblock = file->flags & O_NONBLOCK;
-
-    if (access == O_RDONLY) {
-        spin_lock(&pipe->lock);
-        pipe->readers++;
-        pipe->reader_generation++;
-        file->fifo_counted = true;
-        uint32_t wait_generation = pipe->writer_generation;
-        /* A writer that opens and closes before this task is scheduled must
-         * still satisfy the blocking open.  Checking only writers == 0 would
-         * make that reader sleep forever. */
-        while (pipe->writers == 0 && !nonblock &&
-               pipe->writer_generation == wait_generation) {
-            spin_lock(&pipe->open_wq.lock);
-            spin_unlock(&pipe->lock);
-            if (sleep_on_interruptible_locked(&pipe->open_wq)) {
-                spin_lock(&pipe->lock);
-                wake_up_all(&pipe->open_wq);
-                spin_unlock(&pipe->lock);
-                return OS_ERR_INTERRUPTED;
-            }
-            spin_lock(&pipe->lock);
-        }
-        wake_up_all(&pipe->open_wq);
-        spin_unlock(&pipe->lock);
-        return 0;
-    }
-
-    if (access == O_WRONLY) {
-        spin_lock(&pipe->lock);
-        pipe->writers++;
-        pipe->writer_generation++;
-        file->fifo_counted = true;
-        uint32_t wait_generation = pipe->reader_generation;
-        while (pipe->readers == 0 && !nonblock &&
-               pipe->reader_generation == wait_generation) {
-            spin_lock(&pipe->open_wq.lock);
-            spin_unlock(&pipe->lock);
-            if (sleep_on_interruptible_locked(&pipe->open_wq)) {
-                spin_lock(&pipe->lock);
-                wake_up_all(&pipe->open_wq);
-                spin_unlock(&pipe->lock);
-                return OS_ERR_INTERRUPTED;
-            }
-            spin_lock(&pipe->lock);
-        }
-        if (pipe->readers == 0 && nonblock) {
-            wake_up_all(&pipe->open_wq);
-            spin_unlock(&pipe->lock);
-            return OS_ERR_NO_DEVICE;
-        }
-        wake_up_all(&pipe->open_wq);
-        spin_unlock(&pipe->lock);
-        return 0;
-    }
-
-    return OS_ERR_INVALID;
 }
 
 static inode_operations_t pipe_inode_ops = {
@@ -282,15 +130,18 @@ static file_operations_t pipe_file_ops = {
     .write = pipe_write
 };
 
-file_operations_t fifo_file_ops = {
-    .fsync = NULL,
-    .open = fifo_open,
-    .read = pipe_read,
-    .readdir = NULL,
-    .release = pipe_release,
-    .write = pipe_write
-};
-
+static pipe_t *new_pipe(void){
+    pipe_t *new = kmalloc(sizeof(pipe_t));
+    if (!new)
+        return NULL;
+    new->reader_open = true;
+    new->writer_open = true;
+    spin_lock_init(&new->lock);
+    new->buf_head = new->buf_tail = 0;
+    wait_queue_init(&new->read_wq);
+    wait_queue_init(&new->write_wq);
+    return new;
+}
 
 static inode_t *pipe_new_inode(pipe_t *pipe){
     if (!pipe)
@@ -308,7 +159,6 @@ static inode_t *pipe_new_inode(pipe_t *pipe){
     new->default_file_ops = &pipe_file_ops;
     new->inode_ops = &pipe_inode_ops;
     new->private_data = pipe;
-    new->fifo_data = NULL;
 
     mutex_init(&new->i_data_lock);
     rwlock_init(&new->i_meta_lock);
@@ -323,20 +173,20 @@ int sys_pipe(int pipe_buf[2]){
     pcb_t *current = get_current();
     if (!user_buffer_accessible(current->cr3, pipe_buf,
                                 2 * sizeof(*pipe_buf), true))
-        return OS_ERR_BAD_ADDRESS;
+        return -1;
     int a = fd_alloc(current);
     if (a < 0)
-        return OS_ERR_TOO_MANY_FILES;
+        return -1;
     /* fd_alloc found the lowest free slot; find the next without publishing
      * a temporary non-file pointer in the descriptor table. */
     int b = a + 1;
-    while (b < NR_OPEN_DEFAULT && current->fds[b].file)
+    while (b < NR_OPEN_DEFAULT && current->files[b])
         b++;
     if (b == NR_OPEN_DEFAULT)
-        return OS_ERR_TOO_MANY_FILES;
-    pipe_t *pipe = new_pipe(false);
+        return -1;
+    pipe_t *pipe = new_pipe();
     if (!pipe)
-        return OS_ERR_NO_MEMORY;
+        return -1;
     inode_t *inode = pipe_new_inode(pipe);
     if (!inode)
         goto out_pipe;
@@ -363,12 +213,8 @@ int sys_pipe(int pipe_buf[2]){
     file2->private_data = NULL;
     atomic_set(&file2->refcount,1);
 
-    file1->fifo_counted = true;
-    file2->fifo_counted = true;
-    current->fds[a].file = file1;
-    current->fds[a].flags = 0;
-    current->fds[b].file = file2;
-    current->fds[b].flags = 0;
+    current->files[a] = file1;
+    current->files[b] = file2;
 
     pipe_buf[0] = a;
     pipe_buf[1] = b;
@@ -379,5 +225,5 @@ out_inode:
     kfree(inode);
 out_pipe:
     kfree(pipe);
-    return OS_ERR_NO_MEMORY;
+    return -1;
 }

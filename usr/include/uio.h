@@ -3,9 +3,8 @@
 
 #include "sysapi.h"
 
-/* Return count on success, bytes already written on a short write, or the
- * underlying OS_ERR_* when no bytes were written. A zero-byte write before
- * completion returns OS_ERR_IO. */
+/* Return count on success, bytes already written on a short write, or -1 if
+ * no bytes could be written. A zero-byte write before completion is short. */
 ssize_t u_write_all(int fd, const void *buffer, size_t count);
 
 #endif

@@ -346,8 +346,8 @@ int main(char *argv[])
 {
     if (!argv || !argv[0] || argv[1] ||
         strlen(argv[0]) >= USER_PATH_MAX_BYTES) {
-        dprintf(2, "usage: vi <file>\n");
-        exit(2);
+        printf("usage: vi <file>\n");
+        exit(1);
     }
     editor_t *ed = calloc(1, sizeof(*ed));
     if (!ed) exit(1);
@@ -356,13 +356,13 @@ int main(char *argv[])
     if (!ed->path || !ed->display) exit(1);
     strcpy(ed->path, argv[0]);
     if (load_file(ed)) {
-        dprintf(2, "vi: cannot read regular file: %s\n", ed->path);
+        printf("vi: cannot read regular file: %s\n", ed->path);
         exit(1);
     }
     tty_size_t size;
     if (tty_getattr(0, &ed->saved_mode) || tty_getsize(0, &size) ||
         size.rows < 2 || size.columns < 2) {
-        dprintf(2, "vi: standard input is not a terminal\n");
+        printf("vi: standard input is not a terminal\n");
         exit(1);
     }
     ed->rows = size.rows > 50 ? 50 : size.rows;

@@ -19,7 +19,6 @@ enum usb_unplug_result {
     USB_UNPLUG_NOT_FOUND = 0,
     USB_UNPLUG_SAFE = 1,
     USB_UNPLUG_FAILED = -1,
-    USB_UNPLUG_BUSY = -2,
 };
 
 /* A single request is observed and completed by each topology owner. The

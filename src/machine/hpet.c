@@ -68,17 +68,6 @@ uint64_t hpet_counter_frequency_hz(void)
     return hpet_frequency_hz;
 }
 
-uint64_t hpet_time_ns(void)
-{
-    if (!hpet_frequency_hz)
-        return 0;
-    uint64_t ticks = hpet_counter_now();
-    uint64_t seconds = ticks / hpet_frequency_hz;
-    uint64_t remainder = ticks % hpet_frequency_hz;
-    return seconds * 1000000000ULL +
-           (remainder * 1000000000ULL) / hpet_frequency_hz;
-}
-
 uint64_t hpet_elapsed_ms(uint64_t start, uint64_t end)
 {
     return hpet_elapsed(start, end) * 1000 / hpet_frequency_hz;
@@ -88,45 +77,33 @@ uint64_t hpet_elapsed_ms(uint64_t start, uint64_t end)
 int init_hpet_timer(void) {
     uint64_t cap = hpet_read(HPET_GEN_CAP);
     uint32_t period_fs = cap >> 32;
-    if (!period_fs || period_fs > HPET_MAX_PERIOD_FS)
+    uint64_t timer_conf = hpet_read(TIMER0_CONF_CAP);
+    // NUM_TIM_CAP names the last timer; a valid block has at least three.
+    if (((cap >> HPET_CAP_NUM_TIM_SHIFT) & 0x1f) < 2 ||
+        !period_fs || period_fs > HPET_MAX_PERIOD_FS ||
+        !(timer_conf & HPET_TN_PER_INT_CAP))
         return -1;
+
+    bool use_legacy_route = false;
+    if (!((timer_conf >> 32) & (1U << 2))) {
+        if (!(cap & HPET_CAP_LEG_RT))
+            return -1;
+        use_legacy_route = true;
+    }
 
     hpet_frequency_hz = 1000000000000000ULL / period_fs;
     hpet_counter_mask = cap & HPET_CAP_COUNT_SIZE ? UINT64_MAX : UINT32_MAX;
+    uint64_t period_ticks = (hpet_frequency_hz + CLOCK_FREQ / 2) / CLOCK_FREQ;
+    if (!period_ticks || period_ticks >
+        (timer_conf & HPET_TN_SIZE_CAP ? UINT64_MAX : UINT32_MAX))
+        return -1;
 
-    /* HPET is a clocksource now.  Keep comparator 0 masked and never route
-     * it through the I/O APIC; per-CPU TSC-deadline timers are the only
-     * periodic interrupt source. */
-    uint64_t timer_conf = hpet_read(TIMER0_CONF_CAP);
-    timer_conf &= ~(HPET_TN_INT_ENABLE | HPET_TN_PERIODIC | HPET_TN_SET_ACCUM |
-                    HPET_TN_32BIT | HPET_TN_INT_ROUTE_MASK | HPET_TN_FSB_ENABLE |
-                    HPET_TN_TYPE_LEVEL);
-    hpet_write(TIMER0_CONF_CAP, timer_conf);
-
+    // Stop and reset the counter before setting the periodic accumulator.
     uint64_t global_conf = hpet_read(HPET_GEN_CONF) &
                            ~(HPET_CONF_ENABLE | HPET_CONF_LEG_RT);
     hpet_write(HPET_GEN_CONF, global_conf);
     hpet_write(HPET_MAIN_COUNTER, 0);
-    hpet_write(HPET_GEN_CONF, global_conf | HPET_CONF_ENABLE);
 
-    wb_printf("[ HPET  ] Free-running counter: %lu Hz\n", hpet_frequency_hz);
-    return 0;
-}
-
-int init_hpet_periodic(void)
-{
-    uint64_t cap = hpet_read(HPET_GEN_CAP);
-    uint32_t period_fs = cap >> 32;
-    uint64_t timer_conf = hpet_read(TIMER0_CONF_CAP);
-    if (!period_fs || !hpet_frequency_hz ||
-        !(timer_conf & HPET_TN_PER_INT_CAP))
-        return -1;
-    uint64_t period_ticks = (hpet_frequency_hz + HPET_FALLBACK_HZ / 2) / HPET_FALLBACK_HZ;
-    if (!period_ticks)
-        return -1;
-    uint64_t global_conf = hpet_read(HPET_GEN_CONF) &
-                           ~(HPET_CONF_ENABLE | HPET_CONF_LEG_RT);
-    hpet_write(HPET_GEN_CONF, global_conf);
     timer_conf &= ~(HPET_TN_INT_ENABLE | HPET_TN_PERIODIC | HPET_TN_SET_ACCUM |
                     HPET_TN_32BIT | HPET_TN_INT_ROUTE_MASK | HPET_TN_FSB_ENABLE |
                     HPET_TN_TYPE_LEVEL);
@@ -134,7 +111,11 @@ int init_hpet_periodic(void)
                   (2ULL << HPET_TN_INT_ROUTE_SHIFT);
     hpet_write(TIMER0_CONF_CAP, timer_conf);
     hpet_write(TIMER0_COMPARATOR, period_ticks);
-    hpet_write(HPET_GEN_CONF, global_conf | HPET_CONF_ENABLE);
+    hpet_write(HPET_GEN_CONF, global_conf | HPET_CONF_ENABLE |
+               (use_legacy_route ? HPET_CONF_LEG_RT : 0));
+
+    wb_printf("[ HPET  ] Frequency: %lu Hz, period_ticks for %lu Hz: %lu\n",
+              hpet_frequency_hz, CLOCK_FREQ, period_ticks);
     return 0;
 }
 

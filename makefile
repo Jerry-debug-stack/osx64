@@ -5,15 +5,6 @@ nasm            = nasm
 ld              = ld
 gcc             = gcc -O2 -o
 objcopy         = objcopy
-
-# KVM is the default local run path; override QEMU_ACCEL=tcg QEMU_CPU=max
-# on hosts where /dev/kvm is unavailable.
-QEMU            ?= qemu-system-x86_64
-QEMU_ACCEL      ?= kvm
-QEMU_CPU        ?= host
-QEMU_DEBUG_SOCK ?= /tmp/osx64-debug.sock
-QEMU_DEBUG      = -chardev socket,id=dbg,path=$(QEMU_DEBUG_SOCK),server=on,wait=off -serial chardev:dbg
-QEMU_RUN        = rm -f $(QEMU_DEBUG_SOCK); $(QEMU) -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
 kinc            = include
 uinc            = usr/include
 
@@ -23,12 +14,7 @@ u_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmo
 
 # Flags and tools that affect shared build artifacts determine their cache key.
 BUILD_CONFIG := o2-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '$(ld)' '$(gcc)' '$(objcopy)' | sha256sum | cut -c1-12)
-ABI_ASM_INC := target/build/$(BUILD_CONFIG)/abi.inc
 PRESET ?= default
-# PXE target settings are versioned with the build that consumes them.
-PXE_CONFIG ?= pxe/8570p.env
-include $(PXE_CONFIG)
-PXE_DIR ?=
 PXE_USER_MODE ?= module
 PXE_ROOT_UUID ?=
 PXE_SOURCE_CONFIG ?= grub.cfg
@@ -68,8 +54,8 @@ KERNEL_DIR := target/build/$(BUILD_CONFIG)/kernel
 USER_OBJ_DIR := target/build/$(BUILD_CONFIG)/usr/obj
 USER_PKG_DIR := target/build/$(BUILD_CONFIG)/usr/pkg
 STAGE_DIR := target/stage/$(BUILD_CONFIG)/$(PRESET)
-STAGE_BOOT := $(STAGE_DIR)/boot
-STAGE_SYSTEM := $(STAGE_DIR)/system
+STAGE_P1 := $(STAGE_DIR)/p1
+STAGE_P2 := $(STAGE_DIR)/p2
 STAGE_READY := $(STAGE_DIR)/.prepared
 IMAGE := target/images/$(BUILD_CONFIG)/$(PRESET)/hdd.img
 target_elf := $(KERNEL_DIR)/kernel.elf
@@ -81,52 +67,20 @@ KERNEL_C_OBJS := $(patsubst src/%.c,$(KERNEL_OBJ_DIR)/%.o,$(KERNEL_C_SRCS))
 KERNEL_OBJS := $(KERNEL_OBJ_DIR)/boot.o $(KERNEL_C_OBJS)
 KERNEL_SOURCES_KEY := $(shell printf '%s\n' $(KERNEL_C_SRCS) | sha256sum | cut -c1-12)
 KERNEL_SOURCES_MARKER := $(KERNEL_DIR)/sources-$(KERNEL_SOURCES_KEY).list
-PUB_C_SRCS := usr/pub/io.c usr/pub/mem.c usr/pub/printf.c usr/pub/string.c usr/pub/env.c usr/pub/dirent.c
-PUB_ASM_SRCS := usr/pub/sysapi.asm usr/pub/native_api.asm usr/pub/start.asm
+PUB_C_SRCS := usr/pub/io.c usr/pub/mem.c usr/pub/printf.c usr/pub/string.c usr/pub/env.c
+PUB_ASM_SRCS := usr/pub/sysapi.asm usr/pub/start.asm
 PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
             $(patsubst usr/%.asm,$(USER_OBJ_DIR)/%.o,$(PUB_ASM_SRCS))
 
-
-# Bootstrap newlib install kept outside the osx64 repository so `make clean`
-# cannot delete it.  A reproducible build script will replace it later.
-NEWLIB_PREFIX ?= ../newlib/x86_64-elf-c99-osx64
-NEWLIB_INCLUDE := $(NEWLIB_PREFIX)/include
-GCC_INCLUDE := $(shell gcc -print-file-name=include)
-NEWLIB_LIBC := $(NEWLIB_PREFIX)/lib/libc.a
-NEWLIB_LIBM := $(NEWLIB_PREFIX)/lib/libm.a
-NEWLIB_LIBGCC := $(shell gcc -print-libgcc-file-name)
-NEWLIB_CRT0 := $(USER_OBJ_DIR)/newlib/crt0.o
-NEWLIB_SYSCALLS := $(USER_OBJ_DIR)/newlib/syscalls.o
-NEWLIB_OBJS := $(NEWLIB_CRT0) $(NEWLIB_SYSCALLS)
-NEWLIB_USER_CFLAGS := -D__osx64__ -Iusr/newlib/include $(filter-out -I$(uinc),$(u_cflags))
-
-$(NEWLIB_LIBC):
-	@printf '%s\n' "newlib libc.a not found: $(NEWLIB_LIBC)" >&2
-	@printf '%s\n' "Set NEWLIB_PREFIX to an installed x86_64-elf newlib prefix." >&2
-	@printf '%s\n' "The local bootstrap prefix is ../newlib/x86_64-elf-c99." >&2
-	@false
-
-$(NEWLIB_CRT0): usr/newlib/crt0.S makefile | $(STAGE_READY)
-	@mkdir -p $(dir $@)
-	$(nasm) -f elf64 -g -o $@ $<
-
-$(NEWLIB_SYSCALLS): usr/newlib/syscalls.c usr/include/uerror.h usr/include/user_layout.h makefile | $(STAGE_READY)
-	@mkdir -p $(dir $@)
-	$(gcc) $@ -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) -Iusr/newlib/include $(u_cflags) $<
-
 $(STAGE_READY): usr/pkglist $(PRESET_FILE) $(PACKAGE_MAKEFILES) makefile
 	@rm -f -- $@
-	@rm -rf -- $(STAGE_BOOT) $(STAGE_SYSTEM)
-	@mkdir -p $(STAGE_BOOT) $(STAGE_SYSTEM)
+	@rm -rf -- $(STAGE_P1) $(STAGE_P2)
+	@mkdir -p $(STAGE_P1) $(STAGE_P2)
 	@touch $@
 
-$(ABI_ASM_INC): usr/include/usyscall_nr.h usr/include/uerror.h host/gen_abi_asm.py src/syscall.c usr/pub/sysapi.asm src/boot.asm
+$(KERNEL_OBJ_DIR)/boot.o: src/boot.asm include/pm.inc makefile
 	@mkdir -p $(dir $@)
-	python3 host/gen_abi_asm.py --root . --output $@
-
-$(KERNEL_OBJ_DIR)/boot.o: src/boot.asm include/pm.inc $(ABI_ASM_INC) makefile
-	@mkdir -p $(dir $@)
-	$(nasm) -f elf64 -g -I$(kinc) -I$(dir $(ABI_ASM_INC)) -o $@ $<
+	$(nasm) -f elf64 -g -I$(kinc) -o $@ $<
 
 $(KERNEL_SOURCES_MARKER):
 	@mkdir -p $(dir $@)
@@ -140,9 +94,9 @@ $(USER_OBJ_DIR)/%.o: usr/%.c makefile | $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	$(gcc) $@ $(u_cflags) $<
 
-$(USER_OBJ_DIR)/%.o: usr/%.asm $(ABI_ASM_INC) makefile | $(STAGE_READY)
+$(USER_OBJ_DIR)/%.o: usr/%.asm makefile | $(STAGE_READY)
 	@mkdir -p $(dir $@)
-	$(nasm) -f elf64 -g -I$(dir $(ABI_ASM_INC)) -o $@ $<
+	$(nasm) -f elf64 -g -o $@ $<
 
 $(target_elf): $(KERNEL_OBJS) linker.ld $(KERNEL_SOURCES_MARKER)
 	@mkdir -p $(dir $@)
@@ -151,41 +105,16 @@ $(target_elf): $(KERNEL_OBJS) linker.ld $(KERNEL_SOURCES_MARKER)
 $(target_bin): $(target_elf)
 	$(objcopy) -O binary -S $< $@
 
-# Called from each selected package Makefile: name, C sources, system path, owner.
+# Called from each selected package Makefile: name, C sources, p1 path, owner.
 define user_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
-$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS) usr/$(4)/Makefile
+$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS)
 	@mkdir -p $$(dir $$@)
-	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$(filter-out usr/$(4)/Makefile,$$^)
-$(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
-	@mkdir -p $$(dir $$@)
-	cp -- $$< $$@
-PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(3)
-endef
-
-# A newlib program links the static C library and our BSP objects.
-# Arguments: name, C sources, system path, owner, extra include flags.
-define newlib_program
-USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
-$(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): private u_cflags := -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) $(NEWLIB_USER_CFLAGS) $(5)
-$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(NEWLIB_OBJS) $(USER_OBJ_DIR)/pub/sysapi.o $(6) $(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_LIBGCC) usr/$(4)/Makefile
-	@mkdir -p $$(dir $$@)
-	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ \
-	  $$(NEWLIB_OBJS) $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) \
-	  $$(USER_OBJ_DIR)/pub/sysapi.o $(6) $$(NEWLIB_LIBM) $$(NEWLIB_LIBC) $$(NEWLIB_LIBGCC)
-$(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
+	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
+$(STAGE_P1)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $$(dir $$@)
 	cp -- $$< $$@
-PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(3)
-endef
-
-# Called by a package for versioned data, such as a system service unit.
-# Arguments: source file, path relative to STAGE_SYSTEM, owner package.
-define package_file
-$(STAGE_SYSTEM)/$(2): $(1) usr/$(3)/Makefile $(PRESET_FILE) $(STAGE_READY)
-	@mkdir -p $$(dir $$@)
-	cp -- $$< $$@
-PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(2)
+PACKAGE_INSTALLED += $(STAGE_P1)/$(3)
 endef
 
 include $(PACKAGE_MAKEFILES)
@@ -193,64 +122,40 @@ include $(PACKAGE_MAKEFILES)
 ifneq ($(words $(PACKAGE_INSTALLED)),$(words $(sort $(PACKAGE_INSTALLED))))
 $(error Two packages install to the same path)
 endif
-ifneq ($(filter-out $(STAGE_SYSTEM)/%,$(PACKAGE_INSTALLED)),)
+ifneq ($(filter-out $(STAGE_P1)/% $(STAGE_P2)/%,$(PACKAGE_INSTALLED)),)
 $(error Package installation escapes the staged partitions)
-endif
-ifneq ($(words $(SERVICE_UNITS)),$(words $(sort $(SERVICE_UNITS))))
-$(error Duplicate system service unit)
-endif
-ifneq ($(filter-out $(SERVICE_UNITS),$(BOOT_SERVICES)),)
-$(error Boot service has no selected package unit: $(filter-out $(SERVICE_UNITS),$(BOOT_SERVICES)))
 endif
 -include $(KERNEL_C_OBJS:.o=.d) $(PUB_OBJS:.o=.d) $(USER_OBJS:.o=.d)
 
-$(STAGE_BOOT)/kernel.elf: $(target_elf) $(STAGE_READY)
+$(STAGE_P1)/boot/kernel.elf: $(target_elf) $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 
-$(STAGE_BOOT)/grub/grub.cfg: grub.cfg $(STAGE_READY)
+$(STAGE_P1)/boot/grub/grub.cfg: grub.cfg $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 
-$(STAGE_BOOT)/osx64-boot.marker: $(STAGE_READY)
-	@printf 'osx64 boot partition\n' > $@
+STAGED_FILES := $(STAGE_P1)/boot/kernel.elf $(STAGE_P1)/boot/grub/grub.cfg $(PACKAGE_INSTALLED)
 
-SYSTEM_SERVICE_FILES := $(addprefix $(STAGE_SYSTEM)/os/etc/services/system/,$(addsuffix .service,$(SERVICE_UNITS)))
-BOOT_SERVICE_LIST := $(STAGE_SYSTEM)/os/etc/services/boot.list
-$(BOOT_SERVICE_LIST): $(SYSTEM_SERVICE_FILES) $(PRESET_FILE) $(STAGE_READY)
-	@mkdir -p $(dir $@)
-	@: > $@.tmp
-	@set -eu; for unit in $(sort $(BOOT_SERVICES)); do \
-	  case "$$unit" in *[!a-z0-9._-]*|'') echo "Invalid boot service: $$unit" >&2; exit 1;; esac; \
-	  test -f "$(STAGE_SYSTEM)/os/etc/services/system/$$unit.service" || \
-	    { echo "Missing boot service unit: $$unit" >&2; exit 1; }; \
-	  printf '%s\n' "$$unit" >> $@.tmp; \
-	done
-	@mv -- $@.tmp $@
-
-STAGED_FILES := $(STAGE_BOOT)/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
-    $(STAGE_BOOT)/osx64-boot.marker $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST)
-
-# The PXE module supplies an OS_ROOT tree at /run/os during development boots.
+# The PXE module overlays /root/os in RAM during development boots.
 USER_BOOT_BUNDLE := $(USER_PKG_DIR)/boot-bundle-$(PRESET).tar
-$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST) $(PRESET_FILE) $(STAGE_READY)
-	@test -z "$(filter-out $(STAGE_SYSTEM)/os/%,$(PACKAGE_INSTALLED))" || { \
-  echo 'PXE user bundle currently supports only system/os package files' >&2; exit 1; }
+$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(PRESET_FILE) $(STAGE_READY)
+	@test -z "$(filter-out $(STAGE_P1)/os/%,$(PACKAGE_INSTALLED))" || { \
+	  echo 'PXE user bundle currently supports only p1/os package files' >&2; exit 1; }
 	@mkdir -p $(dir $@)
-	tar --format=ustar -cf $@.tmp -C $(STAGE_SYSTEM) os
+	tar --format=ustar -cf $@.tmp -C $(STAGE_P1) os
 	mv -- $@.tmp $@
 
 .PHONY: user-bundle pxe-stage
 user-bundle: $(USER_BOOT_BUNDLE)
 
 pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) $(PXE_SOURCE_CONFIG) pxe_stage.sh
-	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR in $(PXE_CONFIG)' >&2; exit 2; }
-	@test -n "$(PXE_ROOT_UUID)" || { echo 'Set PXE_ROOT_UUID in $(PXE_CONFIG); refusing to use the install-image UUID' >&2; exit 2; }
+	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR to the TFTP root' >&2; exit 2; }
 	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) "$(PXE_SOURCE_CONFIG)" "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
 
 $(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
 	@mkdir -p $(dir $@)
-	bash ./makeiso.sh $(STAGE_BOOT) $(STAGE_SYSTEM) $@
+	bash ./makeiso.sh $(STAGE_P1) $(STAGE_P2) $@
 
 all: $(target_bin) $(img)
 
@@ -258,10 +163,10 @@ clean:
 	rm -rf target
 
 run: all
-	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
+	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
 
 run_headless: all
-	$(QEMU_RUN) -smp 5 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
+	qemu-system-x86_64 -smp 4 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
 
 target/ahci-scratch.img:
 	@mkdir -p $(dir $@)
@@ -270,13 +175,13 @@ target/ahci-scratch.img:
 	printf 'OSX64-AHCI-SCRATCH-2026' | dd of=$@ bs=1 conv=notrunc status=none
 
 run_headless_scratch: all target/ahci-scratch.img
-	$(QEMU_RUN) -smp 5 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 -drive file=target/ahci-scratch.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 $(QEMU_DEBUG)
+	qemu-system-x86_64 -smp 4 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 -drive file=target/ahci-scratch.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1
 
 rerun:
-	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
+	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
 
 usb_rerun:
-	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial null $(QEMU_DEBUG) -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
+	qemu-system-x86_64 -smp 4 -m 4096 -vga std -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
 	-drive file=usb_extended.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 \
 	-device usb-ehci,id=ehci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=ehci.0
 #	-device piix3-usb-uhci,id=usb-uhci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=usb-uhci.0 \

@@ -4,15 +4,14 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 
 if (( $# != 3 )); then
-    echo "Usage: $0 STAGED_BOOT STAGED_SYSTEM OUTPUT_IMAGE" >&2
+    echo "Usage: $0 STAGED_PARTITION_1 STAGED_PARTITION_2 OUTPUT_IMAGE" >&2
     exit 2
 fi
-stage_boot=$1
-stage_system=$2
+stage_p1=$1
+stage_p2=$2
 img=$3
-config="$stage_boot/grub/grub.cfg"
-if [[ ! -f "$stage_boot/kernel.elf" || ! -f "$stage_boot/osx64-boot.marker" ||
-      ! -f "$config" || ! -d "$stage_system" ]]; then
+config="$stage_p1/boot/grub/grub.cfg"
+if [[ ! -f "$stage_p1/boot/kernel.elf" || ! -f "$config" || ! -d "$stage_p2" ]]; then
     echo "Incomplete staged partitions" >&2
     exit 1
 fi
@@ -31,33 +30,29 @@ cleanup() {
 trap cleanup EXIT
 
 root_uuid=$(sed -nE 's/.*root=UUID=([0-9a-fA-F-]{36}).*/\1/p' "$config" | head -n 1)
-uuid_pattern='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-if [[ ! "$root_uuid" =~ $uuid_pattern ]]; then
-    echo "Missing or invalid SYSTEM UUID in $config" >&2
+if [[ ! "$root_uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    echo "No valid root UUID found in $config" >&2
     exit 1
 fi
-boot_uuid=$(uuidgen | tr '[:upper:]' '[:lower:]')
 
 mkdir -p "$(dirname -- "$img")"
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/osx64-image.XXXXXX")
 tmp_img=$(mktemp "${img}.XXXXXX")
 
-truncate -s 32M "$work_dir/boot.img"
-truncate -s 478M "$work_dir/system.img"
-mke2fs -q -F -t ext2 -U "$boot_uuid" -d "$stage_boot" "$work_dir/boot.img"
-mke2fs -q -F -t ext2 -U "$root_uuid" -d "$stage_system" "$work_dir/system.img"
+truncate -s 19M "$work_dir/p1.img"
+truncate -s 60M "$work_dir/p2.img"
+mke2fs -q -F -t ext2 -U "$root_uuid" -d "$stage_p1" "$work_dir/p1.img"
+mke2fs -q -F -t ext2 -d "$stage_p2" "$work_dir/p2.img"
 
-# GRUB's core image occupies the gap between the MBR and BOOT partition.
-# The BOOT UUID is unique to this image; the marker is only a human-readable
-# layout identifier and is not used to select among multiple bootable disks.
-cat > "$work_dir/load.cfg" <<EOF
-search --fs-uuid --set=root $boot_uuid
-set prefix=(\$root)/grub
+# GRUB's core image occupies the gap between the MBR and partition 1.
+cat > "$work_dir/load.cfg" <<'EOF'
+set root=(hd0,msdos1)
+set prefix=($root)/boot/grub
 normal
 EOF
-grub-mkimage -O i386-pc -d "$grub_dir" -p /grub \
+grub-mkimage -O i386-pc -d "$grub_dir" -p '(hd0,msdos1)/boot/grub' \
     -c "$work_dir/load.cfg" -o "$work_dir/core.img" \
-    biosdisk part_msdos ext2 search search_fs_uuid normal configfile multiboot all_video
+    biosdisk part_msdos ext2 normal configfile multiboot all_video
 core_size=$(stat -c %s "$work_dir/core.img")
 if (( core_size > 2047 * 512 )); then
     echo "GRUB core image does not fit before the first partition" >&2
@@ -71,14 +66,14 @@ if (( boot_start != 1 || core_start != 2 || core_sectors != (core_size - 512 + 5
     exit 1
 fi
 
-truncate -s 512M "$tmp_img"
+truncate -s 100M "$tmp_img"
 parted -s "$tmp_img" mklabel msdos
-parted -s "$tmp_img" mkpart primary ext2 1MiB 33MiB
-parted -s "$tmp_img" mkpart primary ext2 33MiB 511MiB
+parted -s "$tmp_img" mkpart primary ext2 1MiB 20MiB
+parted -s "$tmp_img" mkpart primary ext2 20MiB 80MiB
 parted -s "$tmp_img" set 1 boot on
 
-dd if="$work_dir/boot.img" of="$tmp_img" bs=1M seek=1 conv=notrunc,sparse status=none
-dd if="$work_dir/system.img" of="$tmp_img" bs=1M seek=33 conv=notrunc,sparse status=none
+dd if="$work_dir/p1.img" of="$tmp_img" bs=1M seek=1 conv=notrunc status=none
+dd if="$work_dir/p2.img" of="$tmp_img" bs=1M seek=20 conv=notrunc status=none
 # Keep the partition table and MBR signature created by parted.
 dd if="$grub_dir/boot.img" of="$tmp_img" bs=1 count=440 conv=notrunc status=none
 dd if="$work_dir/core.img" of="$tmp_img" bs=512 seek=1 conv=notrunc status=none

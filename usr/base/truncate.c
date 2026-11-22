@@ -21,16 +21,16 @@ static int parse_length(const char *text, off_t *length)
 int main(char *argv[])
 {
     if (!argv || !argv[0] || !argv[1] || argv[2]) {
-        dprintf(2, "usage: truncate file length\n");
-        exit(2);
+        printf("truncate [path] [length]\n");
+        exit(1);
     }
     off_t length;
     if (parse_length(argv[1], &length) != 0) {
-        dprintf(2, "truncate: invalid length '%s'\n", argv[1]);
-        exit(2);
+        printf("length not valid\n");
+        exit(1);
     }
     if (truncate(argv[0], length) != 0) {
-        dprintf(2, "truncate: cannot resize '%s'\n", argv[0]);
+        printf("truncate failed\n");
         exit(1);
     }
     exit(0);

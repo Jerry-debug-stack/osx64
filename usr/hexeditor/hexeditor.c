@@ -198,14 +198,14 @@ int main(char *argv[]) {
         fname = (const char *)argv[0];
     }
     if (!u_copy_string(filename, sizeof(filename), fname)) {
-        dprintf(2, "hexeditor: filename too long\n");
+        printf("Filename too long.\n");
         return 1;
     }
 
     // 以读写方式打开文件，不存在则创建
     fd = open(filename, O_RDWR | O_CREAT, 0644);
     if (fd < 0) {
-        dprintf(2, "hexeditor: cannot open file %s\n", filename);
+        printf("Failed to open file %s\n", filename);
         return 1;
     }
 

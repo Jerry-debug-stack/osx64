@@ -248,7 +248,7 @@ static bool alloc_logic_cpu_id(void) {
     return cpus->total_num != 0;
 }
 
-uint32_t get_logic_cpu_id_bootstrap(void){
+uint32_t get_logic_cpu_id(void){
     /* MADT type-0 entries contain 8-bit xAPIC IDs. Read the processor's
      * initial ID from CPUID, independent of the local APIC MMIO mapping. */
     uint32_t eax, ebx, ecx, edx;

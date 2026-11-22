@@ -1,5 +1,4 @@
 #include "sysapi.h"
-#include "uconst.h"
 #include "uprintf.h"
 #include "ustring.h"
 
@@ -31,14 +30,6 @@ static void print_ip(uint32_t address)
 {
     printf("%u.%u.%u.%u", address >> 24, (address >> 16) & 255,
            (address >> 8) & 255, address & 255);
-}
-
-static void manual_override(void)
-{
-    /* Keep an active netmanager from taking back an explicit netctl change. */
-    (void)mkdir("/run/network", 0755);
-    int fd = open("/run/network/manual", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) close(fd);
 }
 
 static int show(void)
@@ -75,22 +66,7 @@ int main(char *argv[])
             printf("netctl: could not clear network configuration\n");
             exit(1);
         }
-        manual_override();
         exit(show() ? 1 : 0);
-    }
-    uint32_t destination;
-    if (argc == 2 && !strcmp(argv[0], "mtu") &&
-        !parse_ip(argv[1], &destination)) {
-        int mtu = udp_path_mtu(destination);
-        if (mtu < 0) {
-            printf("netctl: no route to destination\n");
-            exit(1);
-        }
-        printf("UDP path MTU estimate to ");
-        print_ip(destination);
-        printf(": %d bytes; UDP payload without IP fragments: %d bytes\n",
-               mtu, mtu - 28);
-        exit(0);
     }
     if (argc >= 3 && argc <= 5 && !strcmp(argv[0], "static") &&
         !parse_ip(argv[1], &config.address) &&
@@ -98,19 +74,17 @@ int main(char *argv[])
         (argc < 4 || !parse_ip(argv[3], &config.gateway)) &&
         (argc < 5 || !parse_ip(argv[4], &config.dns))) {
         int conflict = net_probe_address(config.address, config.netmask);
-        if (conflict != NET_PROBE_AVAILABLE) {
-            dprintf(2, conflict == NET_PROBE_CONFLICT ?
-                   "netctl: address already in use\n" :
+        if (conflict) {
+            printf(conflict > 0 ? "netctl: address already in use\n" :
                                   "netctl: could not verify address\n");
             exit(1);
         }
         if (net_set_config(&config)) {
-            dprintf(2, "netctl: invalid address, mask, or gateway\n");
+            printf("netctl: invalid address, mask, or gateway\n");
             exit(1);
         }
-        manual_override();
         exit(show() ? 1 : 0);
     }
-    dprintf(2, "usage: netctl [show|clear|mtu IP|static IP MASK [GATEWAY [DNS]]]\n");
-    exit(2);
+    printf("usage: netctl [show|clear|static IP MASK [GATEWAY [DNS]]]\n");
+    exit(1);
 }

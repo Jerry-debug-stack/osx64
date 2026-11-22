@@ -1,32 +1,20 @@
 #include "lib/elf.h"
 #include "const.h"
-#include "uconst.h"
 #include "fs/fs.h"
 #include "fs/fsmod.h"
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "lib/io.h"
 
-elf_image_t* elf_file_executable(int fd, int *error)
+elf_image_t* elf_file_executable(int fd)
 {
     stat_t stat;
     elf64_header_t header;
-    *error = kernel_fstat(fd, &stat);
-    if (*error < 0)
+    if (kernel_fstat(fd, &stat) != 0 || !S_ISREG(stat.mode) ||
+        stat.file_size < sizeof(header) || stat.file_size > INT64_MAX ||
+        sys_lseek(fd, 0, SEEK_SET) != 0 ||
+        kernel_read(fd, (char *)&header, sizeof(header)) != sizeof(header))
         return NULL;
-    *error = OS_ERR_BAD_FORMAT;
-    if (!S_ISREG(stat.mode) || stat.file_size < sizeof(header) ||
-        stat.file_size > INT64_MAX)
-        return NULL;
-    int seek_result = sys_lseek(fd, 0, SEEK_SET);
-    if (seek_result < 0) {
-        *error = seek_result;
-        return NULL;
-    }
-    if (kernel_read(fd, (char *)&header, sizeof(header)) != sizeof(header)) {
-        *error = OS_ERR_IO;
-        return NULL;
-    }
 
     if (header.elf_ident[0] != 0x7f || header.elf_ident[1] != 'E' ||
         header.elf_ident[2] != 'L' || header.elf_ident[3] != 'F' ||
@@ -48,17 +36,13 @@ elf_image_t* elf_file_executable(int fd, int *error)
         return NULL;
 
     elf_image_t *image = kmalloc(sizeof(*image) + table_size);
-    if (!image) {
-        *error = OS_ERR_NO_MEMORY;
+    if (!image)
         return NULL;
-    }
     image->header = header;
     if (sys_lseek(fd, header.elf_part_header_offset, SEEK_SET) !=
             (off_t)header.elf_part_header_offset ||
-        kernel_read(fd, (char *)image->parts, table_size) != (ssize_t)table_size) {
-        *error = OS_ERR_IO;
+        kernel_read(fd, (char *)image->parts, table_size) != (ssize_t)table_size)
         goto fail;
-    }
 
     uint64_t total_load_bytes = 0;
     bool entry_in_code = false;

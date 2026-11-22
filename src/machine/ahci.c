@@ -169,8 +169,7 @@ static int ahci_restart_port(hba_port_t *port)
     return 0;
 }
 
-static void ahci_register_device(hba_mem_t *hba, int port_no,
-                                 uint32_t pci_address)
+static void ahci_register_device(hba_mem_t *hba, int port_no)
 {
     if (ahci_mgr.count >= AHCI_MAX_DEVICES)
         return;
@@ -179,7 +178,6 @@ static void ahci_register_device(hba_mem_t *hba, int port_no,
     d->hba = hba;
     d->port = &hba->ports[port_no];
     d->port_no = port_no;
-    d->pci_address = pci_address;
     spin_lock_init(&d->lock);
     INIT_LIST_HEAD(&d->req_queue);
     INIT_LIST_HEAD(&d->completed);
@@ -236,7 +234,7 @@ void *init_ahci_disk(int pcie_addr)
             if (dt == AHCI_DEV_SATA)
             {
                 wb_printf("[ AHCI  ] SATA drive found at port %d\n", i);
-                ahci_register_device(hbamem, i, pcie_addr);
+                ahci_register_device(hbamem, i);
             }
             else if (dt == AHCI_DEV_SATAPI)
                 wb_printf("[ AHCI  ] SATAPI drive found at port %d\n", i);
@@ -291,7 +289,7 @@ void ahci_kernel_thread(void) {
                         ahci_request_t *req = dev->active[s];
                         if (!req) continue;
                         dev->active[s] = NULL;
-                        ahci_finish_request(req, OS_ERR_IO);
+                        ahci_finish_request(req, -1);
                     }
                     if (dev->command_pages[0]) {
                         /* The FIS receive engine may still write to page 0. */
@@ -309,8 +307,7 @@ void ahci_kernel_thread(void) {
                 while (!list_empty(&dev->req_queue)) {
                     list_head_t *first = dev->req_queue.next;
                     list_del_init(first);
-                    ahci_finish_request(container_of(first, ahci_request_t, list),
-                                        OS_ERR_IO);
+                    ahci_finish_request(container_of(first, ahci_request_t, list), -1);
                 }
                 spin_unlock(&dev->lock);
                 for (int p = 0; p < 3; p++) {
@@ -342,7 +339,7 @@ void ahci_kernel_thread(void) {
                     dev->active[s] = NULL;
                     ahci_finish_request(req,
                         req->flush || (issued & (1U << s)) ||
-                        (uint32_t)s == error_slot ? OS_ERR_IO : 0);
+                        (uint32_t)s == error_slot ? -1 : 0);
                 }
                 spin_unlock(&dev->lock);
                 if (restarted)
@@ -429,7 +426,7 @@ static void ahci_refill_locked(ahci_device_t *dev)
         list_del_init(first);
         bool is_flush = req->flush;
         if (ahci_issue_locked(dev, req, slot)) {
-            req->status = OS_ERR_INVALID;
+            req->status = -1;
             list_add_tail(&req->list, &dev->completed);
         }
         if (is_flush) break;
@@ -467,9 +464,9 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
                     (uint64_t)count * dev->logical_sector_bytes +
                     ((uint64_t)buf & 0xfff) > AHCI_PRDT_BYTES)) ||
         (flush && (count || buf)))
-        return OS_ERR_INVALID;
+        return -1;
     ahci_request_t *req = kmalloc(sizeof(*req));
-    if (!req) return OS_ERR_NO_MEMORY;
+    if (!req) return -1;
     memset(req, 0, sizeof(*req));
 
     req->lba = lba;
@@ -484,7 +481,7 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
                                     dev->logical_sector_bytes,
                                     get_current()->cr3)) {
         kfree(req);
-        return OS_ERR_INVALID;
+        return -1;
     }
 
     /* The short issue path needs IRQ exclusion for its device lock. A fast
@@ -495,7 +492,7 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
         spin_unlock(&dev->lock);
         io_set_intr(intr);
         kfree(req);
-        return OS_ERR_IO;
+        return -1;
     }
     int slot = list_empty(&dev->req_queue) ?
                ahci_available_slot(dev, flush) : -1;
@@ -506,7 +503,7 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
         spin_unlock(&dev->lock);
         io_set_intr(intr);
         kfree(req);
-        return OS_ERR_INVALID;
+        return -1;
     }
     spin_unlock(&dev->lock);
     io_set_intr(intr);
@@ -816,7 +813,7 @@ void init_ahci_mem(void)
 {
     memset(&ahci_mgr, 0, sizeof(ahci_mgr));
     ahci_hba_count = 0;
-    if (irq_event_init(&ahci_mgr.event))
+    if (irq_event_init(&ahci_mgr.event, 10))
         ahci_mgr.poll_fallback = 1;
     else
         ahci_mgr.event_ready = 1;
@@ -828,18 +825,16 @@ static int ahci_block_transfer(block_device_t *bdev, uint64_t lba,
     ahci_device_t *adev = (ahci_device_t *)bdev->private_data;
     uint32_t sector_bytes = bdev->block_size;
     if (sector_bytes != 512 && sector_bytes != 4096)
-        return OS_ERR_UNSUPPORTED;
+        return -1;
     if (count > bdev->total_blocks || lba > bdev->total_blocks - count)
-        return OS_ERR_INVALID;
-    if (count && !buffer)
-        return OS_ERR_INVALID;
+        return -1;
 
     /* AHCI PRD addresses and byte counts must be two-byte aligned. */
     uint8_t *bounce = NULL;
     if ((uint64_t)buffer & 1) {
         bounce = kmalloc(4096);
         if (!bounce)
-            return OS_ERR_NO_MEMORY;
+            return -1;
     }
 
     uint8_t *ptr = buffer;
@@ -850,12 +845,10 @@ static int ahci_block_transfer(block_device_t *bdev, uint64_t lba,
             chunk = count;
         if (bounce && write)
             memcpy(bounce, ptr, chunk * sector_bytes);
-        int result = ahci_submit(adev, lba, chunk, bounce ? bounce : ptr,
-                                 write, 0);
-        if (result < 0) {
+        if (ahci_submit(adev, lba, chunk, bounce ? bounce : ptr, write, 0)) {
             if (bounce)
                 kfree(bounce);
-            return result;
+            return -1;
         }
         if (bounce && !write)
             memcpy(ptr, bounce, chunk * sector_bytes);
@@ -891,18 +884,18 @@ static uint32_t ahci_identify_logical_sector_bytes(const ahci_identify_t *id)
     return id->logical_sector_words == 2048 ? 4096 : 0;
 }
 
-static void ahci_identify_ascii(char *out, const uint8_t *raw,
-                                unsigned length)
+static void ahci_identify_model(char model[41], const ahci_identify_t *id)
 {
     /* ATA IDENTIFY stores each pair of ASCII bytes in reversed byte order. */
-    for (unsigned i = 0; i < length; i += 2) {
-        uint8_t first = raw[i + 1];
-        uint8_t second = raw[i];
-        out[i] = first >= 32 && first <= 126 ? first : '?';
-        out[i + 1] = second >= 32 && second <= 126 ? second : '?';
+    for (unsigned i = 0; i < 40; i += 2) {
+        uint8_t first = id->model_number[i + 1];
+        uint8_t second = id->model_number[i];
+        model[i] = first >= 32 && first <= 126 ? first : '?';
+        model[i + 1] = second >= 32 && second <= 126 ? second : '?';
     }
-    while (length && out[length - 1] == ' ') length--;
-    out[length] = 0;
+    unsigned length = 40;
+    while (length && model[length - 1] == ' ') length--;
+    model[length] = 0;
 }
 
 static int ahci_register_block_device(ahci_device_t *adev)
@@ -922,12 +915,7 @@ static int ahci_register_block_device(ahci_device_t *adev)
     bdev->total_blocks = adev->identify.lba_sectors_48;
     bdev->block_size = adev->logical_sector_bytes;
     bdev->bus = BLOCK_BUS_AHCI;
-    bdev->pci_address = adev->pci_address;
-    bdev->controller_port = adev->port_no;
-    ahci_identify_ascii(bdev->model, adev->identify.model_number, 40);
-    ahci_identify_ascii(bdev->serial, adev->identify.serial_number, 20);
-    ahci_identify_ascii(bdev->firmware,
-                        adev->identify.firmware_revision, 8);
+    ahci_identify_model(bdev->model, &adev->identify);
     unsigned speed = (adev->port->ssts >> 4) & 15;
     if (speed >= 1 && speed <= 3)
         bdev->link_kbps = 1500000U << (speed - 1);

@@ -211,7 +211,7 @@ void ehci_cancel_address(struct ehci_controller *hc, uint8_t address)
         req->status = -1;
         req->error_token = 0;
         hc->retiring_req = req;
-        hc->retire_started_ticks = hpet_time_ns();
+        hc->retire_started_ticks = atomic_64_read(&wall_clock_ticks);
     }
     if (hc->retiring_req &&
         ehci_request_address(hc->retiring_req) == address) {
@@ -326,8 +326,8 @@ int ehci_interrupt_interval(uint8_t b_interval,
 
 static uint64_t ehci_interrupt_poll_timeout(uint16_t period_frames)
 {
-    uint64_t ticks = 2ULL * period_frames * 1000000000ULL / 1000;
-    return ticks < 1000000000ULL / 10 ? 1000000000ULL / 10 : ticks;
+    uint64_t ticks = 2ULL * period_frames * CLOCK_FREQ / 1000;
+    return ticks < CLOCK_FREQ / 10 ? CLOCK_FREQ / 10 : ticks;
 }
 
 /* EHCI 1.0 §4.6, §4.10.7: all entries share a phase-zero tree. Longer
@@ -937,8 +937,8 @@ int ehci_interrupt_in_start(ehci_periodic_qh_t *entry, uint16_t length,
      * interval has passed since the last completed/retired transaction. */
     if (entry->interval_frames > 1024 && entry->have_service_time &&
         !usb_hcd_timed_out(entry->last_service_ticks,
-                            hpet_time_ns(),
-                            (uint64_t)entry->interval_frames * 1000000000ULL / 1000)) {
+                            atomic_64_read(&wall_clock_ticks),
+                            (uint64_t)entry->interval_frames * CLOCK_FREQ / 1000)) {
         mutex_unlock(&entry->request_lock);
         return -2;
     }
@@ -990,7 +990,7 @@ int ehci_interrupt_in_start(ehci_periodic_qh_t *entry, uint16_t length,
     int started = ehci_set_periodic_schedule(hc, hc->cap_length, 1) == 0;
     if (!started) ehci_periodic_fail(hc);
     if (started)
-        entry->pending_started_ticks = hpet_time_ns();
+        entry->pending_started_ticks = atomic_64_read(&wall_clock_ticks);
     mutex_unlock(&hc->periodic_lock);
     mutex_unlock(&entry->request_lock);
     return started ? 0 : -1;
@@ -1015,7 +1015,7 @@ int ehci_interrupt_in_poll(ehci_periodic_qh_t *entry, void *buffer)
         (token & EHCI_QTD_ACTIVE) &&
         !(token & EHCI_QTD_FATAL) && !(overlay & EHCI_QTD_FATAL) &&
         !usb_hcd_timed_out(entry->pending_started_ticks,
-                            hpet_time_ns(),
+                            atomic_64_read(&wall_clock_ticks),
                             ehci_interrupt_poll_timeout(entry->period_frames))) {
         mutex_unlock(&entry->request_lock);
         return -3;
@@ -1050,7 +1050,7 @@ int ehci_interrupt_in_poll(ehci_periodic_qh_t *entry, void *buffer)
                 }
             }
         }
-        entry->last_service_ticks = hpet_time_ns();
+        entry->last_service_ticks = atomic_64_read(&wall_clock_ticks);
         entry->have_service_time = true;
         ehci_periodic_release_pending(entry);
         if (!halted && ehci_set_periodic_schedule(hc, hc->cap_length, 1) != 0) {
@@ -1475,8 +1475,6 @@ static struct ehci_device *ehci_enumerate_device(struct ehci_controller *hc,
                                                 max_packet_size) != 0) {
         goto err;
     }
-    dev->vendor_id = (uint16_t)buf[8] | ((uint16_t)buf[9] << 8);
-    dev->product_id = (uint16_t)buf[10] | ((uint16_t)buf[11] << 8);
     if (buf[4] == 9) {
         hub_protocol = usb_high_speed_hub_protocol(buf, 18);
         if (hub_protocol < 0) {
@@ -1719,20 +1717,8 @@ static int ehci_register_block_device(struct ehci_device *dev)
 {
     block_device_t *bdev = kmalloc(sizeof(real_device_t));
     if (!bdev) return -1;
-    memset(bdev, 0, sizeof(real_device_t));
     bdev->total_blocks = dev->block_count;
     bdev->block_size = dev->block_size;
-    bdev->bus = BLOCK_BUS_USB;
-    bdev->pci_address = ((uint32_t)dev->hc->bus << 16) |
-                        ((uint32_t)dev->hc->dev << 11) |
-                        ((uint32_t)dev->hc->func << 8);
-    struct ehci_device *root = dev;
-    while (root->parent) root = root->parent;
-    bdev->controller_port = root->port + 1;
-    bdev->vendor_id = dev->vendor_id;
-    bdev->product_id = dev->product_id;
-    bdev->usb_speed_kbps = dev->speed == EHCI_SPEED_HIGH ? 480000 :
-                           dev->speed == EHCI_SPEED_FULL ? 12000 : 1500;
     bdev->private_data = dev;
     bdev->type = BLOCK_DISK;
     bdev->removable_usb = 1;
@@ -1934,7 +1920,7 @@ static int ehci_scan_hub(struct ehci_device *hub, unsigned depth,
             continue;
         }
         hub->hub_retry_after[port - 1] =
-            hpet_time_ns() + 1000000000ULL;
+            atomic_64_read(&wall_clock_ticks) + CLOCK_FREQ;
         if (!(status & USB_HUB_PORT_POWER) ||
             (status & USB_HUB_PORT_OVER_CURRENT))
             continue;
@@ -2007,7 +1993,7 @@ static void ehci_attach_device(struct ehci_device *dev, unsigned depth,
             dev->hub_scan_pending = false;
         if (dev->hub_scan_pending)
             dev->hub_scan_retry_after =
-                hpet_time_ns() + 1000000000ULL;
+                atomic_64_read(&wall_clock_ticks) + CLOCK_FREQ;
     }
 }
 
@@ -2083,7 +2069,7 @@ static void ehci_poll_root_ports(struct ehci_controller *hc, bool allow_attach)
                 continue; /* Leave change pending for retry. */
             hc->ports[port] = NULL;
             hc->root_retry_after[port] =
-                hpet_time_ns() + 1000000000ULL;
+                atomic_64_read(&wall_clock_ticks) + CLOCK_FREQ;
             wb_printf("[ EHCI  ] root port %d disconnected\n", port);
         }
         if (!(status & EHCI_PORTSC_CCS)) {
@@ -2099,7 +2085,7 @@ static void ehci_poll_root_ports(struct ehci_controller *hc, bool allow_attach)
             !(status & EHCI_PORTSC_CCS) ||
             (status & EHCI_PORTSC_OWNER))
             continue;
-        uint64_t now = hpet_time_ns();
+        uint64_t now = atomic_64_read(&wall_clock_ticks);
         if (now < hc->root_retry_after[port]) continue;
         mdelay(100); /* Debounce before address-zero traffic. */
         status = ehci_read32(hc, reg);
@@ -2109,7 +2095,7 @@ static void ehci_poll_root_ports(struct ehci_controller *hc, bool allow_attach)
             hc, NULL, port, EHCI_SPEED_HIGH);
         if (!dev) {
             hc->root_retry_after[port] =
-                hpet_time_ns() + 1000000000ULL;
+                atomic_64_read(&wall_clock_ticks) + CLOCK_FREQ;
             ehci_ack_port_change(hc, reg, status);
             continue;
         }
@@ -2145,7 +2131,7 @@ static int ehci_reset_hub_tts_locked(struct ehci_device *hub)
 static bool ehci_poll_hub_local_status(struct ehci_device *hub, uint64_t now)
 {
     uint16_t status = 0, change = 0;
-    hub->hub_status_retry_after = now + 1000000000ULL;
+    hub->hub_status_retry_after = now + CLOCK_FREQ;
     bool good = ehci_hub_local_status(hub, &status, &change) == 0 &&
                 !((status | change) &
                   ~(USB_HUB_STATUS_LOCAL_POWER |
@@ -2227,16 +2213,16 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
     if (depth >= 4 || hub->hc->failed)
         return;
     if (hub->hub_scan_pending && allow_attach) {
-        uint64_t now = hpet_time_ns();
+        uint64_t now = atomic_64_read(&wall_clock_ticks);
         if (now < hub->hub_scan_retry_after) return;
-        hub->hub_scan_retry_after = now + 1000000000ULL;
+        hub->hub_scan_retry_after = now + CLOCK_FREQ;
         if (!hub->hub_status_qh && ehci_start_hub_status(hub) != 0)
             return;
         if (ehci_scan_hub(hub, depth, true) != 0) return;
         hub->hub_scan_pending = false;
     }
     if (!hub->hub_status_qh) return;
-    uint64_t now = hpet_time_ns();
+    uint64_t now = atomic_64_read(&wall_clock_ticks);
     if (ehci_hub_uncertain(hub) && now < hub->hub_status_retry_after)
         return;
     bool fallback_due = hub->hub_status_polling &&
@@ -2264,7 +2250,7 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
                       hub->address);
     }
     if (fallback_due)
-        hub->hub_status_poll_after = now + 1000000000ULL;
+        hub->hub_status_poll_after = now + CLOCK_FREQ;
 
     bool force_scan = allow_attach || fallback_due ||
                       (was_polling && changed > 0);
@@ -2279,14 +2265,14 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
         bool event = force_scan ||
                      (changed > 0 &&
                       (bitmap[port / 8] & (1u << (port % 8))));
-        if (event) hub->hub_retry_after[index] = now + 1000000000ULL;
+        if (event) hub->hub_retry_after[index] = now + CLOCK_FREQ;
         if (!event && (!hub->hub_retry_after[index] ||
                        now < hub->hub_retry_after[index]))
             continue;
 
         uint16_t status, change;
         if (ehci_hub_port_status(hub, port, &status, &change) != 0) {
-            hub->hub_retry_after[index] = now + 1000000000ULL;
+            hub->hub_retry_after[index] = now + CLOCK_FREQ;
             struct ehci_device *old = hub->children[index];
             if (old && ehci_detach_device(old) == 0)
                 hub->children[index] = NULL;
@@ -2331,11 +2317,11 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
         }
         if (!(status & USB_HUB_PORT_POWER) ||
             (status & USB_HUB_PORT_OVER_CURRENT)) {
-            hub->hub_retry_after[index] = now + 1000000000ULL;
+            hub->hub_retry_after[index] = now + CLOCK_FREQ;
             continue;
         }
         if (hub->hub_parked[index]) {
-            hub->hub_retry_after[index] = now + 1000000000ULL;
+            hub->hub_retry_after[index] = now + CLOCK_FREQ;
             continue;
         }
         if (hub->children[index]) {
@@ -2348,7 +2334,7 @@ static void ehci_poll_hub(struct ehci_device *hub, unsigned depth,
         }
         unsigned reconnect_retry = 0;
 retry_hub_port:
-        hub->hub_retry_after[index] = now + 1000000000ULL;
+        hub->hub_retry_after[index] = now + CLOCK_FREQ;
         mdelay(100);
         if (ehci_hub_port_status(hub, port, &status, &change) != 0 ||
             !(status & USB_HUB_PORT_CONNECTION) ||
@@ -2468,7 +2454,7 @@ static enum usb_unplug_result ehci_unplug_device(
         block_get(disk);
         if (block_disk_prepare_unplug(disk) != 0) {
             block_put(disk);
-            return USB_UNPLUG_BUSY;
+            return USB_UNPLUG_FAILED;
         }
         bool flushed = block_disk_flush_quiesced(disk) == 0;
         *parked = 1;
@@ -2534,7 +2520,7 @@ void ehci_topology_thread(void)
             scanned = requested;
             usb_scan_finished(USB_SCAN_EHCI, scanned);
         }
-        (void)sys_sleep_ms(10);
+        mdelay(10);
     }
 }
 
@@ -3365,7 +3351,7 @@ static int ehci_bulk_phase_transition(struct ehci_controller *hc,
             return 1;
         }
         if (usb_hcd_timed_out(req->bulk.phase_switch_started_ticks, now,
-                              USB_HCD_RETIRE_TIMEOUT_SECONDS * 1000000000ULL))
+                              USB_HCD_RETIRE_TIMEOUT_SECONDS * CLOCK_FREQ))
             return -2;
         if (!(cmd & EHCI_CMD_ASE))
             ehci_write32(hc, op_base + EHCI_USBCMD, cmd | EHCI_CMD_ASE);
@@ -3374,7 +3360,7 @@ static int ehci_bulk_phase_transition(struct ehci_controller *hc,
     if (req->bulk.phase_switching != EHCI_BULK_SWITCH_STOPPING) return -1;
     if ((cmd & EHCI_CMD_ASE) || (status & EHCI_STS_ASS)) {
         if (usb_hcd_timed_out(req->bulk.phase_switch_started_ticks, now,
-                              USB_HCD_RETIRE_TIMEOUT_SECONDS * 1000000000ULL))
+                              USB_HCD_RETIRE_TIMEOUT_SECONDS * CLOCK_FREQ))
             return -2;
         if (cmd & EHCI_CMD_ASE)
             ehci_write32(hc, op_base + EHCI_USBCMD, cmd & ~EHCI_CMD_ASE);
@@ -3468,7 +3454,7 @@ void ehci_kernel_thread(void) {
         list_for_each_entry(hc, &ehci_controllers, ehci_controller_list) {
             spin_lock(&hc->lock);
             uint32_t op_base = hc->cap_length;
-            uint64_t now = hpet_time_ns();
+            uint64_t now = atomic_64_read(&wall_clock_ticks);
             uint32_t controller_status = ehci_read32(hc, op_base + EHCI_USBSTS);
             uint32_t active_qtd_token = hc->active_req &&
                     hc->active_req->qtd_head ? hc->active_req->qtd_head->token : 0;
@@ -3481,7 +3467,7 @@ void ehci_kernel_thread(void) {
                 report_failure = ehci_fail_controller(hc, now);
             } else if (hc->retiring_req &&
                      usb_hcd_timed_out(hc->retire_started_ticks, now,
-                                       USB_HCD_RETIRE_TIMEOUT_SECONDS * 1000000000ULL)) {
+                                       USB_HCD_RETIRE_TIMEOUT_SECONDS * CLOCK_FREQ)) {
                 failure_cause = "schedule retirement timeout";
                 report_failure = ehci_fail_controller(hc, now);
             }
@@ -3525,7 +3511,7 @@ void ehci_kernel_thread(void) {
                 ehci_request_t *req = hc->active_req;
                 int complete = 0;
                 if (usb_hcd_timed_out(req->started_ticks, now,
-                                      USB_HCD_REQUEST_TIMEOUT_SECONDS * 1000000000ULL)) {
+                                      USB_HCD_REQUEST_TIMEOUT_SECONDS * CLOCK_FREQ)) {
                     failure_cause = "request timeout";
                     report_failure = ehci_fail_controller(hc, now);
                 }
@@ -3674,7 +3660,6 @@ ehci_request_done:
                           active_qh_token);
             }
         }
-        /* Poll qTD completions without keeping a CPU runnable at idle. */
-        (void)sys_sleep_ms(1);
+        sys_yield();
     }
 }

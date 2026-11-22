@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include "uerror.h"
 
 /* IPv4 in host integer form: 192.168.77.1 is 0xc0a84d01. */
 typedef struct udp_peer {
@@ -12,46 +11,30 @@ typedef struct udp_peer {
     uint16_t reserved;
 } udp_peer_t;
 
-/* Network result names share the OS_ERR_* ABI. The aliases keep each
- * operation's intent visible at call sites. */
-#define NET_ERR_FAILURE OS_ERR_UNCLASSIFIED
-#define NET_UDP_ERR_TRUNCATED OS_ERR_TRUNCATED
-#define NET_TCP_ERR_ACCEPT_RETRY OS_ERR_AGAIN
-#define NET_ERR_TIMEOUT OS_ERR_TIMEOUT
-/* All network timeout arguments are milliseconds. UINT32_MAX waits without
- * a caller deadline. A zero timeout polls udp_recvfrom/tcp_recv immediately,
- * but is invalid for ping/tcp_connect/tcp_accept/tcp_send. Zero on
- * tcp_shutdown_write/tcp_close reports TIMEOUT if a write is still active;
- * it does not suppress the FIN when the connection is ready. */
+/* Network syscall results. These values are part of the user ABI.
+ * -2 is operation specific: a UDP receive discarded an oversized datagram,
+ * while TCP accept lost a pending peer or ran out of socket capacity. */
+#define NET_ERR_FAILURE -1
+#define NET_UDP_ERR_TRUNCATED -2
+#define NET_TCP_ERR_ACCEPT_RETRY -2
+#define NET_ERR_TIMEOUT -3
+/* UINT32_MAX waits without a caller deadline. Zero retains each operation's
+ * current meaning: immediate poll for receive, invalid for connect/send. */
 #define NET_TIMEOUT_INFINITE UINT32_MAX
-/* Configurable TCP retransmission deadline: zero disables it. The SYN
- * retry ceiling still applies when connect uses NET_TIMEOUT_INFINITE. */
-#define NET_TCP_FAILURE_TIMEOUT_MIN_MS 1000U
-#define NET_TCP_FAILURE_TIMEOUT_DEFAULT_MS 120000U
-#define NET_TCP_SYN_RETRY_CEILING_MS 180000U
 /* All sockets sharing one UDP port must opt in. Broadcast datagrams go to
  * every matching socket; unicast flows choose one socket by peer hash.
  * IPv4 multicast is not yet supported. */
 #define UDP_OPEN_REUSE 1U
-/* ping has a distinct no-reply result. The send-failure alias remains for
- * callers that need to name generic I/O failure; current transmit paths
- * report UNAVAILABLE or AGAIN when the source is known. */
-#define NET_PING_ERR_NO_REPLY OS_ERR_NO_REPLY
-#define NET_PING_ERR_SEND OS_ERR_IO
-#define NET_PING_ERR_UNAVAILABLE OS_ERR_UNAVAILABLE
+/* ping has two additional results: no reply before its deadline, and a
+ * failure to enqueue the echo request. */
+#define NET_PING_ERR_NO_REPLY -4
+#define NET_PING_ERR_SEND -5
+#define NET_PING_ERR_UNAVAILABLE -2
 
 /* A receive or connect call may return this after a matched ICMP error.
  * net_get_error(fd) supplies details for a live socket; use fd=-1 after a
  * failed tcp_connect, since that operation did not return a socket. */
-#define NET_ERR_ICMP OS_ERR_ICMP
-/* No bytes were accepted by the interrupted operation. */
-#define NET_ERR_INTERRUPTED OS_ERR_INTERRUPTED
-
-/* net_probe_address: zero is free, one is an ARP conflict. A probe already
- * running returns BUSY; other failures use NET_ERR_FAILURE. */
-#define NET_PROBE_AVAILABLE 0
-#define NET_PROBE_CONFLICT 1
-#define NET_PROBE_BUSY OS_ERR_BUSY
+#define NET_ERR_ICMP -6
 typedef struct net_icmp_error {
     uint8_t type;
     uint8_t code;
@@ -77,10 +60,6 @@ typedef struct net_tcp_status {
     uint8_t peer_eof;
     uint8_t connection_closed;
     uint8_t failure_reason;
-    /* Last OS_ERR_* from a background data send; zero if none. A later peer
-     * error can supersede failure_reason without erasing this observation.
-     * OS_ERR_AGAIN here describes TX contention, not a retryable connection. */
-    int32_t local_error;
 } net_tcp_status_t;
 
 #define NET_TCP_FAIL_NONE 0
@@ -122,12 +101,6 @@ typedef struct net_interface_info {
 /* Compatibility with callers that used this name for a one-frame buffer. */
 #define UDP_PAYLOAD_MAX UDP_SINGLE_FRAME_PAYLOAD_MAX
 #define UDP_RECV_MAX 65507
-
-/* Estimated IPv4 packet MTU for a unicast destination, including its IP
- * header. udp_path_mtu() returns 1500 until a matching ICMP Fragmentation
- * Needed lowers it, then keeps the estimate for up to ten minutes. Subtract
- * 28 for the largest UDP payload that fits without IPv4 fragmentation.
- * The initial estimate does not guarantee delivery across a smaller path. */
 
 /* TCP advertises an Ethernet-sized MSS. A write may keep multiple segments
  * in flight within the congestion and peer receive windows. TCP_SEND_MAX is

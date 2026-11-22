@@ -6,7 +6,6 @@ PAGE_ITEM_SMALL equ PAGE_PRESENT|PAGE_WRITABLE|PAGE_WRITE_THROUGH|PAGE_LEVEL_CAC
 PAGE_ITEM       equ PAGE_ITEM_SMALL|PAGE_BIG_ENTRY
 
 %include "pm.inc"
-%include "abi.inc"
 
 global _start
 global ptable4:data
@@ -15,25 +14,22 @@ global Debug,Nmi,Int3,Overflow,Bounds,UndefinedOpcode,DevNotAvailable,DoubleFaul
 global DoubleFault,CoprocessorSegmentOverRun,InvalidTSS,SegmentNotPresent,GeneralProtection,PageFault,x87FPUError
 global AlignmentCheck,MachineCheck,SIMDException,VirtualizationException,StackSegmentFault,Divide_Error
 global intr0,intr1,intr2,intr3,intr4,intr5,intr6,intr7,intr8,intr9,intr10,intr11,intr12,intr13,intr14,intr15,intr16,intr17,intr18,intr19,intr20,intr21,intr22,intr23
+global intr2_bsp
 global msi_intr_stubs:data
 global intr_resched,intr_apic_spurious
 global syscall_enter
 global task_switch_unlock,task_switch_double_unlock,asm_task_start,asm_task_start_go_out,asm_execv_out,asm_fork_child_back
 
 extern cstart,exception_handler
-extern intr_handler
+extern intr_handler,timer_intr_soft_bsp
+extern ap_startup_lock
 extern ap_ready_num
-extern ap_boot_stack_tops
 extern ap_start
 extern task_ready
 extern syscall_table
 extern fork_enter
 extern task_switch_complete_exit
 extern task_check_termination
-extern signal_dispatch_on_return
-extern syscall_account_enter
-extern syscall_account_exit
-extern sys_signal_return
 extern irq_exit_resched
 extern apic_resched_ipi
 
@@ -122,7 +118,6 @@ section .text64low
         mov es,rax
         mov ss,rax
         mov fs,rax
-        mov gs,rax
         mov rax,long_mode_high
         jmp rax
 
@@ -172,23 +167,17 @@ section .text64high
         call cstart
         jmp $
     .ap:
-        ; Pick this AP's private bootstrap stack before any C code runs.
-        mov eax,1
-        cpuid
-        shr ebx,24
-        and ebx,0xff
-        lea rax,[rel ap_boot_stack_tops]
-        mov rsp,[rax+rbx*8]
-        test rsp,rsp
-        jz .ap_halt
+        pause
+        xor rax,rax
+        mov ebx,1
+        lock cmpxchg [rel ap_startup_lock],ebx
+        cmp rax,0
+        jne .ap
+        mov rsp,ap_startup_stack_top
         call ap_start
         jmp $
-    .ap_halt:
-        hlt
-        jmp .ap_halt
 
-    %macro irq_err_save 1
-        swapgs_if_user %1
+    %macro irq_err_save 0
         push rax
         push rbx
         push rcx
@@ -214,9 +203,6 @@ section .text64high
     %endmacro
     %macro go_out 0
         cli
-        mov rdi,rsp
-        call signal_dispatch_on_return
-        swapgs_if_user 144
         pop rbx
         mov ds,rbx
         pop rbx
@@ -239,13 +225,12 @@ section .text64high
         iretq
     %endmacro
     %macro intr 1
-        irq_err_save 8
+        irq_err_save
         call [rel intr_handler + (%1) * 8]
         call irq_exit_resched
         go_out
     %endmacro
     %macro save 0
-        swapgs_if_user 8
         push rax
         push rbx
         push rcx
@@ -269,148 +254,124 @@ section .text64high
         mov es,rbx
         mov ds,rbx
     %endmacro
-
-    ; Swap to the kernel GS base only when the interrupted/entered context
-    ; was ring 3.  The argument is the offset of the saved CS in the frame.
-    %macro swapgs_if_user 1
-        test byte [rsp + %1], 3
-        jz %%skip
-        swapgs
-    %%skip:
-    %endmacro
-
-    ; Restore only the syscall ABI inputs from the saved registers_t frame.
-    ; User-visible caller-saved registers are restored by iretq from the same
-    ; frame; r10/r11 are not C ABI syscall arguments here.
-    %macro load_syscall_args 0
-        mov rax, [rsp + 128]   ; syscall number / return value slot
-        mov rdi, [rsp + 88]    ; arg1
-        mov rsi, [rsp + 80]    ; arg2
-        mov rdx, [rsp + 104]   ; arg3
-        mov rcx, [rsp + 112]   ; arg4
-        mov r8,  [rsp + 72]    ; arg5
-        mov r9,  [rsp + 64]    ; arg6
-    %endmacro
-
+ 
     align 16
     Divide_Error:
         push -1
         push 0
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     Debug:
         push -1
         push 1
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     Nmi:
         push -1
         push 2
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     Int3:
         push -1
         push 3
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     Overflow:
         push -1
         push 4
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     Bounds:
         push -1
         push 5
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     UndefinedOpcode:
         push -1
         push 6
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     DevNotAvailable:
         push -1
         push 7
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     DoubleFault:
         push -1
         push 8
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     CoprocessorSegmentOverRun:
         push -1
         push 9
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     InvalidTSS:
         push 10
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     SegmentNotPresent:
         push 11
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     StackSegmentFault:
         push 12
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     GeneralProtection:
         push 13
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     PageFault:
         push 14
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     x87FPUError:
         push -1
         push 16
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     AlignmentCheck:
         push -1
         push 17
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     MachineCheck:
         push -1
         push 18
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     SIMDException:
         push -1
         push 19
-        irq_err_save 24
+        irq_err_save
         jmp handler
     align 16
     VirtualizationException:
         push -1
         push 20
-        irq_err_save 24
+        irq_err_save
         jmp handler
     handler:
-        mov rdi,rsp
         call exception_handler
-        swapgs_if_user 160
         pop rax
         mov ds,rax
         pop rax
@@ -488,6 +449,12 @@ section .text64high
         %assign msi_index msi_index + 1
     %endrep
     align 16
+    intr2_bsp :
+        save
+        call timer_intr_soft_bsp
+        call irq_exit_resched
+        go_out
+    align 16
     intr_resched:
         save
         call apic_resched_ipi
@@ -516,9 +483,11 @@ section .text64high
         ret
     
     asm_task_start:
+        ;AP 已不再使用共用启动栈后，才允许下一个 AP 取得它。
         mov rsp, rdi
-        ; Publish the AP's initialized state after leaving its boot stack.
+        ; Publish the AP's initialized state before the BSP observes this count.
         lock inc dword[rel ap_ready_num]
+        mov dword[rel ap_startup_lock],0
         pop rbx
         pop rbp
         pop r12
@@ -539,6 +508,7 @@ section .text64high
         push rbx
         ;保存栈的位置
         mov [rdi],rsp
+        dec dword[rcx]
         sfence
         ;先离开旧栈，再解锁；旧任务可能立即在其他 CPU 上运行。
         mov rsp,[rsi]
@@ -568,6 +538,7 @@ section .text64high
         push rbx
         ;保存栈的位置
         mov [rdi],rsp
+        sub dword[rcx],2
         sfence
         ;等待队列解锁后旧任务可被唤醒，必须先完成切栈。
         mov rsp,[rsi]
@@ -598,18 +569,12 @@ section .text64high
 
     syscall_enter:
         save
-        ; C accounting may clobber all caller-saved registers.  The syscall
-        ; inputs are already in the registers_t frame, so reload just those.
-        call syscall_account_enter
-        load_syscall_args
-        cmp rax,OS_SYS_LIMIT
+        cmp rax,128
         jae .bad
         
         ;处理特殊
-        cmp rax,OS_SYS_FORK
+        cmp rax,24
         je .fork
-        cmp rax,OS_SYS_SIGRETURN
-        je .sigreturn
 
         shl rax, 3
         mov rbx, syscall_table          ; 64位绝对地址加载
@@ -624,13 +589,7 @@ section .text64high
         call task_check_termination
         mov rax,r12
     .out:
-        mov [rsp + 128],rax
-    .out_saved:
-        call syscall_account_exit
         cli
-        mov rdi,rsp
-        call signal_dispatch_on_return
-        swapgs_if_user 144
         pop rbx
         mov ds,rbx
         pop rbx
@@ -649,10 +608,10 @@ section .text64high
         pop rdx
         pop rcx
         pop rbx
-        pop rax
+        add rsp,8
         iretq
     .bad:
-        mov rax,OS_ERR_UNCLASSIFIED
+        mov rax,-1
         jmp .out
     
     .fork:
@@ -663,17 +622,6 @@ section .text64high
         call task_check_termination
         mov rax,r12
         jmp .out
-
-    .sigreturn:
-        mov rdi,rsp
-        sti
-        call sys_signal_return
-        test eax,eax
-        jz .sigreturn_ok
-        mov qword [rsp + 128],-1
-    .sigreturn_ok:
-        call task_check_termination
-        jmp .out_saved
 
     asm_fork_child_back:
         sti
@@ -698,7 +646,6 @@ section .text64high
         pop rcx
         pop rbx
         pop rax
-        swapgs
         iretq
 
 section .kernel.bss nobits alloc
@@ -706,6 +653,9 @@ section .kernel.bss nobits alloc
     kernel_stack_bottom:
         resb 4096 ;栈空间
     kernel_stack_top:
+    ap_startup_stack_bottom:
+        resb 16 * 1024
+    ap_startup_stack_top:
 
 ;会被加载到0x10000
 section .apboot16

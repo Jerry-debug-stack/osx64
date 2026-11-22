@@ -179,8 +179,6 @@ typedef struct usb_device {
     // 设备状态
     uint8_t address;                 // 分配的总线地址 (1-127)
     uint8_t speed;                    // 0 全速，1 低速 (这里我们只关心全速)
-    uint16_t vendor_id;
-    uint16_t product_id;
     uint8_t config_value;             // 激活的配置值
 
     bool is_mass_storage;

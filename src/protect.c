@@ -5,21 +5,10 @@
 #include "lib/string.h"
 #include "view/view.h"
 #include "machine/cpu.h"
-#include "machine/msr.h"
 #include "machine/uart.h"
 #include "lib/io.h"
 
 extern GLOBAL_CPU *cpus;
-
-void init_cpu_local(uint32_t id)
-{
-    CPU_ITEM *cpu = &cpus->items[id];
-    cpu->logic_id = id;
-    msr_write(IA32_FS_BASE, 0);
-    msr_write(IA32_GS_BASE, (uint64_t)cpu);
-    msr_write(IA32_KERNEL_GS_BASE, 0);
-}
-
 
 /* 所有的异常处理函数 */
 void Divide_Error(void);
@@ -46,6 +35,7 @@ void VirtualizationException(void);
 void intr0(void);
 void intr1(void);
 void intr2(void);
+void intr2_bsp(void);
 void intr3(void);
 void intr4(void);
 void intr5(void);
@@ -79,7 +69,7 @@ void make_idt_descriptor(uint64_t* idt_table, uint32_t n, uint64_t addr, uint64_
 
 void init_protect(uint8_t is_bsp)
 {
-    uint32_t id = get_logic_cpu_id_bootstrap();
+    uint32_t id = get_logic_cpu_id();
     CPU_ITEM * cpu = &cpus->items[id];
     uint64_t* gdt_table = cpu->gdt_table = kmalloc(64);
     uint64_t* idt_table = cpu->idt_table = kmalloc(4096);
@@ -131,7 +121,7 @@ void init_protect(uint8_t is_bsp)
     if (is_bsp) {
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_8259A_MASTER, (unsigned long)intr0, 0, 0, IDT_INTERRUPT_GATE);
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_KEYBOARD, (unsigned long)intr1, 0, 0, IDT_INTERRUPT_GATE);
-        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2, 0, 0, IDT_INTERRUPT_GATE);
+        make_idt_descriptor(idt_table, INTERRUPT_VECTOR_TIMER, (unsigned long)intr2_bsp, 0, 0, IDT_INTERRUPT_GATE);
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SERIAL_2_4, (unsigned long)intr3, 0, 0, IDT_INTERRUPT_GATE);
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_SERIAL_1_3, (unsigned long)intr4, 0, 0, IDT_INTERRUPT_GATE);
         make_idt_descriptor(idt_table, INTERRUPT_VECTOR_PARALLEL_2, (unsigned long)intr5, 0, 0, IDT_INTERRUPT_GATE);
@@ -175,15 +165,6 @@ void init_protect(uint8_t is_bsp)
     /* With no I/O bitmap in the TSS, CPL3 IN/OUT must fault. */
     tss->io_map_base = sizeof(tss_t);
     load_protect(gdt_ptr, idt_ptr);
-
-    /* Ring-3 data selector keeps user %gs/%fs usable; the bases are MSRs. */
-    uint16_t user_data = SELECTOR_APPLICATION_DS;
-    __asm__ __volatile__("movw %0, %%fs" :: "r"(user_data));
-    __asm__ __volatile__("movw %0, %%gs" :: "r"(user_data));
-    cpu->logic_id = id;
-    msr_write(IA32_FS_BASE, 0);
-    msr_write(IA32_GS_BASE, (uint64_t)cpu);
-    msr_write(IA32_KERNEL_GS_BASE, 0);
 }
 
 void make_idt_descriptor(uint64_t* idt_table, uint32_t n, uint64_t addr, uint64_t ist, uint64_t dpl, uint64_t type)
@@ -218,91 +199,15 @@ static int map_lazy_user_page(pcb_t *current, uint64_t address,
     return 0;
 }
 
-static int fault_signal(unsigned long interrupt_num)
+void exception_handler(
+    UNUSED unsigned long ignore1, UNUSED unsigned long ignore2, UNUSED unsigned long ignore3, UNUSED unsigned long ignore4, UNUSED unsigned long ignore5, UNUSED unsigned long ignore6,
+    UNUSED unsigned long ignore7, UNUSED unsigned long ignore8, UNUSED unsigned long ignore9, UNUSED unsigned long ignore10, UNUSED unsigned long ignore11, UNUSED unsigned long ignore12,
+    UNUSED unsigned long ignore13, UNUSED unsigned long ignore14, UNUSED unsigned long ignore15, UNUSED unsigned long ignore16, UNUSED unsigned long ignore17, UNUSED unsigned long ignore18,
+    UNUSED unsigned long ignore19, UNUSED unsigned long ignore20, UNUSED unsigned long ignore21, UNUSED unsigned long ignore22, UNUSED unsigned long ignore23,
+    unsigned long interrupt_num, unsigned long error_no,
+    unsigned long rip, unsigned long cs, unsigned long rflags,
+    unsigned long rsp, unsigned long ss)
 {
-    switch (interrupt_num) {
-    case 0:  /* #DE divide error */
-    case 16: /* #MF x87 floating-point error */
-    case 19: /* #XM SIMD floating-point error */
-        return SIGFPE;
-    case 1:  /* #DB debug */
-    case 3:  /* #BP breakpoint */
-        return SIGTRAP;
-    case 6:  /* #UD undefined opcode */
-        return SIGILL;
-    case 14: /* #PF page fault */
-        return SIGSEGV;
-    case 17: /* #AC alignment check */
-        return SIGBUS;
-    default:
-        return 0;
-    }
-}
-
-static registers_t exception_registers(const exception_frame_t *frame)
-{
-    return (registers_t) {
-        .ds = frame->ds,
-        .es = frame->es,
-        .r15 = frame->r15,
-        .r14 = frame->r14,
-        .r13 = frame->r13,
-        .r12 = frame->r12,
-        .r11 = frame->r11,
-        .r10 = frame->r10,
-        .r9 = frame->r9,
-        .r8 = frame->r8,
-        .rsi = frame->rsi,
-        .rdi = frame->rdi,
-        .rbp = frame->rbp,
-        .rdx = frame->rdx,
-        .rcx = frame->rcx,
-        .rbx = frame->rbx,
-        .rax = frame->rax,
-        .rip = frame->rip,
-        .cs = frame->cs,
-        .rflags = frame->rflags,
-        .rsp = frame->rsp,
-        .ss = frame->ss,
-    };
-}
-
-static void store_exception_registers(exception_frame_t *frame,
-                                      const registers_t *regs)
-{
-    frame->ds = regs->ds;
-    frame->es = regs->es;
-    frame->r15 = regs->r15;
-    frame->r14 = regs->r14;
-    frame->r13 = regs->r13;
-    frame->r12 = regs->r12;
-    frame->r11 = regs->r11;
-    frame->r10 = regs->r10;
-    frame->r9 = regs->r9;
-    frame->r8 = regs->r8;
-    frame->rsi = regs->rsi;
-    frame->rdi = regs->rdi;
-    frame->rbp = regs->rbp;
-    frame->rdx = regs->rdx;
-    frame->rcx = regs->rcx;
-    frame->rbx = regs->rbx;
-    frame->rax = regs->rax;
-    frame->rip = regs->rip;
-    frame->cs = regs->cs;
-    frame->rflags = regs->rflags;
-    frame->rsp = regs->rsp;
-    frame->ss = regs->ss;
-}
-
-void exception_handler(exception_frame_t *frame)
-{
-    unsigned long interrupt_num = frame->interrupt_num;
-    unsigned long error_no = frame->error_no;
-    unsigned long rip = frame->rip;
-    unsigned long cs = frame->cs;
-    unsigned long rflags = frame->rflags;
-    unsigned long rsp = frame->rsp;
-    unsigned long ss = frame->ss;
     __asm__ __volatile__("cli" ::: "memory");
     if (__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)){
         pcb_t *current = get_current();
@@ -343,15 +248,6 @@ void exception_handler(exception_frame_t *frame)
          * kernel lock it held at the fault site. */
         if ((cs & 3) != 3)
             goto fail;
-
-        int signum = fault_signal(interrupt_num);
-        if (signum) {
-            registers_t regs = exception_registers(frame);
-            signal_dispatch_synchronous(&regs, signum);
-            store_exception_registers(frame, &regs);
-            return;
-        }
-
         color_printf("[ ERROR ] task named %s exit because of interrupt %d\n[ ERROR ] rip 0x%lx cs 0x%x rflags 0x%lx rsp:0x%lx ss:0x%x\n",
             VIEW_COLOR_RED,VIEW_COLOR_WHITE,
             current->name,interrupt_num,rip,cs,rflags,rsp,ss

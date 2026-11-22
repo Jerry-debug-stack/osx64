@@ -181,7 +181,7 @@ typedef struct elf_image {
 #define ELF_MAX_LOAD_BYTES (64ULL * 1024 * 1024)
 
 #include "fs/fs.h"
-elf_image_t* elf_file_executable(int fd, int *error);
+elf_image_t* elf_file_executable(int fd);
 int elf_file_copy(int fd, const elf_image_t* image, uint64_t cr3);
 
 #endif

@@ -10,56 +10,13 @@
 #include "view/view.h"
 #include "task.h"
 
-/* Pair storage is allocated on first use and retained as a bounded cache.
- * tty_restore_pair can outlive a closed fd, so freeing pairs here would make
- * task exit dereference stale memory. The slot itself is reusable when both
- * master and slave references reach zero. */
-static pty_pair_t *pty_pairs[PTY_COUNT];
-static spinlock_t pty_slots_lock;
-static bool pty_initialized;
-static struct file_operations pty_slave_fops;
-static void ldisc_init(struct line_discipline *ld);
-
-static pty_pair_t *pty_pair_get(int index)
-{
-    pty_pair_t *pair = __atomic_load_n(&pty_pairs[index], __ATOMIC_ACQUIRE);
-    if (pair) return pair;
-    pty_pair_t *fresh = kmalloc(sizeof(*fresh));
-    if (!fresh) return NULL;
-    memset(fresh, 0, sizeof(*fresh));
-    fresh->index = index;
-    spin_lock_init(&fresh->lock);
-    ldisc_init(&fresh->ldisc);
-    wait_queue_init(&fresh->wq_s_r);
-    wait_queue_init(&fresh->wq_s_w);
-    spin_lock(&pty_slots_lock);
-    pair = pty_pairs[index];
-    if (!pair) {
-        __atomic_store_n(&pty_pairs[index], fresh, __ATOMIC_RELEASE);
-        pair = fresh;
-    }
-    spin_unlock(&pty_slots_lock);
-    if (pair != fresh) kfree(fresh);
-    return pair;
-}
+pty_pair_t *pty_pairs;
 
 static void ldisc_default_settings(struct line_discipline *ld)
 {
-    ld->termios.c_iflag = ICRNL;
-    ld->termios.c_oflag = OPOST | ONLCR;
-    ld->termios.c_lflag = ECHO | ICANON | ISIG | ECHOE | ECHOK | IEXTEN;
-    ld->termios.c_cc[VINTR] = 3;   /* Ctrl+C / ETX */
+    ld->termios.c_lflag = ECHO | ICANON | ISIG;
+    ld->termios.c_cc[VINTR] = 0;
     ld->termios.c_cc[VERASE] = 0x7f;
-    ld->termios.c_cc[VEOF] = 4;    /* Ctrl+D / EOT */
-    ld->termios.c_cc[VQUIT] = 0x1c;
-    ld->termios.c_cc[VSUSP] = 0x1a;
-    ld->termios.c_cc[VKILL] = 0x15;
-    ld->termios.c_cc[VWERASE] = 0x17;
-    ld->termios.c_cc[VLNEXT] = 0x16;
-    ld->termios.c_cc[VREPRINT] = 0x12;
-    ld->termios.c_cc[VDISCARD] = 0x0f;
-    ld->termios.c_cc[VSTART] = 0x11;
-    ld->termios.c_cc[VSTOP] = 0x13;
 }
 
 static void ldisc_init(struct line_discipline *ld)
@@ -80,7 +37,6 @@ static size_t ldisc_flush_input(pty_pair_t *pair,
         if (line)
             retired[count++] = line;
         ld->completed_lines[ld->completed_tail] = NULL;
-        ld->completed_eof[ld->completed_tail] = false;
         ld->completed_lengths[ld->completed_tail] = 0;
         ld->completed_offsets[ld->completed_tail] = 0;
         ld->completed_tail = (ld->completed_tail + 1) % LINE_QUEUE_SIZE;
@@ -101,40 +57,19 @@ static size_t pty_release_if_unused(pty_pair_t *pair,
         return 0;
     size_t count = ldisc_flush_input(pair, retired);
     pair->allocated = false;
-    __atomic_store_n(&pair->foreground_pgid, 0, __ATOMIC_RELEASE);
     return count;
-}
-
-/* Remote PTYs feed terminal emulators, which need CR before a bare LF to
- * begin the next line at column zero. Local display/COM1 masters already
- * handle their own rendering. Both echo and slave output use this queue. */
-static bool pty_output_put_locked(pty_pair_t *pair, char c)
-{
-    uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
-    if (next == pair->s2m_tail) return false;
-    bool add_cr = (pair->ldisc.termios.c_oflag & (OPOST | ONLCR)) ==
-                       (OPOST | ONLCR) &&
-                  c == '\n' && !pair->s2m_previous_cr;
-    if (add_cr) {
-        uint32_t after = (next + 1) % PTY_BUFSIZE;
-        if (after == pair->s2m_tail) return false;
-        pair->s2m_buf[pair->s2m_head] = '\r';
-        pair->s2m_buf[next] = '\n';
-        pair->s2m_head = after;
-    } else {
-        pair->s2m_buf[pair->s2m_head] = c;
-        pair->s2m_head = next;
-    }
-    pair->s2m_previous_cr = c == '\r';
-    return true;
 }
 
 static void ldisc_echo(struct pty_pair *pair, const char *data, size_t len)
 {
     // 将数据写入 s2m 缓冲区（回显）
     spin_lock(&pair->lock);
-    for (size_t i = 0; i < len; i++)
-        if (!pty_output_put_locked(pair, data[i])) break;
+    for (size_t i = 0; i < len; i++) {
+        uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
+        if (next == pair->s2m_tail) break; // 缓冲区满，丢弃
+        pair->s2m_buf[pair->s2m_head] = data[i];
+        pair->s2m_head = next;
+    }
     spin_unlock(&pair->lock);
 }
 
@@ -143,48 +78,9 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
     struct line_discipline *ld = &pair->ldisc;
     spin_lock(&ld->lock);
     bool new_lines = false;
-    int signal_group = 0;
-    int signal_number = 0;
 
     for (size_t i = 0; i < len; i++) {
         char c = data[i];
-        if (c == '\r' && (ld->termios.c_iflag & IGNCR))
-            continue;
-        if (c == '\r' && (ld->termios.c_iflag & ICRNL))
-            c = '\n';
-        else if (c == '\n' && (ld->termios.c_iflag & INLCR))
-            c = '\r';
-
-        if (ld->literal_next) {
-            ld->literal_next = false;
-        } else if ((ld->termios.c_lflag & IEXTEN) &&
-                   ld->termios.c_cc[VLNEXT] &&
-                   (unsigned char)c == ld->termios.c_cc[VLNEXT]) {
-            ld->literal_next = true;
-            continue;
-        }
-
-        if ((ld->termios.c_lflag & ISIG) &&
-            ((ld->termios.c_cc[VINTR] &&
-              (unsigned char)c == ld->termios.c_cc[VINTR]) ||
-             (ld->termios.c_cc[VQUIT] &&
-              (unsigned char)c == ld->termios.c_cc[VQUIT]))) {
-            if (!(ld->termios.c_lflag & NOFLSH)) {
-                ld->line_pos = 0;
-                ld->line_overflow = false;
-                ld->literal_next = false;
-                pair->m2s_head = pair->m2s_tail = 0;
-            }
-            signal_group = __atomic_load_n(&pair->foreground_pgid,
-                                            __ATOMIC_ACQUIRE);
-            signal_number = (unsigned char)c == ld->termios.c_cc[VINTR] ?
-                            SIGINT : SIGQUIT;
-            if (ld->termios.c_lflag & ECHO)
-                ldisc_echo(pair, signal_number == SIGINT ? "^C\n" : "^\\\n",
-                           signal_number == SIGINT ? 3 : 3);
-            new_lines = true;
-            continue;
-        }
         if (!(ld->termios.c_lflag & ICANON)) {
             uint32_t next = (pair->m2s_head + 1) % PTY_BUFSIZE;
             if (next != pair->m2s_tail) {
@@ -197,9 +93,7 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             /* The bounded raw queue drops input after it fills. */
             continue;
         }
-        bool eof = ld->termios.c_cc[VEOF] &&
-                   (unsigned char)c == ld->termios.c_cc[VEOF];
-        if (c == '\n' || eof) {
+        if (c == '\n') {
             /* VFS serializes master writes through i_data_lock.  A slave
              * reader may drain queued lines while we drop this lock, but
              * cannot change the line currently being edited. */
@@ -207,9 +101,7 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             bool overflow = ld->line_overflow;
             ld->line_pos = 0;
             ld->line_overflow = false;
-            /* VEOF is not delivered as data, but leave the next output on
-             * a new display line after the current input. */
-            if (ld->termios.c_lflag & ECHO) {
+            if (ld->termios.c_lflag & ECHO){
                 ldisc_echo(pair, "\n", 1);
             }
             int next = (ld->completed_head + 1) % LINE_QUEUE_SIZE;
@@ -218,15 +110,6 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
                     /* A NULL entry reports an overflow at this line's place
                      * in the input stream; no command prefix is delivered. */
                     ld->completed_lines[ld->completed_head] = NULL;
-                    ld->completed_eof[ld->completed_head] = false;
-                    ld->completed_lengths[ld->completed_head] = 0;
-                    ld->completed_offsets[ld->completed_head] = 0;
-                    ld->completed_head = next;
-                    new_lines = true;
-                } else if (eof && line_len == 0) {
-                    /* EOF after an empty canonical line is one zero-byte read. */
-                    ld->completed_lines[ld->completed_head] = NULL;
-                    ld->completed_eof[ld->completed_head] = true;
                     ld->completed_lengths[ld->completed_head] = 0;
                     ld->completed_offsets[ld->completed_head] = 0;
                     ld->completed_head = next;
@@ -236,11 +119,11 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
                     memcpy(completed, ld->line_buf, line_len);
                     uint32_t epoch = ld->input_epoch;
                     spin_unlock(&ld->lock);
-                    char *line = kmalloc(line_len + !eof);
+                    char *line = kmalloc(line_len + 1);
                     if (line) {
                         memcpy(line, completed, line_len);
-                        if (!eof)
-                            line[line_len] = '\n';
+                        /* The newline is part of the canonical input stream. */
+                        line[line_len] = '\n';
                     }
                     spin_lock(&ld->lock);
                     if (epoch != ld->input_epoch) {
@@ -254,8 +137,7 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
                         /* The live master file prevents final release.  Only
                          * the slave can alter this queue, by making more room. */
                         ld->completed_lines[ld->completed_head] = line;
-                        ld->completed_eof[ld->completed_head] = false;
-                        ld->completed_lengths[ld->completed_head] = line_len + !eof;
+                        ld->completed_lengths[ld->completed_head] = line_len + 1;
                         ld->completed_offsets[ld->completed_head] = 0;
                         ld->completed_head = (ld->completed_head + 1) % LINE_QUEUE_SIZE;
                         new_lines = true;
@@ -264,50 +146,13 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             }
         } else if (ld->line_overflow) {
             /* Discard the entire line after its first excess byte. */
-        } else if ((ld->termios.c_lflag & IEXTEN) &&
-                   ld->termios.c_cc[VKILL] &&
-                   (unsigned char)c == ld->termios.c_cc[VKILL]) {
-            int erased = ld->line_pos;
-            ld->line_pos = 0;
-            if ((ld->termios.c_lflag & ECHO) && erased &&
-                (ld->termios.c_lflag & ECHOK))
-                ldisc_echo(pair, "^U\n", 3);
-        } else if ((ld->termios.c_lflag & IEXTEN) &&
-                   ld->termios.c_cc[VWERASE] &&
-                   (unsigned char)c == ld->termios.c_cc[VWERASE]) {
-            int end = ld->line_pos;
-            while (end > 0 &&
-                   (ld->line_buf[end - 1] == ' ' ||
-                    ld->line_buf[end - 1] == '\t'))
-                end--;
-            while (end > 0 &&
-                   ld->line_buf[end - 1] != ' ' &&
-                   ld->line_buf[end - 1] != '\t')
-                end--;
-            int erased = ld->line_pos - end;
-            ld->line_pos = end;
-            if ((ld->termios.c_lflag & ECHO) && erased &&
-                (ld->termios.c_lflag & ECHOE)) {
-                for (int n = 0; n < erased; n++)
-                    ldisc_echo(pair, "\b \b", 3);
-            }
-        } else if ((ld->termios.c_lflag & IEXTEN) &&
-                   ld->termios.c_cc[VREPRINT] &&
-                   (unsigned char)c == ld->termios.c_cc[VREPRINT]) {
-            if (ld->termios.c_lflag & ECHO) {
-                ldisc_echo(pair, "\n", 1);
-                ldisc_echo(pair, ld->line_buf, (size_t)ld->line_pos);
-            }
         } else if (c == '\b' || (unsigned char)c == ld->termios.c_cc[VERASE]) {
             // 退格
             if (ld->line_pos > 0) {
                 ld->line_pos--;
                 if (ld->termios.c_lflag & ECHO) {
                     // 串口终端的退格只移动光标；空格覆盖旧字，再退回输入位置。
-                    if (ld->termios.c_lflag & ECHOE)
-                        ldisc_echo(pair, "\b \b", 3);
-                    else
-                        ldisc_echo(pair, "\b", 1);
+                    ldisc_echo(pair, "\b \b", 3);
                 }
             }
         } else {
@@ -320,55 +165,14 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             } else
                 ld->line_overflow = true;
         }
+        if ((ld->termios.c_lflag & ISIG) && c == ld->termios.c_cc[VINTR]) {
+            
+        }
     }
     if (new_lines){
         wake_up_all(&pair->wq_s_r);
     }
     spin_unlock(&ld->lock);
-    if (signal_group > 0 && signal_number)
-        sys_kill(-signal_group, signal_number);
-}
-
-int pty_get_foreground(struct file *file)
-{
-    if (!file || file->file_ops != &pty_slave_fops) return -1;
-    pty_pair_t *pair = file->private_data;
-    return __atomic_load_n(&pair->foreground_pgid, __ATOMIC_ACQUIRE);
-}
-
-int pty_set_foreground(struct file *file, int pgid)
-{
-    if (!file || file->file_ops != &pty_slave_fops || pgid <= 0)
-        return -1;
-    pty_pair_t *pair = file->private_data;
-    __atomic_store_n(&pair->foreground_pgid, pgid, __ATOMIC_RELEASE);
-    return 0;
-}
-
-static int pty_master_acquire(pty_pair_t *pair, struct file *file)
-{
-    spin_lock(&pair->lock);
-    /* Remote masters are exclusive. A slave from a previous session must
-     * also be gone before this slot can be reset and handed out again. */
-    if (pair->index >= PTY_LOCAL_COUNT &&
-        (pair->master_ref || pair->slave_ref)) {
-        spin_unlock(&pair->lock);
-        return -1;
-    }
-    if (!pair->allocated) {
-        pair->allocated = true;
-        pair->m2s_head = pair->m2s_tail = 0;
-        pair->s2m_head = pair->s2m_tail = 0;
-        pair->s2m_previous_cr = false;
-        ldisc_init(&pair->ldisc);
-        wait_queue_init(&pair->wq_s_r);
-        wait_queue_init(&pair->wq_s_w);
-        pair->mode_version++;
-    }
-    pair->master_ref++;
-    spin_unlock(&pair->lock);
-    file->private_data = pair;
-    return 0;
 }
 
 static int pty_master_open(struct inode *inode, struct file *file)
@@ -376,18 +180,24 @@ static int pty_master_open(struct inode *inode, struct file *file)
     int idx = (int)(uintptr_t)inode->private_data;
     if (idx < 0 || idx >= PTY_COUNT)
         return -1;
-    pty_pair_t *pair = pty_pair_get(idx);
-    return pair ? pty_master_acquire(pair, file) : -1;
-}
+    pty_pair_t *pair = &pty_pairs[idx];
 
-static int pty_clone_open(UNUSED struct inode *inode, struct file *file)
-{
-    for (int idx = PTY_LOCAL_COUNT; idx < PTY_COUNT; idx++) {
-        pty_pair_t *pair = pty_pair_get(idx);
-        if (!pair) return -1;
-        if (pty_master_acquire(pair, file) == 0) return 0;
+    spin_lock(&pair->lock);
+    if (!pair->allocated) {
+        // 只有旧 master 和 slave 都关闭后，才能重置行与等待队列。
+        pair->allocated = true;
+        pair->m2s_head = pair->m2s_tail = 0;
+        pair->s2m_head = pair->s2m_tail = 0;
+        ldisc_init(&pair->ldisc);
+        wait_queue_init(&pair->wq_s_r);
+        wait_queue_init(&pair->wq_s_w);
+        pair->mode_version++;
     }
-    return -1;
+    pair->master_ref++;
+    spin_unlock(&pair->lock);
+
+    file->private_data = pair;
+    return 0;
 }
 
 static ssize_t pty_master_read(struct file *file, char *buf, size_t len, UNUSED loff_t *off)
@@ -481,20 +291,12 @@ static struct file_operations pty_master_fops = {
     .readdir = NULL
 };
 
-static struct file_operations pty_clone_fops = {
-    .open = pty_clone_open,
-    .read = pty_master_read,
-    .write = pty_master_write,
-    .release = pty_master_release,
-};
-
 static int pty_slave_open(struct inode *inode, struct file *file)
 {
     int idx = (int)(uintptr_t)inode->private_data;
     if (idx < 0 || idx >= PTY_COUNT)
         return -1;
-    pty_pair_t *pair = __atomic_load_n(&pty_pairs[idx], __ATOMIC_ACQUIRE);
-    if (!pair) return -1;
+    pty_pair_t *pair = &pty_pairs[idx];
 
     spin_lock(&pair->lock);
     if (!pair->allocated || pair->master_ref == 0) {
@@ -519,10 +321,6 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
 
     while(1){
         spin_lock(&ld->lock);
-        if (signal_pending_unblocked(get_current())) {
-            spin_unlock(&ld->lock);
-            return OS_ERR_INTERRUPTED;
-        }
         if (!(ld->termios.c_lflag & ICANON) &&
             pair->m2s_head != pair->m2s_tail) {
             while (count < len && count < sizeof(staged) &&
@@ -544,28 +342,18 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
             }
             spin_lock(&pair->wq_s_r.lock);
             spin_unlock(&ld->lock);
-            bool interrupted = sleep_on_interruptible_locked(&pair->wq_s_r);
-            if (interrupted) return OS_ERR_INTERRUPTED;
+            sleep_on_locked(&pair->wq_s_r);
             continue;
         }
         break;
     }
 
     int tail = ld->completed_tail;
-    if (ld->completed_eof[tail]) {
-        ld->completed_eof[tail] = false;
-        ld->completed_lines[tail] = NULL;
-        ld->completed_lengths[tail] = 0;
-        ld->completed_offsets[tail] = 0;
-        ld->completed_tail = (tail + 1) % LINE_QUEUE_SIZE;
-        spin_unlock(&ld->lock);
-        return 0;
-    }
     char *line = ld->completed_lines[tail];
     if (!line) {
         ld->completed_tail = (tail + 1) % LINE_QUEUE_SIZE;
         spin_unlock(&ld->lock);
-        return OS_ERR_TRUNCATED;
+        return TTY_READ_LINE_TOO_LONG;
     }
     size_t remaining = ld->completed_lengths[tail] - ld->completed_offsets[tail];
     char *retired = NULL;
@@ -605,7 +393,8 @@ static ssize_t pty_slave_write(struct file *file, const char *buf, size_t len, U
         size_t copied = 0;
         spin_lock(&pair->lock);
         while (copied < chunk) {
-            if (!pty_output_put_locked(pair, staged[copied])) {
+            uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
+            if (next == pair->s2m_tail) {
                 if (pair->master_ref == 0)
                     break;
                 spin_lock(&pair->wq_s_w.lock);
@@ -614,7 +403,8 @@ static ssize_t pty_slave_write(struct file *file, const char *buf, size_t len, U
                 spin_lock(&pair->lock);
                 continue;
             }
-            copied++;
+            pair->s2m_buf[pair->s2m_head] = staged[copied++];
+            pair->s2m_head = next;
         }
         spin_unlock(&pair->lock);
         count += copied;
@@ -669,10 +459,7 @@ int pty_getattr(struct file *file, termios_t *settings)
 int pty_setattr(struct file *file, const termios_t *settings)
 {
     if (!file || file->file_ops != &pty_slave_fops || !settings ||
-        (settings->c_lflag & ~(ICANON | ECHO | ISIG | ECHOE | ECHOK |
-                               ECHOCTL | IEXTEN | NOFLSH)) ||
-        (settings->c_iflag & ~(ICRNL | INLCR | IGNCR)) ||
-        (settings->c_oflag & ~(OPOST | ONLCR)))
+        (settings->c_lflag & ~(ICANON | ECHO | ISIG)))
         return -1;
     pty_pair_t *pair = file->private_data;
     pcb_t *task = get_current();
@@ -720,20 +507,12 @@ void pty_restore_task_mode(struct pcb *task)
 
 int pty_getsize(struct file *file, tty_size_t *size)
 {
-    if (!file || (file->file_ops != &pty_slave_fops &&
-                  file->file_ops != &pty_master_fops &&
-                  file->file_ops != &pty_clone_fops) || !size)
+    if (!file || file->file_ops != &pty_slave_fops || !size)
         return -1;
-    pty_pair_t *pair = file->private_data;
-    if (!pair)
-        return -1;
-    int idx = pair->index;
+    int idx = (int)(uintptr_t)file->inode->private_data;
     if (idx < 0 || idx >= PTY_COUNT)
         return -1;
-    if (pair->columns && pair->rows) {
-        size->columns = pair->columns;
-        size->rows = pair->rows;
-    } else if (idx >= MAX_TTYS) {
+    if (idx == PTY_COUNT - 1) {
         size->columns = 80;
         size->rows = 25;
     } else {
@@ -742,38 +521,14 @@ int pty_getsize(struct file *file, tty_size_t *size)
     return 0;
 }
 
-int pty_setsize(struct file *file, const tty_size_t *size)
-{
-    if (!file || (file->file_ops != &pty_slave_fops &&
-                  file->file_ops != &pty_master_fops &&
-                  file->file_ops != &pty_clone_fops) || !size ||
-        !size->columns || !size->rows)
-        return -1;
-    pty_pair_t *pair = file->private_data;
-    if (!pair)
-        return -1;
-    spin_lock(&pair->lock);
-    pair->columns = size->columns;
-    pair->rows = size->rows;
-    spin_unlock(&pair->lock);
-    wake_up_all(&pair->wq_s_r);
-    return 0;
-}
-
-int pty_getindex(struct file *file)
-{
-    if (!file || (file->file_ops != &pty_master_fops &&
-                  file->file_ops != &pty_clone_fops) || !file->private_data)
-        return -1;
-    pty_pair_t *pair = file->private_data;
-    return pair->index;
-}
-
 int pty_init(void)
 {
-    if (pty_initialized)
+    if (pty_pairs)
         return -1;
-    spin_lock_init(&pty_slots_lock);
+    pty_pairs = kmalloc(sizeof(pty_pair_t) * PTY_COUNT);
+    if (!pty_pairs)
+        return -1;
+    memset(pty_pairs,0,sizeof(pty_pair_t) * PTY_COUNT);
 
     /* Publish the master/slave nodes as one batch. No opener can observe a
      * partial set, and rollback cannot remove a node opened by another task. */
@@ -794,12 +549,8 @@ int pty_init(void)
             goto rollback;
         registered++;
     }
-    if (devfs_chr_register("ptmx", 0666, &pty_clone_fops, NULL,
-                           DENTRY_CHARACTER_DEV, true) != 0)
-        goto rollback;
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
-    pty_initialized = true;
     return 0;
 
 rollback:
@@ -812,5 +563,7 @@ rollback:
     }
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
+    kfree(pty_pairs);
+    pty_pairs = NULL;
     return -1;
 }

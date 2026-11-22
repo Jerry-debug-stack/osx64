@@ -1,1 +1,0 @@
-#undef HASLIB25519

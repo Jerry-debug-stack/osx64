@@ -20,12 +20,12 @@ int main(char *argv[])
 {
     uint16_t port;
     if (!argv || !argv[0] || argv[1] || parse_port(argv[0], &port)) {
-        dprintf(2, "usage: netecho port\n");
+        printf("usage: netecho port\n");
         return 2;
     }
     int listener = tcp_listen(port);
     if (listener < 0) {
-        dprintf(2, "netecho: cannot listen on port %u\n", port);
+        printf("netecho: cannot listen on port %u\n", port);
         return 1;
     }
     printf("netecho: listening on port %u (direct subnet only)\n", port);
@@ -55,7 +55,7 @@ int main(char *argv[])
             echoed += (unsigned)size;
         }
         if (tcp_close(fd, 3000)) failed = 1;
-        if (failed) dprintf(2, "netecho: connection ended with an error\n");
+        if (failed) printf("netecho: connection ended with an error\n");
         else printf("netecho: echoed %lu bytes\n", echoed);
     }
     close(listener);

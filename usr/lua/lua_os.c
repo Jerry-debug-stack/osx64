@@ -4,9 +4,7 @@
 #include "uenv.h"
 #include "uinput.h"
 #include "uio.h"
-#include "uprintf.h"
 #include "ustring.h"
-#include "dirent_iter.h"
 #include "vendor/lua.h"
 
 #define LUA_FILE_LIMIT (8U * 1024U * 1024U)
@@ -359,13 +357,12 @@ static int os_listdir(lua_State *L)
         return error_pair(L, "listdir: cannot open directory");
     lua_newtable(L);
     int index = 1, failed = 0;
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, fd);
-    dirent_t *entry;
-    while ((entry = dirent_iter_next(&iterator)) != NULL)
+    _Alignas(dirent_t) char record[4096];
+    while (getdent(fd, (dirent_t *)record, sizeof(record)) == 0)
     {
+        dirent_t *entry = (dirent_t *)record;
         size_t header = offsetof(dirent_t, d_name);
-        if (entry->d_reclen <= header)
+        if (entry->d_reclen <= header || entry->d_reclen > sizeof(record))
         {
             failed = 1;
             break;
@@ -382,13 +379,11 @@ static int os_listdir(lua_State *L)
         lua_pushlstring(L, entry->d_name, length);
         lua_seti(L, -2, index++);
     }
-    if (iterator.error < 0) failed = 2;
     close(fd);
     if (failed)
     {
         lua_pop(L, 1);
-        return error_pair(L, failed == 2 ? "listdir: read failed" :
-                                   "listdir: invalid directory entry");
+        return error_pair(L, "listdir: invalid directory entry");
     }
     return 1;
 }
@@ -402,17 +397,8 @@ static int resolve_command(const char *command, char path[USER_PATH_MAX_BYTES])
         return 0;
     }
     const char *paths = getenv("PATH");
-    char fallback[128];
     if (!paths || !*paths)
-    {
-        const char *root = getenv("OS_ROOT");
-        if (!root || root[0] != '/' ||
-            u_format(fallback, sizeof(fallback), "%s/bin", root) >=
-            sizeof(fallback))
-            paths = "/root/os/bin";
-        else
-            paths = fallback;
-    }
+        paths = "/root/os";
     while (*paths)
     {
         const char *end = strchr(paths, ':');
@@ -451,11 +437,10 @@ static int os_run(lua_State *L)
     if (resolve_command(command, path))
         return error_pair(L, "run: command not found");
     char *args[LUA_RUN_ARGS] = {0};
-    args[0] = (char *)command;
     for (int i = 1; i < count; i++)
     {
-        args[i] = (char *)lua_tostring(L, i + 1);
-        if (!args[i])
+        args[i - 1] = (char *)lua_tostring(L, i + 1);
+        if (!args[i - 1])
             return error_pair(L, "run: arguments must be strings");
     }
     int pid = fork();

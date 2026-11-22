@@ -1,6 +1,5 @@
 #include "machine/acpi.h"
 #include "const.h"
-#include "uconst.h"
 #include "lib/io.h"
 #include "lib/timer.h"
 #include "view/view.h"
@@ -172,16 +171,16 @@ unavailable:
 
 int acpi_shutdown(void)
 {
-    if (!s5.ready) return OS_ERR_UNAVAILABLE;
+    if (!s5.ready) return -1;
     if (!(io_inword(s5.pm1a) & PM1_SCI_EN)) {
-        if (!s5.smi_cmd || !s5.acpi_enable) return OS_ERR_UNAVAILABLE;
+        if (!s5.smi_cmd || !s5.acpi_enable) return -1;
         io_outbyte(s5.smi_cmd, s5.acpi_enable);
         int enabled = 0;
         for (unsigned i = 0; i < 1000; i++) {
             if (io_inword(s5.pm1a) & PM1_SCI_EN) { enabled = 1; break; }
             hpet_udelay(1000);
         }
-        if (!enabled) return OS_ERR_TIMEOUT;
+        if (!enabled) return -1;
     }
     wb_printf("[ POWER ] requesting ACPI S5\n");
     uint8_t interrupts = io_cli();
@@ -198,5 +197,5 @@ int acpi_shutdown(void)
     hpet_udelay(1000000);
     io_set_intr(interrupts);
     wb_printf("[ POWER ] ACPI S5 request did not power off\n");
-    return OS_ERR_IO;
+    return -1;
 }

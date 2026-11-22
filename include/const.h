@@ -2,11 +2,10 @@
 #define OS_CONST_H
 #include <stdint.h>
 #include "user_layout.h"
-#include "usyscall_nr.h"
 
-#define HPET_FALLBACK_HZ 5000
-#define SCHED_QUANTUM_NS (2ULL * 1000 * 1000)
-#define LOAD_BALANCE_NS  (64ULL * 200 * 1000)
+#define CLOCK_FREQ      5000
+#define DEFUALT_TICKS   10
+#define RELOAD_TICKS (1193182 / CLOCK_FREQ)
 
 #define VIRTUAL_ADDR_0 0xffff800000000000
 #define PHYSIC_ADDR_AP_CODE_DATA       0x10000
@@ -35,7 +34,7 @@ int put_user(char num,char *buf);
 #define SELECTOR_APPLICATION_DS ((0x04 << 3) | 0x3)
 
 #define SYSCALL_INTERRUPT_VECTOR 0x80
-#define MAX_SYSCALL_NUM          OS_SYS_LIMIT
+#define MAX_SYSCALL_NUM          128
 
 #define MULTI_CORE_BALANCE_DELTA        1
 

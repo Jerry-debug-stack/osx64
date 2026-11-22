@@ -5,7 +5,6 @@
 #include "math.h"
 #include "uctype.h"
 #include "uio.h"
-#include "uerror.h"
 
 #include <stdarg.h> // 可变参数支持
 
@@ -529,13 +528,14 @@ int sscanf(const char *str, const char *fmt, ...) {
     return ret;
 }
 
-static int u_vprintf_fd(int fd, const char *fmt, va_list args)
-{
+int printf(const char* fmt,...){
     if (!fmt)
-        return OS_ERR_INVALID;
+        return -1;
     char local[1024];
     char *buf = local;
     uint32_t capacity = sizeof(local);
+    va_list args;
+    va_start(args, fmt);
     uint32_t written;
     for (;;) {
         va_list attempt;
@@ -545,40 +545,23 @@ static int u_vprintf_fd(int fd, const char *fmt, va_list args)
         if (written < capacity - 1)
             break;
         if (capacity > INT32_MAX / 2) {
+            va_end(args);
             if (buf != local) free(buf);
-            return OS_ERR_TOO_LARGE;
+            return -1;
         }
         uint32_t next_capacity = capacity * 2;
         char *larger = malloc(next_capacity);
         if (!larger) {
+            va_end(args);
             if (buf != local) free(buf);
-            return OS_ERR_NO_MEMORY;
+            return -1;
         }
         if (buf != local) free(buf);
         buf = larger;
         capacity = next_capacity;
     }
-    ssize_t result = u_write_all(fd, buf, written);
+    va_end(args);
+    ssize_t result = u_write_all(1, buf, written);
     if (buf != local) free(buf);
-    if (result < 0)
-        return (int)result;
-    return result == (ssize_t)written ? (int)written : OS_ERR_IO;
-}
-
-int dprintf(int fd, const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    int result = u_vprintf_fd(fd, fmt, args);
-    va_end(args);
-    return result;
-}
-
-int printf(const char *fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    int result = u_vprintf_fd(1, fmt, args);
-    va_end(args);
-    return result;
+    return result == (ssize_t)written ? (int)written : -1;
 }

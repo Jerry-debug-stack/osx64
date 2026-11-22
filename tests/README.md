@@ -11,14 +11,3 @@ python3 tests/qemu_serial_dialogue.py \
 ```
 
 每个 `--step` 是 `预期串口文本::随后输入的命令`；`@prompt` 匹配 shell 提示符。
-
-
-## TTY smoke
-
-`tty_serial_smoke.py` boots a disposable image, sends canonical CR and
-backspace through the serial PTY, checks that `cat` returns to the shell, and
-checks that shell input preserves a byte >= 0x80.
-
-
-`keymap_test.sh` is a host-side unit test for the local key encoder
-(control characters, arrows, Home/End/Delete, function keys, and Alt).

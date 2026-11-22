@@ -1,6 +1,5 @@
 #include "shell_readline.h"
 #include "sysapi.h"
-#include "uconst.h"
 #include "uinput.h"
 #include "uio.h"
 #include "uprintf.h"
@@ -125,9 +124,7 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
         unsigned char c;
         ssize_t count = read(fd, (char *)&c, 1);
         if (count != 1) {
-            result = count == 0 ? INPUT_LINE_EOF :
-                     count == OS_ERR_INTERRUPTED ? INPUT_LINE_INTERRUPTED :
-                     INPUT_LINE_ERROR;
+            result = count == 0 ? INPUT_LINE_EOF : INPUT_LINE_ERROR;
             break;
         }
         if (escape == 1) {
@@ -181,18 +178,9 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
             }
             break;
         }
-        if (c == saved.c_cc[VEOF] && c) {
-            if (!length) {
-                result = send_string("\n") ? INPUT_LINE_ERROR : INPUT_LINE_EOF;
-                break;
-            }
-            if (cursor < length) {
-                memmove(buffer + cursor, buffer + cursor + 1,
-                        length - cursor);
-                length--;
-                browsing = -1;
-            }
-            goto refresh;
+        if (c == 4 && !length) {
+            result = INPUT_LINE_EOF;
+            break;
         }
         if (c == 0x7f || c == '\b') {
             if (cursor) {
@@ -203,31 +191,15 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
                 if (length + 1 < capacity) overlong = 0;
                 browsing = -1;
             }
-        } else if (c >= 32 && c != 0x7f) {
-            /* Keep arbitrary non-control bytes, including UTF-8 sequences,
-             * byte-transparent.  The terminal does not claim Unicode width
-             * or glyph support yet, but SSH/serial input must not be lost. */
+        } else if (c >= 32 && c <= 126) {
             if (length + 1 >= capacity) overlong = 1;
             else {
                 memmove(buffer + cursor + 1, buffer + cursor,
                         length - cursor + 1);
-                buffer[cursor++] = (char)c;
+                buffer[cursor++] = c;
                 length++;
                 browsing = -1;
             }
-        } else if (c == 1) {          /* Ctrl+A: beginning of line */
-            cursor = 0;
-        } else if (c == 5) {          /* Ctrl+E: end of line */
-            cursor = length;
-        } else if (c == 11) {         /* Ctrl+K: delete to end */
-            length = cursor;
-            buffer[length] = 0;
-            browsing = -1;
-        } else if (c == 21) {         /* Ctrl+U: delete to beginning */
-            memmove(buffer, buffer + cursor, length - cursor + 1);
-            length -= cursor;
-            cursor = 0;
-            browsing = -1;
         }
 refresh:
         if (redraw(&view, buffer, length, cursor)) break;

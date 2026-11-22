@@ -1,1 +1,0 @@
-../usr/include/usyscall_nr.h

@@ -1,636 +1,356 @@
-%include "abi.inc"
-
-global __os_sys_time
-global __os_sys_open
-global __os_sys_read
-global __os_sys_write
-global __os_sys_close
-global __os_sys_lseek
-global __os_sys_mkdir
-global __os_sys_rmdir
-global __os_sys_unlink
-global __os_sys_chdir
-global __os_sys_ftruncate
-global __os_sys_truncate
-global __os_sys_rename
-global __os_sys_dup
-global __os_sys_dup2
-global __os_sys_getcwd
-global __os_sys_mount
-global __os_sys_umount
-global __os_sys_reload_partition
-global __os_sys_getdents
-global __os_sys_link
-global __os_sys_symlink
-global __os_sys_readlink
-global __os_sys_lstat
-global __os_sys_faccessat
-global __os_sys_readlinkat
-global __os_sys_fchmod
-global __os_sys_futimens
-global __os_sys_get_cpu_time
-global __os_sys_mknodat
-global __os_sys_fchmodat
-global __os_sys_setsid
-global __os_sys_getsid
-global __os_sys_chroot
-global __os_sys_utimensat
-global __os_sys_symlinkat
-global __os_sys_linkat
-global __os_sys_renameat
-global __os_sys_mkdirat
-global __os_sys_unlinkat
-global __os_sys_fstatat
-global __os_sys_openat
-global __os_sys_exit
-global __os_sys_yield
-global __os_sys_waitpid
-global __os_sys_waitpid_nonblock
-global __os_sys_waitpid_posix
-global __os_sys_terminate_child
-global __os_sys_sync
-global __os_sys_fork
-global __os_sys_execve
-global __os_sys_reboot
-global __os_sys_clock_gettime
-global __os_sys_clock_getmonotonic
-global __os_sys_clock_settime
-global __os_sys_getrandom
-global __os_sys_pipe
-global __os_sys_fstat
-global __os_sys_brk
-global __os_sys_fcntl
-global __os_sys_sigprocmask
-global __os_sys_uuid_config
-global __os_sys_usb_scan
-global __os_sys_usb_unplug
-global __os_sys_tty_getattr
-global __os_sys_tty_setattr
-global __os_sys_tty_getsize
-global __os_sys_tty_setsize
-global __os_sys_pty_getindex
-global __os_sys_net_ping
-global __os_sys_udp_open
-global __os_sys_udp_open_ex
-global __os_sys_udp_sendto
-global __os_sys_udp_path_mtu
-global __os_sys_udp_recvfrom
-global __os_sys_net_get_info
-global __os_sys_net_set_config
-global __os_sys_net_probe_address
-global __os_sys_sleep_ms
-global __os_sys_sleep_ns
-global __os_sys_timer_test
-global __os_sys_timer_lazy_test
-global __os_sys_wait_test
-global __os_sys_wait_wake
-global __os_sys_tcp_connect
-global __os_sys_tcp_send
-global __os_sys_tcp_recv
-global __os_sys_tcp_close
-global __os_sys_tcp_set_failure_timeout
-global __os_sys_tcp_get_status
-global __os_sys_tcp_shutdown_write
-global __os_sys_tcp_set_nodelay
-global __os_sys_tcp_send_urgent
-global __os_sys_tcp_listen
-global __os_sys_tcp_accept
-global __os_sys_net_get_error
-global __os_sys_signal
-global __os_sys_kill
-global __os_sys_getpid
-global __os_sys_getppid
-global __os_sys_getpgrp
-global __os_sys_setpgid
-global __os_sys_tcgetpgrp
-global __os_sys_tcsetpgrp
+global time
+global open
+global read
+global write
+global close
+global lseek
+global mkdir
+global rmdir
+global unlink
+global chdir
+global ftruncate
+global truncate
+global rename
+global dup
+global dup2
+global getcwd
+global mount
+global umount
+global reload_partition
+global getdent
+global exit
+global yield
+global waitpid
+global waitpid_nonblock
+global terminate_child
+global sync
+global fork
+global execve
+global reboot
+global clock_gettime
+global pipe
+global fstat
+global uuid_config
+global usb_scan
+global usb_unplug
+global tty_getattr
+global tty_setattr
+global tty_getsize
+global net_ping
+global udp_open
+global udp_open_ex
+global udp_sendto
+global udp_recvfrom
+global net_get_info
+global net_set_config
+global net_probe_address
+global sleep_ms
+global tcp_connect
+global tcp_send
+global tcp_recv
+global tcp_close
+global tcp_set_failure_timeout
+global tcp_get_status
+global tcp_shutdown_write
+global tcp_set_nodelay
+global tcp_send_urgent
+global tcp_listen
+global tcp_accept
+global net_get_error
 
 section .text
     bits 64
-    __os_sys_signal:
-        lea rdx,[rel .signal_trampoline]
-        mov eax,OS_SYS_SIGNAL_ACTION
-        int 0x80
-        ret
-    .signal_trampoline:
-        mov eax,OS_SYS_SIGRETURN
-        int 0x80
-        ud2
-
-    __os_sys_kill:
-        mov eax,OS_SYS_KILL
+    time:
+        mov rax,0
         int 0x80
         ret
 
-    __os_sys_getpid:
-        mov eax,OS_SYS_GETPID
+    open:
+        mov rax,1
         int 0x80
         ret
 
-    __os_sys_getppid:
-        mov eax,OS_SYS_GETPPID
+    read:
+        mov rax,2
         int 0x80
         ret
 
-    __os_sys_getpgrp:
-        mov eax,OS_SYS_GETPGRP
+    write:
+        mov rax,3
         int 0x80
         ret
 
-    __os_sys_setpgid:
-        mov eax,OS_SYS_SETPGID
+    close:
+        mov rax,4
         int 0x80
         ret
 
-    __os_sys_tcgetpgrp:
-        mov eax,OS_SYS_TTY_GETPGRP
+    lseek:
+        mov rax,5
         int 0x80
         ret
 
-    __os_sys_tcsetpgrp:
-        mov eax,OS_SYS_TTY_SETPGRP
+    mkdir:
+        mov rax,6
         int 0x80
         ret
 
-    __os_sys_time:
-        mov rax,OS_SYS_TIME
+    rmdir:
+        mov rax,7
         int 0x80
         ret
 
-    __os_sys_open:
-        mov rax,OS_SYS_OPEN
+    unlink:
+        mov rax,8
         int 0x80
         ret
 
-    __os_sys_read:
-        mov rax,OS_SYS_READ
+    chdir:
+        mov rax,9
         int 0x80
         ret
 
-    __os_sys_write:
-        mov rax,OS_SYS_WRITE
+    ftruncate:
+        mov rax,10
         int 0x80
         ret
 
-    __os_sys_close:
-        mov rax,OS_SYS_CLOSE
+    truncate:
+        mov rax,11
         int 0x80
         ret
 
-    __os_sys_lseek:
-        mov rax,OS_SYS_LSEEK
+    rename:
+        mov rax,12
         int 0x80
         ret
 
-    __os_sys_mkdir:
-        mov rax,OS_SYS_MKDIR
+    dup:
+        mov rax,13
         int 0x80
         ret
 
-    __os_sys_rmdir:
-        mov rax,OS_SYS_RMDIR
+    dup2:
+        mov rax,14
         int 0x80
         ret
 
-    __os_sys_unlink:
-        mov rax,OS_SYS_UNLINK
+    getcwd:
+        mov rax,15
         int 0x80
         ret
 
-    __os_sys_chdir:
-        mov rax,OS_SYS_CHDIR
+    mount:
+        mov rax,16
         int 0x80
         ret
 
-    __os_sys_ftruncate:
-        mov rax,OS_SYS_FTRUNCATE
+    umount:
+        mov rax,17
         int 0x80
         ret
 
-    __os_sys_truncate:
-        mov rax,OS_SYS_TRUNCATE
+    reload_partition:
+        mov rax,18
         int 0x80
         ret
 
-    __os_sys_rename:
-        mov rax,OS_SYS_RENAME
+    getdent:
+        mov rax,19
         int 0x80
         ret
 
-    __os_sys_dup:
-        mov rax,OS_SYS_DUP
-        int 0x80
-        ret
-
-    __os_sys_dup2:
-        mov rax,OS_SYS_DUP2
-        int 0x80
-        ret
-
-    __os_sys_getcwd:
-        mov rax,OS_SYS_GETCWD
-        int 0x80
-        ret
-
-    __os_sys_mount:
-        mov rax,OS_SYS_MOUNT
-        int 0x80
-        ret
-
-    __os_sys_umount:
-        mov rax,OS_SYS_UMOUNT
-        int 0x80
-        ret
-
-    __os_sys_reload_partition:
-        mov rax,OS_SYS_RELOAD_PARTITION
-        int 0x80
-        ret
-
-    __os_sys_getdents:
-        mov rax,OS_SYS_GETDENTS
-        int 0x80
-        ret
-
-    __os_sys_link:
-        mov rax,OS_SYS_LINK
-        int 0x80
-        ret
-
-    __os_sys_symlink:
-        mov rax,OS_SYS_SYMLINK
-        int 0x80
-        ret
-
-    __os_sys_readlink:
-        mov rax,OS_SYS_READLINK
-        int 0x80
-        ret
-
-    __os_sys_lstat:
-        mov rax,OS_SYS_LSTAT
-        int 0x80
-        ret
-
-
-    __os_sys_openat:
-        mov rax,OS_SYS_OPENAT
-        int 0x80
-        ret
-
-    __os_sys_fstatat:
-        mov rax,OS_SYS_FSTATAT
-        int 0x80
-        ret
-
-    __os_sys_unlinkat:
-        mov rax,OS_SYS_UNLINKAT
-        int 0x80
-        ret
-
-    __os_sys_mkdirat:
-        mov rax,OS_SYS_MKDIRAT
-        int 0x80
-        ret
-
-    __os_sys_renameat:
-        mov rax,OS_SYS_RENAMEAT
-        int 0x80
-        ret
-
-    __os_sys_faccessat:
-        mov rax,OS_SYS_FACCESSAT
-        int 0x80
-        ret
-
-
-    __os_sys_linkat:
-        mov rax,OS_SYS_LINKAT
-        int 0x80
-        ret
-
-    __os_sys_symlinkat:
-        mov rax,OS_SYS_SYMLINKAT
-        int 0x80
-        ret
-
-    __os_sys_readlinkat:
-        mov rax,OS_SYS_READLINKAT
-        int 0x80
-        ret
-
-    __os_sys_fchmod:
-        mov rax,OS_SYS_FCHMOD
-        int 0x80
-        ret
-
-
-    __os_sys_utimensat:
-        mov rax,OS_SYS_UTIMENSAT
-        int 0x80
-        ret
-
-    __os_sys_futimens:
-        mov rax,OS_SYS_FUTIMENS
-        int 0x80
-        ret
-
-    __os_sys_get_cpu_time:
-        mov rax,OS_SYS_GET_CPU_TIME
-        int 0x80
-        ret
-
-    __os_sys_mknodat:
-        mov rax,OS_SYS_MKNODAT
-        int 0x80
-        ret
-
-    __os_sys_fchmodat:
-        mov rax,OS_SYS_FCHMODAT
-        int 0x80
-        ret
-
-    __os_sys_setsid:
-        mov rax,OS_SYS_SETSID
-        int 0x80
-        ret
-
-    __os_sys_getsid:
-        mov rax,OS_SYS_GETSID
-        int 0x80
-        ret
-
-    __os_sys_chroot:
-        mov rax,OS_SYS_CHROOT
-        int 0x80
-        ret
-
-    __os_sys_exit:
-        mov rax,OS_SYS_EXIT
+    exit:
+        mov rax,20
         int 0x80
         ret
     
-    __os_sys_yield:
-        mov rax,OS_SYS_YIELD
+    yield:
+        mov rax,21
         int 0x80
         ret
     
-    __os_sys_waitpid:
-        mov rax,OS_SYS_WAITPID
+    waitpid:
+        mov rax,22
         int 0x80
         ret
 
-    __os_sys_waitpid_nonblock:
-        mov rax,OS_SYS_WAITPID_NONBLOCK
+    waitpid_nonblock:
+        mov rax,49
         int 0x80
         ret
 
-    __os_sys_waitpid_posix:
-        mov rax,OS_SYS_WAITPID_POSIX
+    terminate_child:
+        mov rax,50
         int 0x80
         ret
 
-    __os_sys_terminate_child:
-        mov rax,OS_SYS_TERMINATE_CHILD
+    tcp_listen:
+        mov rax,51
         int 0x80
         ret
 
-    __os_sys_tcp_listen:
-        mov rax,OS_SYS_TCP_LISTEN
+    tcp_accept:
+        mov rax,52
         int 0x80
         ret
 
-    __os_sys_tcp_accept:
-        mov rax,OS_SYS_TCP_ACCEPT
-        int 0x80
-        ret
-
-    __os_sys_sync:
-        mov rax,OS_SYS_SYNC
+    sync:
+        mov rax,23
         int 0x80
         ret
     
-    __os_sys_fork:
-        mov rax,OS_SYS_FORK
+    fork:
+        mov rax,24
         int 0x80
         ret
     
-    __os_sys_execve:
-        mov rax,OS_SYS_EXECVE
+    execve:
+        mov rax,36
         int 0x80
         ret
 
-    __os_sys_reboot:
-        mov rax,OS_SYS_REBOOT
+    reboot:
+        mov rax,26
         int 0x80
         ret
 
-    __os_sys_clock_gettime:
-        mov rax,OS_SYS_CLOCK_GETTIME
-        int 0x80
-        ret
-
-    __os_sys_clock_getmonotonic:
-        mov rax,OS_SYS_CLOCK_GETMONOTONIC
-        int 0x80
-        ret
-
-    __os_sys_clock_settime:
-        mov rax,OS_SYS_CLOCK_SETTIME
-        int 0x80
-        ret
-
-    __os_sys_getrandom:
-        mov rax,OS_SYS_GETRANDOM
+    clock_gettime:
+        mov rax,27
         int 0x80
         ret
     
-    __os_sys_pipe:
-        mov rax,OS_SYS_PIPE
+    pipe:
+        mov rax,28
         int 0x80
         ret
     
-    __os_sys_fstat:
-        mov rax,OS_SYS_FSTAT
+    fstat:
+        mov rax,29
         int 0x80
         ret
 
-    __os_sys_brk:
-        mov rax,OS_SYS_BRK
+    uuid_config:
+        mov rax,30
         int 0x80
         ret
 
-    __os_sys_fcntl:
-        mov rax,OS_SYS_FCNTL
+    usb_scan:
+        mov rax,31
         int 0x80
         ret
 
-    __os_sys_sigprocmask:
-        mov rax,OS_SYS_SIGPROCMASK
+    usb_unplug:
+        mov rax,32
         int 0x80
         ret
 
-    __os_sys_uuid_config:
-        mov rax,OS_SYS_UUID_CONFIG
+    tty_getattr:
+        mov rax,33
         int 0x80
         ret
 
-    __os_sys_usb_scan:
-        mov rax,OS_SYS_USB_SCAN
+    tty_setattr:
+        mov rax,34
         int 0x80
         ret
 
-    __os_sys_usb_unplug:
-        mov rax,OS_SYS_USB_UNPLUG
+    tty_getsize:
+        mov rax,35
         int 0x80
         ret
 
-    __os_sys_tty_getattr:
-        mov rax,OS_SYS_TTY_GETATTR
+    net_ping:
+        mov rax,37
         int 0x80
         ret
 
-    __os_sys_tty_setattr:
-        mov rax,OS_SYS_TTY_SETATTR
+    udp_open:
+        mov rax,38
         int 0x80
         ret
 
-    __os_sys_tty_getsize:
-        mov rax,OS_SYS_TTY_GETSIZE
+    udp_open_ex:
+        mov rax,59
         int 0x80
         ret
 
-    __os_sys_tty_setsize:
-        mov rax,OS_SYS_TTY_SETSIZE
+    udp_sendto:
+        mov rax,39
         int 0x80
         ret
 
-    __os_sys_pty_getindex:
-        mov rax,OS_SYS_PTY_GETINDEX
+    udp_recvfrom:
+        mov rax,40
         int 0x80
         ret
 
-    __os_sys_net_ping:
-        mov rax,OS_SYS_NET_PING
+    net_get_info:
+        mov rax,41
         int 0x80
         ret
 
-    __os_sys_udp_open:
-        mov rax,OS_SYS_UDP_OPEN
+    net_set_config:
+        mov rax,42
         int 0x80
         ret
 
-    __os_sys_udp_open_ex:
-        mov rax,OS_SYS_UDP_OPEN_EX
+    net_probe_address:
+        mov rax,43
         int 0x80
         ret
 
-    __os_sys_udp_sendto:
-        mov rax,OS_SYS_UDP_SENDTO
+    sleep_ms:
+        mov rax,44
         int 0x80
         ret
 
-    __os_sys_udp_path_mtu:
-        mov rax,OS_SYS_UDP_PATH_MTU
+    tcp_connect:
+        mov rax,45
         int 0x80
         ret
 
-    __os_sys_udp_recvfrom:
-        mov rax,OS_SYS_UDP_RECVFROM
+    tcp_send:
+        mov rax,46
         int 0x80
         ret
 
-    __os_sys_net_get_info:
-        mov rax,OS_SYS_NET_GET_INFO
+    tcp_recv:
+        mov rax,47
         int 0x80
         ret
 
-    __os_sys_net_set_config:
-        mov rax,OS_SYS_NET_SET_CONFIG
+    tcp_close:
+        mov rax,48
         int 0x80
         ret
 
-    __os_sys_net_probe_address:
-        mov rax,OS_SYS_NET_PROBE_ADDRESS
+    net_get_error:
+        mov rax,53
         int 0x80
         ret
 
-    __os_sys_sleep_ms:
-        mov rax,OS_SYS_SLEEP_MS
+    tcp_set_failure_timeout:
+        mov rax,54
         int 0x80
         ret
 
-    __os_sys_sleep_ns:
-        mov rax,OS_SYS_SLEEP_NS
+    tcp_get_status:
+        mov rax,55
         int 0x80
         ret
 
-    __os_sys_tcp_connect:
-        mov rax,OS_SYS_TCP_CONNECT
+    tcp_shutdown_write:
+        mov rax,56
         int 0x80
         ret
 
-    __os_sys_tcp_send:
-        mov rax,OS_SYS_TCP_SEND
+    tcp_set_nodelay:
+        mov rax,57
         int 0x80
         ret
 
-    __os_sys_tcp_recv:
-        mov rax,OS_SYS_TCP_RECV
-        int 0x80
-        ret
-
-    __os_sys_tcp_close:
-        mov rax,OS_SYS_TCP_CLOSE
-        int 0x80
-        ret
-
-    __os_sys_net_get_error:
-        mov rax,OS_SYS_NET_GET_ERROR
-        int 0x80
-        ret
-
-    __os_sys_tcp_set_failure_timeout:
-        mov rax,OS_SYS_TCP_SET_FAILURE_TIMEOUT
-        int 0x80
-        ret
-
-    __os_sys_tcp_get_status:
-        mov rax,OS_SYS_TCP_GET_STATUS
-        int 0x80
-        ret
-
-    __os_sys_tcp_shutdown_write:
-        mov rax,OS_SYS_TCP_SHUTDOWN_WRITE
-        int 0x80
-        ret
-
-    __os_sys_tcp_set_nodelay:
-        mov rax,OS_SYS_TCP_SET_NODELAY
-        int 0x80
-        ret
-
-    __os_sys_tcp_send_urgent:
-        mov rax,OS_SYS_TCP_SEND_URGENT
-        int 0x80
-        ret
-
-    __os_sys_timer_test:
-        mov rax,OS_SYS_TIMER_TEST
-        int 0x80
-        ret
-
-    __os_sys_timer_lazy_test:
-        mov rax,OS_SYS_TIMER_LAZY_TEST
-        int 0x80
-        ret
-
-    __os_sys_wait_test:
-        mov rax,OS_SYS_WAIT_TEST
-        int 0x80
-        ret
-
-    __os_sys_wait_wake:
-        mov rax,OS_SYS_WAIT_WAKE
+    tcp_send_urgent:
+        mov rax,58
         int 0x80
         ret

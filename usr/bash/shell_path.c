@@ -58,7 +58,6 @@ void shell_path_default(shell_path_t *path)
         path->dirs[0][i] = fallback[i];
         i++;
     }
-    memcpy(path->dirs[0] + i, "/bin", sizeof("/bin"));
     path->count = 1;
 }
 

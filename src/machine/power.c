@@ -25,13 +25,13 @@ int sys_reboot(int cmd)
     if (cmd == REBOOT_CMD_POWER_OFF){
         wb_printf("[ POWER ] syncing before power-off\n");
         if (sys_sync() < 0)
-            return OS_ERR_IO;
+            return -1;
         wb_printf("[ POWER ] sync complete\n");
         return acpi_shutdown();
     }
     else if (cmd == REBOOT_CMD_RESTART){
         if (sys_sync() < 0)
-            return OS_ERR_IO;
+            return -1;
         system_reboot();
     }
     else if (cmd == REBOOT_CMD_FORCE_RESTART){
@@ -41,5 +41,5 @@ int sys_reboot(int cmd)
     else if (cmd == REBOOT_CMD_FORCE_POWER_OFF){
         return acpi_shutdown();
     }
-    return OS_ERR_INVALID;
+    return -1;
 }

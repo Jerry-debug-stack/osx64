@@ -28,16 +28,6 @@ PHYSIC_AREA_ITEM pais[DEFAULT_PAI_NUMBER];
 
 MM_MANAGER mm;
 
-uint64_t mm_free_pages_snapshot(void)
-{
-    uint64_t pages = 0;
-    spin_lock(&mm.lock);
-    for (uint32_t i = 0; i < mm.npai; i++)
-        pages += pais[i].fpp;
-    spin_unlock(&mm.lock);
-    return pages;
-}
-
 static void flush_tlb(void);
 static void invlpg_tlb(uint64_t addr);
 
@@ -459,44 +449,6 @@ void rm_page_4k(uint64_t vir_addr, uint64_t ptable_vir)
     }
     ptable[layer[3]] = 0;
     invlpg_tlb(vir_addr);
-}
-
-int unmap_page_4k(uint64_t vir_addr, uint64_t ptable_vir)
-{
-    if (vir_addr & 0xfff)
-        return -1;
-
-    uint64_t *ptable = (void *)ptable_vir;
-    uint32_t layer[4];
-    if (vir_addr >= VIRTUAL_ADDR_0)
-        layer[0] = ((uint64_t)easy_linear2phy(vir_addr) >> TABLE_LEVEL_1_BITS) + 256;
-    else
-        layer[0] = vir_addr >> TABLE_LEVEL_1_BITS;
-    layer[1] = (vir_addr >> TABLE_LEVEL_2_BITS) & 0x1ff;
-    layer[2] = (vir_addr >> TABLE_LEVEL_3_BITS) & 0x1ff;
-    layer[3] = (vir_addr >> TABLE_LEVEL_4_BITS) & 0x1ff;
-
-    spin_lock(&mm.lock);
-    for (int i = 0; i < 3; i++) {
-        if (!(ptable[layer[i]] & PAGE_PRESENT) ||
-            (ptable[layer[i]] & PAGE_BIG_ENTRY)) {
-            spin_unlock(&mm.lock);
-            return 0;
-        }
-        ptable = easy_phy2linear(ptable[layer[i]] & 0xfffffffffffff000ULL);
-    }
-    if (!(ptable[layer[3]] & PAGE_PRESENT) ||
-        (ptable[layer[3]] & PAGE_BIG_ENTRY)) {
-        spin_unlock(&mm.lock);
-        return 0;
-    }
-    uint64_t phy = ptable[layer[3]] & 0xfffffffffffff000ULL;
-    ptable[layer[3]] = 0;
-    invlpg_tlb(vir_addr);
-    spin_unlock(&mm.lock);
-
-    free_n_pages_4k(1, phy);
-    return 1;
 }
 
 void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint64_t flags)

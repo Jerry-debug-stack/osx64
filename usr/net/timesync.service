@@ -1,4 +1,0 @@
-Exec=timesync
-Arg=--daemon
-Type=simple
-Restart=on-failure

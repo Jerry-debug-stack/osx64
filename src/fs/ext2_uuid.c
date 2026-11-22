@@ -3,7 +3,6 @@
 #include "fs/block.h"
 #include "mm/mm.h"
 #include "lib/string.h"
-#include "uerror.h"
 
 static bool ext2_uuid_super_valid(const uint8_t *buf) {
     return buf[EXT2_MAGIC_OFFSET] == (EXT2_SUPER_MAGIC & 0xff) &&
@@ -109,34 +108,37 @@ int ext2_write_uuid(partition_t *part, const char *uuid_str) {
     uint64_t lba;
     uint32_t count, offset, bytes;
     if (ext2_uuid_location(part, &lba, &count, &offset, &bytes) != 0)
-        return OS_ERR_UNSUPPORTED;
-    uint8_t new_uuid[16];
-    if (uuid_from_string(uuid_str, new_uuid) != 0)
-        return OS_ERR_INVALID;
+        return -1;
     uint8_t *buf = kmalloc(bytes);
-    if (!buf) return OS_ERR_NO_MEMORY;
+    if (!buf) return -1;
 
     /* ext2 superblock starts 1024 bytes into the partition. */
-    int result = partition_read(&part->device, lba, count, buf);
-    if (result != 0) {
+    if (partition_read(&part->device, lba, count, buf) != 0) {
         kfree(buf);
-        return result < 0 ? result : OS_ERR_IO;
+        return -1;
     }
 
     // 验证是否为 ext2 超级块
     if (!ext2_uuid_super_valid(buf + offset)) {
         kfree(buf);
-        return OS_ERR_BAD_FORMAT;
+        return -1;
+    }
+
+    // 将字符串转换为二进制 UUID
+    uint8_t new_uuid[16];
+    if (uuid_from_string(uuid_str, new_uuid) != 0) {
+        kfree(buf);  // 格式错误，不写入
+        return -1;
     }
 
     // 更新缓冲区中的 UUID 字段
     memcpy(buf + offset + EXT2_UUID_OFFSET, new_uuid, 16);
 
     // 将修改后的超级块写回磁盘
-    result = partition_write(&part->device, lba, count, buf);
+    int result = partition_write(&part->device, lba, count, buf);
 
     kfree(buf);
-    return result == 0 ? 0 : (result < 0 ? result : OS_ERR_IO);
+    return result == 0 ? 0 : -1;
 }
 
 

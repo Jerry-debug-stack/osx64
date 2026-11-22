@@ -60,13 +60,10 @@ struct file_operations devfs_root_file_ops = {
 };
 
 // 超级块操作
-static inode_t *devfs_read_root_inode(struct super_block *sb, int *error)
+static inode_t *devfs_read_root_inode(struct super_block *sb)
 {
-    if (devfs_sb) {
-        *error = OS_ERR_BUSY;
+    if (devfs_sb)
         return NULL;
-    }
-    *error = OS_ERR_NO_MEMORY;
     sb->private_data = NULL;
     // 创建根目录 inode
     inode_t *inode = (inode_t *)kmalloc(sizeof(inode_t));
@@ -117,33 +114,33 @@ static int devfs_lookup(UNUSED struct inode *dir, UNUSED struct dentry *dentry)
 
 static int devfs_create(UNUSED struct inode *dir, UNUSED struct dentry *dentry, UNUSED int mode)
 {
-    return OS_ERR_READ_ONLY;
+    return -1;  // 不允许创建文件
 }
 
 static int devfs_unlink(UNUSED struct inode *dir, UNUSED struct dentry *dentry)
 {
-    return OS_ERR_READ_ONLY;
+    return -1;  // 不允许删除
 }
 
 static int devfs_mkdir(UNUSED struct inode *dir, UNUSED struct dentry *dentry, UNUSED int mode)
 {
-    return OS_ERR_READ_ONLY;
+    return -1;  // 不允许创建子目录
 }
 
 static int devfs_rmdir(UNUSED struct inode *dir, UNUSED struct dentry *dentry)
 {
-    return OS_ERR_READ_ONLY;
+    return -1;  // 不允许删除目录
 }
 
 static int devfs_rename(UNUSED struct inode *old_dir, UNUSED struct dentry *old_dentry,
                         UNUSED struct inode *new_dir, UNUSED const char *new_name)
 {
-    return OS_ERR_READ_ONLY;
+    return -1;  // 不允许重命名
 }
 
 static int devfs_setattr(UNUSED struct inode *inode, UNUSED struct iattr *attr)
 {
-    return OS_ERR_READ_ONLY;
+    return -1;  // 不允许修改属性
 }
 
 static int devfs_delete(UNUSED struct inode *inode)
@@ -171,14 +168,14 @@ static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned i
             size_t namelen = strlen(child->name) + 1;
             if (namelen > sizeof(buf) - sizeof(*ud) ||
                 sizeof(*ud) + namelen > count)
-                return OS_ERR_INVALID;
+                return -1;
             ud->d_reclen = (uint16_t)(sizeof(*ud) + namelen);
             memcpy(ud->d_name,child->name,namelen);
             memcpy(dirp, ud, ud->d_reclen);
             file->pos++;
-            return ud->d_reclen;
+            return 0;
         }
         i++;
     }
-    return 0;
+    return -1;
 }

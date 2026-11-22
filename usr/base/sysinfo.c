@@ -2,31 +2,26 @@
 #include "sysapi.h"
 #include "uconst.h"
 #include "ustring.h"
-#include "dirent_iter.h"
 
 int sysinfo_next_dir(int fd, char *name, size_t capacity)
 {
-    static dirent_iter_t iterator;
-    static int iterator_fd = -1;
-    if (!name || !capacity) return OS_ERR_INVALID;
-    if (iterator_fd != fd) {
-        dirent_iter_init(&iterator, fd);
-        iterator_fd = fd;
-    }
-    dirent_t *entry;
-    while ((entry = dirent_iter_next(&iterator)) != NULL) {
-        if (entry->d_reclen <= offsetof(dirent_t, d_name) ||
-            !entry->d_name[0])
-            continue;
+    if (!name || !capacity) return -1;
+    _Alignas(dirent_t) char bytes[300];
+    for (;;) {
+        if (getdent(fd, (dirent_t *)bytes, sizeof(bytes))) return 0;
+        dirent_t *entry = (dirent_t *)bytes;
+        size_t header = offsetof(dirent_t, d_name);
+        if (entry->d_reclen <= header || entry->d_reclen > sizeof(bytes))
+            return -1;
+        size_t length = entry->d_reclen - header;
+        size_t n = 0;
+        while (n < length && entry->d_name[n]) n++;
+        if (n == length || !n) return -1;
         if (entry->d_type != DT_DIR) continue;
-        size_t length = strlen(entry->d_name);
-        if (length >= capacity) return OS_ERR_INVALID;
-        memcpy(name, entry->d_name, length + 1);
+        if (n >= capacity) return -1;
+        memcpy(name, entry->d_name, n + 1);
         return 1;
     }
-    int error = iterator.error;
-    iterator_fd = -1;
-    return error < 0 ? error : 0;
 }
 
 int sysinfo_read_attr(const char *dir, const char *attr,

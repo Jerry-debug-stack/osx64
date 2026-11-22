@@ -5,17 +5,14 @@
 int main(char *argv[])
 {
     if (!argv || !argv[0] || argv[1]) {
-        dprintf(2, "usage: touch file\n");
-        exit(2);
+        printf("touch [name]\ncreate a file\n");
+        exit(1);
     }
     int fd = open(argv[0], O_CREAT, 0755);
     if (fd < 0) {
-        dprintf(2, "touch: cannot open or create '%s'\n", argv[0]);
+        printf("Create failed and doesn't exist\n");
         exit(1);
     }
-    if (close(fd) != 0) {
-        dprintf(2, "touch: cannot close '%s'\n", argv[0]);
-        exit(1);
-    }
+    close(fd);
     exit(0);
 }

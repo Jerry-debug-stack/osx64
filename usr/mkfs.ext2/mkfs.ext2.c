@@ -109,7 +109,7 @@ static void get_block_size(void){
             continue;
         }
         if (n != INPUT_LINE_READY) {
-            dprintf(2, "mkfs.ext2: input read failed\n");
+            printf("input read failed\n");
             exit(1);
         }
         if (n == INPUT_LINE_READY){
@@ -157,7 +157,7 @@ static int compute_layout(void) {
         device_bytes -= 1024;
     uint32_t fs_blocks_total = device_bytes / g_params.block_size;  // 设备可用的总块数（向下取整）
     if (fs_blocks_total == 0) {
-        dprintf(2, "mkfs.ext2: Device too small for block size %u\n", g_params.block_size);
+        printf("Device too small for block size %u\n", g_params.block_size);
         return -1;
     }
 
@@ -170,7 +170,7 @@ static int compute_layout(void) {
     if (fs_blocks_total < blocks_per_group)
         blocks_per_group = fs_blocks_total & ~7u;
     if (!blocks_per_group) {
-        dprintf(2, "mkfs.ext2: Device too small for a block group\n");
+        printf("Device too small for a block group\n");
         return -1;
     }
     g_params.blocks_per_group = blocks_per_group;
@@ -195,7 +195,7 @@ static int compute_layout(void) {
     uint32_t full_groups = fs_blocks_total / blocks_per_group;        // 完整块组数
 
     if (full_groups == 0) {
-        dprintf(2, "mkfs.ext2: Device too small for even one full block group\n");
+        printf("Device too small for even one full block group\n");
         return -1;
     }
 
@@ -207,7 +207,7 @@ static int compute_layout(void) {
     uint32_t group0_needed = 1 + gdt_blocks + 1 + 1 + inode_table_blocks + 1 + 1;
     // 超级块 + GDT + 块位图 + inode位图 + inode表 + 根目录块 + lost+found块
     if (group0_needed > blocks_per_group) {
-        dprintf(2, "mkfs.ext2: Group 0 metadata exceeds blocks per group.\n");
+        printf("Group 0 metadata exceeds blocks per group.\n");
         return -1;
     }
 
@@ -244,7 +244,7 @@ static int compute_layout(void) {
     g_params.used_blocks = group_count * (1 + 1 + 1 + inode_table_blocks + gdt_blocks) + 1 + 1;
     // 确保 used_blocks 不超过 total_blocks（应该如此）
     if (g_params.used_blocks > g_params.total_blocks) {
-        dprintf(2, "mkfs.ext2: Internal error: used_blocks > total_blocks\n");
+        printf("Internal error: used_blocks > total_blocks\n");
         return -1;
     }
     g_params.free_blocks = g_params.total_blocks - g_params.first_data_block - g_params.used_blocks;
@@ -259,7 +259,7 @@ static int write_superblock(void) {
     // 分配一个块大小的缓冲区，并清零
     uint8_t *sb_buf = malloc(1024);
     if (!sb_buf) {
-        dprintf(2, "mkfs.ext2: Failed to allocate superblock buffer\n");
+        printf("Failed to allocate superblock buffer\n");
         return -1;
     }
     memset(sb_buf, 0, 1024);
@@ -316,7 +316,7 @@ static int write_superblock(void) {
         device_buf = malloc(4096);
         if (!device_buf || lseek(fd, 0, SEEK_SET) != 0 ||
             read(fd, (char *)device_buf, 1) != 1) {
-            dprintf(2, "mkfs.ext2: Failed to read containing superblock sector\n");
+            printf("Failed to read containing superblock sector\n");
             free(device_buf);
             free(sb_buf);
             return -1;
@@ -325,7 +325,7 @@ static int write_superblock(void) {
         write_buf = device_buf;
     }
     if (lseek(fd, offset, SEEK_SET) != offset) {
-        dprintf(2, "mkfs.ext2: Failed to seek to superblock\n");
+        printf("Failed to seek to superblock\n");
         free(device_buf);
         free(sb_buf);
         return -1;
@@ -333,7 +333,7 @@ static int write_superblock(void) {
 
     ssize_t written = write(fd, write_buf, count);
     if (written != (ssize_t)count) {
-        dprintf(2, "mkfs.ext2: Failed to write superblock (wrote %ld)\n", written);
+        printf("Failed to write superblock (wrote %ld)\n", written);
         free(device_buf);
         free(sb_buf);
         return -1;
@@ -358,7 +358,7 @@ static int write_group_descriptors(void) {
 
     uint8_t *buf = malloc(buf_size);
     if (!buf) {
-        dprintf(2, "mkfs.ext2: Failed to allocate GDT buffer\n");
+        printf("Failed to allocate GDT buffer\n");
         return -1;
     }
     memset(buf, 0, buf_size);
@@ -395,7 +395,7 @@ static int write_group_descriptors(void) {
         }
         uint32_t free_blocks = blocks_per_group - used_blocks_in_group;
         if (free_blocks > 0xFFFF) {
-            dprintf(2, "mkfs.ext2: Warning: free blocks in group %u exceed 16-bit limit\n", i);
+            printf("Warning: free blocks in group %u exceed 16-bit limit\n", i);
             desc->bg_free_blocks_count = 0xFFFF;
         } else {
             desc->bg_free_blocks_count = (uint16_t)free_blocks;
@@ -423,14 +423,14 @@ static int write_group_descriptors(void) {
     // 将 GDT 写入设备（注意：偏移量为字节）
     off_t offset = (off_t)gdt_start_block * rw_one_block;
     if (lseek(fd, offset, SEEK_SET) != offset) {
-        dprintf(2, "mkfs.ext2: Failed to seek to GDT start\n");
+        printf("Failed to seek to GDT start\n");
         free(buf);
         return -1;
     }
 
     ssize_t written = write(fd, (void *)buf, rw_one_block);
     if (written != (ssize_t)rw_one_block) {
-        dprintf(2, "mkfs.ext2: Failed to write GDT (wrote %ld)\n", written);
+        printf("Failed to write GDT (wrote %ld)\n", written);
         free(buf);
         return -1;
     }
@@ -449,7 +449,7 @@ static int init_block_bitmap(void) {
 
     uint8_t *bitmap_buf = malloc(block_size);
     if (!bitmap_buf) {
-        dprintf(2, "mkfs.ext2: Failed to allocate block bitmap buffer\n");
+        printf("Failed to allocate block bitmap buffer\n");
         return -1;
     }
 
@@ -496,13 +496,13 @@ static int init_block_bitmap(void) {
         // 块位图所在的绝对块号
         off_t offset = (off_t)(group_start_abs + rel_bitmap) * rw_one_block;
         if (lseek(fd, offset, SEEK_SET) != offset) {
-            dprintf(2, "mkfs.ext2: Failed to seek to block bitmap of group %u\n", group);
+            printf("Failed to seek to block bitmap of group %u\n", group);
             free(bitmap_buf);
             return -1;
         }
         ssize_t written = write(fd, (void *)bitmap_buf, rw_one_block);
         if (written != (ssize_t)rw_one_block) {
-            dprintf(2, "mkfs.ext2: Failed to write block bitmap of group %u\n", group);
+            printf("Failed to write block bitmap of group %u\n", group);
             free(bitmap_buf);
             return -1;
         }
@@ -521,7 +521,7 @@ static int init_inode_bitmap(void) {
 
     uint8_t *bitmap_buf = malloc(block_size);
     if (!bitmap_buf) {
-        dprintf(2, "mkfs.ext2: Failed to allocate inode bitmap buffer\n");
+        printf("Failed to allocate inode bitmap buffer\n");
         return -1;
     }
 
@@ -559,13 +559,13 @@ static int init_inode_bitmap(void) {
         // 写入设备
         off_t offset = (off_t)bitmap_block * rw_one_block;
         if (lseek(fd, offset, SEEK_SET) != offset) {
-            dprintf(2, "mkfs.ext2: Failed to seek to inode bitmap of group %u\n", group);
+            printf("Failed to seek to inode bitmap of group %u\n", group);
             free(bitmap_buf);
             return -1;
         }
         ssize_t written = write(fd, (void *)bitmap_buf, rw_one_block);
         if (written != (ssize_t)rw_one_block) {
-            dprintf(2, "mkfs.ext2: Failed to write inode bitmap of group %u\n", group);
+            printf("Failed to write inode bitmap of group %u\n", group);
             free(bitmap_buf);
             return -1;
         }
@@ -586,7 +586,7 @@ static int init_inode_tables(void) {
     // 分配一个块的缓冲区，用于清零写入
     uint8_t *zero_buf = malloc(block_size);
     if (!zero_buf) {
-        dprintf(2, "mkfs.ext2: Failed to allocate zero buffer\n");
+        printf("Failed to allocate zero buffer\n");
         return -1;
     }
     memset(zero_buf, 0, block_size);
@@ -605,13 +605,13 @@ static int init_inode_tables(void) {
             uint32_t block_num = inode_table_start + i;
             off_t offset = (off_t)block_num * rw_one_block;
             if (lseek(fd, offset, SEEK_SET) != offset) {
-                dprintf(2, "mkfs.ext2: Failed to seek to inode table block %u in group %u\n", block_num, group);
+                printf("Failed to seek to inode table block %u in group %u\n", block_num, group);
                 free(zero_buf);
                 return -1;
             }
             ssize_t written = write(fd, (void *)zero_buf, rw_one_block);
             if (written != (ssize_t)rw_one_block) {
-                dprintf(2, "mkfs.ext2: Failed to write zero to inode table block %u\n", block_num);
+                printf("Failed to write zero to inode table block %u\n", block_num);
                 free(zero_buf);
                 return -1;
             }
@@ -634,7 +634,7 @@ int create_initial_dirs(void) {
     // ---------- 1. 填充 lost+found 数据块 ----------
     uint8_t *data_buf = malloc(block_size);
     if (!data_buf) {
-        dprintf(2, "mkfs.ext2: Failed to allocate data buffer for initial directory\n");
+        printf("Failed to allocate data buffer for initial directory\n");
         return -1;
     }
     memset(data_buf, 0, block_size);
@@ -659,13 +659,13 @@ int create_initial_dirs(void) {
     // 写入数据块
     off_t offset = (off_t)lostfound_block * rw_one_block;
     if (lseek(fd, offset, SEEK_SET) != offset) {
-        dprintf(2, "mkfs.ext2: Failed to seek to lost+found data block\n");
+        printf("Failed to seek to lost+found data block\n");
         free(data_buf);
         return -1;
     }
     ssize_t written = write(fd, (void *)data_buf, rw_one_block);
     if (written != (ssize_t)rw_one_block) {
-        dprintf(2, "mkfs.ext2: Failed to write lost+found directory data block\n");
+        printf("Failed to write lost+found directory data block\n");
         free(data_buf);
         return -1;
     }
@@ -701,13 +701,13 @@ int create_initial_dirs(void) {
     // 写入根目录数据块
     offset = (off_t)root_dir_block * rw_one_block;
     if (lseek(fd, offset, SEEK_SET) != offset) {
-        dprintf(2, "mkfs.ext2: Failed to seek to root dir data block\n");
+        printf("Failed to seek to root dir data block\n");
         free(data_buf);
         return -1;
     }
     written = write(fd, (void *)data_buf, rw_one_block);
     if (written != (ssize_t)rw_one_block) {
-        dprintf(2, "mkfs.ext2: Failed to write root dir directory data block\n");
+        printf("Failed to write root dir directory data block\n");
         free(data_buf);
         return -1;
     }
@@ -724,19 +724,19 @@ int create_initial_dirs(void) {
 
     uint8_t *inode_buf = malloc(block_size);
     if (!inode_buf) {
-        dprintf(2, "mkfs.ext2: Failed to allocate block buffer for root inode\n");
+        printf("Failed to allocate block buffer for root inode\n");
         return -1;
     }
 
     // 读取 inode 表块
     offset = (off_t)target_block * rw_one_block;
     if (lseek(fd, offset, SEEK_SET) != offset) {
-        dprintf(2, "mkfs.ext2: Failed to seek to inode table block\n");
+        printf("Failed to seek to inode table block\n");
         free(inode_buf);
         return -1;
     }
     if (read(fd, (void *)inode_buf, rw_one_block) != (ssize_t)rw_one_block) {
-        dprintf(2, "mkfs.ext2: Failed to read inode table block\n");
+        printf("Failed to read inode table block\n");
         free(inode_buf);
         return -1;
     }
@@ -755,12 +755,12 @@ int create_initial_dirs(void) {
 
     // 写回 inode 表块
     if (lseek(fd, offset, SEEK_SET) != offset) {
-        dprintf(2, "mkfs.ext2: Failed to seek back for writing inode table\n");
+        printf("Failed to seek back for writing inode table\n");
         free(inode_buf);
         return -1;
     }
     if (write(fd, (void *)inode_buf, rw_one_block) != (ssize_t)rw_one_block) {
-        dprintf(2, "mkfs.ext2: Failed to write inode table block\n");
+        printf("Failed to write inode table block\n");
         free(inode_buf);
         return -1;
     }
@@ -773,12 +773,12 @@ int create_initial_dirs(void) {
 
     offset = (off_t)target_block * rw_one_block;
     if (lseek(fd, offset, SEEK_SET) != offset) {
-        dprintf(2, "mkfs.ext2: Failed to seek to inode table block\n");
+        printf("Failed to seek to inode table block\n");
         free(inode_buf);
         return -1;
     }
     if (read(fd, (void *)inode_buf, rw_one_block) != (ssize_t)rw_one_block) {
-        dprintf(2, "mkfs.ext2: Failed to read inode table block\n");
+        printf("Failed to read inode table block\n");
         free(inode_buf);
         return -1;
     }
@@ -795,12 +795,12 @@ int create_initial_dirs(void) {
 
     // 写回
     if (lseek(fd, offset, SEEK_SET) != offset) {
-        dprintf(2, "mkfs.ext2: Failed to seek back for writing inode table\n");
+        printf("Failed to seek back for writing inode table\n");
         free(inode_buf);
         return -1;
     }
     if (write(fd, (void *)inode_buf, rw_one_block) != (ssize_t)rw_one_block) {
-        dprintf(2, "mkfs.ext2: Failed to write inode table block\n");
+        printf("Failed to write inode table block\n");
         free(inode_buf);
         return -1;
     }
@@ -830,18 +830,18 @@ int main(char *argv[]) {
 
     // 检查是否有设备参数
     if (argv == NULL || argv[0] == NULL) {
-        dprintf(2, "usage: mkfs.ext2 device\n");
-        exit(2);
+        printf("Usage: <program> <device>\n");
+        exit(1);
     }
     if (!u_copy_string(device, sizeof(device), argv[0])) {
-        dprintf(2, "mkfs.ext2: Device path too long.\n");
+        printf("Device path too long.\n");
         exit(1);
     }
 
     // 打开设备
     fd = open(device, O_RDWR, 0);
     if (fd < 0) {
-        dprintf(2, "mkfs.ext2: Failed to open device %s\n", device);
+        printf("Failed to open device %s\n", device);
         exit(1);
     }
 
@@ -850,14 +850,14 @@ int main(char *argv[]) {
     part_sector_cnt = lseek(fd, 0, SEEK_END);
     int64_t start = lseek(fd,0,SEEK_SET);
     if (part_sector_cnt < 0 || start < 0) {
-        dprintf(2, "mkfs.ext2: Failed to get device size\n");
+        printf("Failed to get device size\n");
         close(fd);
         exit(1);
     }
 
     stat_t stat;
     if (fstat(fd,&stat)){
-        dprintf(2, "mkfs.ext2: fstat failed\n");
+        printf("fstat failed\n");
         close(fd);
         exit(1);
     }
@@ -870,20 +870,20 @@ int main(char *argv[]) {
         printf("open a partition\n");
         device_block_bytes = stat.block_size;
         if ((uint64_t)part_sector_cnt > UINT64_MAX / device_block_bytes) {
-            dprintf(2, "mkfs.ext2: partition size overflow\n");
+            printf("partition size overflow\n");
             close(fd);
             exit(1);
         }
         part_bytes = (uint64_t)part_sector_cnt * device_block_bytes;
         is_norm = false;
     } else {
-        dprintf(2, "mkfs.ext2: Unsupported device block size\n");
+        printf("Unsupported device block size\n");
         close(fd);
         exit(1);
     }
 
     if (part_bytes > (uint64_t)EXT2_4096_MAX_SECTOR_COUNT * 512){
-        dprintf(2, "mkfs.ext2: too big partition,ext2 is not able to handle this\n");
+        printf("too big partition,ext2 is not able to handle this\n");
         close(fd);
         exit(1);
     }
@@ -891,7 +891,7 @@ int main(char *argv[]) {
     get_block_size();
 
     if (compute_layout() < 0) {
-        dprintf(2, "mkfs.ext2: Layout computation failed\n");
+        printf("Layout computation failed\n");
         close(fd);
         exit(1);
     }
@@ -913,7 +913,7 @@ int main(char *argv[]) {
     printf("  free_inodes = %u\n", g_params.free_inodes);
 
     if (format_ext2() < 0) {
-        dprintf(2, "mkfs.ext2: Formatting failed\n");
+        printf("Formatting failed\n");
         close(fd);
         exit(1);
     }

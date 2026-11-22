@@ -2,15 +2,11 @@
 #include "uconst.h"
 #include "uenv.h"
 #include "uprintf.h"
-#include "dirent_iter.h"
 #include "ustring.h"
 #include "release_select.h"
 #include "archive.h"
 
 #define SOURCE_ROOT "/run/os"
-#define DISK_ROOT "/root/os"
-#define NEXT_ROOT RELEASE_META "/install-next"
-#define PREVIOUS_ROOT RELEASE_META "/install-previous"
 #define COPY_DEPTH_MAX 16
 
 static int path_join(char *out, size_t capacity, const char *base,
@@ -72,40 +68,19 @@ static int regular_file(const char *path)
     return result;
 }
 
-static int release_ready_in(const char *store, const char *id, char root[80])
+static int release_ready(const char *id)
 {
-    char path[100], marker[RELEASE_ID_LENGTH + 1];
-    if (path_join(root, 80, store, id) != 0 ||
+    if (strcmp(id, "legacy") == 0) return regular_file("/root/os/bash");
+    if (!release_id_valid(id)) return 0;
+    char root[80], path[100], marker[RELEASE_ID_LENGTH + 1];
+    if (path_join(root, sizeof(root), RELEASE_STORE, id) != 0 ||
         path_join(path, sizeof(path), root, ".release-ready") != 0 ||
         read_exact_file(path, marker, sizeof(marker)) != 0 ||
         memcmp(marker, id, RELEASE_ID_LENGTH) != 0 ||
         marker[RELEASE_ID_LENGTH] != '\n' ||
-        path_join(path, sizeof(path), root, "bin/bash") != 0)
+        path_join(path, sizeof(path), root, "bash") != 0)
         return 0;
     return regular_file(path);
-}
-
-static int release_root(const char *id, char root[80])
-{
-    if (strcmp(id, "legacy") == 0) {
-        strcpy(root, "/root/os");
-        return regular_file("/root/os/bin/bash");
-    }
-    if (!release_id_valid(id)) return 0;
-    return release_ready_in(RELEASE_STORE, id, root);
-}
-
-static int release_ready(const char *id)
-{
-    char root[80];
-    return release_root(id, root);
-}
-
-static int ensure_meta(void)
-{
-    int fd = open(RELEASE_META, O_RDONLY | O_DIRECTORY, 0);
-    if (fd >= 0) { close(fd); return 0; }
-    return mkdir(RELEASE_META, 0755);
 }
 
 static int write_all(int fd, const void *data, size_t length)
@@ -123,10 +98,9 @@ static int write_all(int fd, const void *data, size_t length)
 static int select_release(const char *id)
 {
     if (!release_id_valid(id) || !release_ready(id)) {
-        dprintf(2, "osctl: release %s is not complete\n", id);
+        printf("osctl: release %s is not complete\n", id);
         return -1;
     }
-    if (ensure_meta() != 0) return -1;
     release_record_t old[2];
     int valid[2] = {read_record(0, &old[0]) == 0,
                     read_record(1, &old[1]) == 0};
@@ -215,14 +189,11 @@ static int copy_tree(const char *source, const char *target, unsigned depth)
         close(fd);
         return -1;
     }
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, fd);
+    _Alignas(dirent_t) char record[4096];
+    dirent_t *de = (dirent_t *)record;
     int result = 0;
-    dirent_t *de;
-    while ((de = dirent_iter_next(&iterator)) != NULL) {
-        if (!valid_entry(de, de->d_reclen)) {
-            result = -1; break;
-        }
+    while (getdent(fd, de, sizeof(record)) == 0) {
+        if (!valid_entry(de, sizeof(record))) { result = -1; break; }
         if (strcmp(de->d_name, ".") == 0 ||
             strcmp(de->d_name, "..") == 0) continue;
         char child_source[256], child_target[256];
@@ -235,7 +206,6 @@ static int copy_tree(const char *source, const char *target, unsigned depth)
             break;
         }
     }
-    if (iterator.error < 0) result = -1;
     close(fd);
     return result;
 }
@@ -254,34 +224,23 @@ static int create_ready(const char *root, const char *id)
     return result;
 }
 
-static int next_id_from_store(const char *path, uint32_t *candidate)
-{
-    int store = open(path, O_RDONLY | O_DIRECTORY, 0);
-    if (store < 0) return 0;
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, store);
-    dirent_t *de;
-    while ((de = dirent_iter_next(&iterator)) != NULL) {
-        if (!valid_entry(de, de->d_reclen)) {
-            close(store); return -1;
-        }
-        uint32_t number = id_number(de->d_name);
-        if (number >= *candidate) *candidate = number + 1;
-    }
-    if (iterator.error < 0) { close(store); return -1; }
-    close(store);
-    return 0;
-}
-
 static int new_release(char id[16], char target[80])
 {
-    if (ensure_meta() != 0) return -1;
     int store = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
     if (store < 0) {
         if (mkdir(RELEASE_STORE, 0755) != 0) return -1;
     } else close(store);
     uint32_t candidate = 1;
-    if (next_id_from_store(RELEASE_STORE, &candidate) != 0) return -1;
+    store = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
+    if (store < 0) return -1;
+    _Alignas(dirent_t) char entry[4096];
+    dirent_t *de = (dirent_t *)entry;
+    while (getdent(store, de, sizeof(entry)) == 0) {
+        if (!valid_entry(de, sizeof(entry))) { close(store); return -1; }
+        uint32_t number = id_number(de->d_name);
+        if (number >= candidate) candidate = number + 1;
+    }
+    close(store);
     if (!candidate) return -1;
     while (candidate) {
         format_id(id, candidate);
@@ -300,16 +259,16 @@ static int install(void)
 {
     const char *root = getenv("OS_ROOT");
     if (!root || strcmp(root, SOURCE_ROOT) != 0) {
-        dprintf(2, "osctl: boot with user=module before installing\n");
+        printf("osctl: boot with user=module before installing\n");
         return -1;
     }
-    if (!regular_file(SOURCE_ROOT "/bin/bash")) return -1;
+    if (!regular_file(SOURCE_ROOT "/bash")) return -1;
     char id[16], target[80];
     if (new_release(id, target)) return -1;
     printf("osctl: copying %s to %s\n", SOURCE_ROOT, target);
     if (copy_tree(SOURCE_ROOT, target, 0) != 0 || sync() != 0 ||
         create_ready(target, id) != 0 || sync() != 0) {
-        dprintf(2, "osctl: install incomplete; existing selection unchanged\n");
+        printf("osctl: install incomplete; existing selection unchanged\n");
         return -1;
     }
     printf("osctl: installed %s; run 'osctl use %s' to select it\n", id, id);
@@ -318,68 +277,10 @@ static int install(void)
 
 static int remove_tree(const char *path, unsigned depth);
 
-static int absent(const char *path)
-{
-    int fd = open(path, O_RDONLY | O_NOFOLLOW, 0);
-    if (fd >= 0) { close(fd); return 0; }
-    return fd == OS_ERR_NOT_FOUND;
-}
-
-/* Keep the disk layout at /root/os. The old tree exists only during the
- * directory switch, so a failed second rename can restore it immediately. */
-static int install_root(void)
-{
-    const char *root = getenv("OS_ROOT");
-    if (!root || strcmp(root, SOURCE_ROOT) != 0 ||
-        !regular_file(SOURCE_ROOT "/bin/bash")) {
-        dprintf(2, "osctl: install-root requires a PXE RAM user bundle\n");
-        return -1;
-    }
-    if (ensure_meta() != 0) {
-        dprintf(2, "osctl: cannot prepare %s\n", RELEASE_META);
-        return -1;
-    }
-    if (!absent(NEXT_ROOT) || !absent(PREVIOUS_ROOT)) {
-        dprintf(2, "osctl: staged or previous root already exists\n");
-        return -1;
-    }
-    printf("osctl: copying %s to %s\n", SOURCE_ROOT, NEXT_ROOT);
-    if (copy_tree(SOURCE_ROOT, NEXT_ROOT, 0) != 0 || sync() != 0 ||
-        !regular_file(NEXT_ROOT "/bin/bash")) {
-        dprintf(2, "osctl: copy failed; disk root unchanged\n");
-        if (!absent(NEXT_ROOT) && remove_tree(NEXT_ROOT, 0) != 0)
-            dprintf(2, "osctl: incomplete %s needs removal\n", NEXT_ROOT);
-        return -1;
-    }
-    if (rename(DISK_ROOT, PREVIOUS_ROOT) != 0) {
-        dprintf(2, "osctl: cannot move current disk root\n");
-        (void)remove_tree(NEXT_ROOT, 0);
-        return -1;
-    }
-    if (rename(NEXT_ROOT, DISK_ROOT) != 0) {
-        dprintf(2, "osctl: cannot activate new root\n");
-        if (rename(PREVIOUS_ROOT, DISK_ROOT) != 0)
-            dprintf(2, "osctl: restore %s manually from %s\n",
-                    DISK_ROOT, PREVIOUS_ROOT);
-        (void)remove_tree(NEXT_ROOT, 0);
-        return -1;
-    }
-    if (sync() != 0) {
-        dprintf(2, "osctl: new root active, sync failed; old root retained\n");
-        return -1;
-    }
-    if (remove_tree(PREVIOUS_ROOT, 0) != 0 || sync() != 0) {
-        dprintf(2, "osctl: new root active, old root cleanup failed\n");
-        return -1;
-    }
-    printf("osctl: installed %s\n", DISK_ROOT);
-    return 0;
-}
-
 static int install_archive(const char *source)
 {
     if (archive_process(source, NULL, 0) != 0) {
-        dprintf(2, "osctl: invalid or incomplete archive\n");
+        printf("osctl: invalid or incomplete archive\n");
         return -1;
     }
     char id[16], target[80];
@@ -388,9 +289,9 @@ static int install_archive(const char *source)
     printf("osctl: extracting %s to %s\n", source, target);
     if (archive_process(source, target, 1) != 0 || sync() != 0 ||
         create_ready(target, id) != 0 || sync() != 0) {
-        dprintf(2, "osctl: install incomplete; existing selection unchanged\n");
+        printf("osctl: install incomplete; existing selection unchanged\n");
         if (remove_tree(target, 0) != 0)
-            dprintf(2, "osctl: incomplete directory %s needs removal\n", target);
+            printf("osctl: incomplete directory %s needs removal\n", target);
         return -1;
     }
     printf("osctl: installed %s; run 'osctl use %s' to select it\n", id, id);
@@ -410,29 +311,6 @@ static const char *disk_selection(const release_record_t record[2],
     return "legacy";
 }
 
-static int status_store(const char *store, const char *label)
-{
-    int fd = open(store, O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) return 0;
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, fd);
-    dirent_t *de;
-    while ((de = dirent_iter_next(&iterator)) != NULL) {
-        if (!valid_entry(de, de->d_reclen)) {
-            close(fd); return -1;
-        }
-        if (release_id_valid(de->d_name) && de->d_name[0] == 'v') {
-            char root[80];
-            printf("%s %s: %s\n", label, de->d_name,
-                   release_ready_in(store, de->d_name, root) ?
-                   "ready" : "incomplete");
-        }
-    }
-    if (iterator.error < 0) { close(fd); return -1; }
-    close(fd);
-    return 0;
-}
-
 static int status(void)
 {
     release_record_t record[2];
@@ -444,36 +322,31 @@ static int status(void)
             printf("selector %u: %s generation %u %s\n", i,
                    record[i].id, record[i].generation,
                    release_ready(record[i].id) ? "ready" : "incomplete");
-    return status_store(RELEASE_STORE, "release");
+    int fd = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
+    if (fd < 0) return 0;
+    _Alignas(dirent_t) char buffer[4096];
+    dirent_t *de = (dirent_t *)buffer;
+    while (getdent(fd, de, sizeof(buffer)) == 0)
+        if (valid_entry(de, sizeof(buffer)) &&
+            release_id_valid(de->d_name))
+            printf("release %s: %s\n", de->d_name,
+                   release_ready(de->d_name) ? "ready" : "incomplete");
+    close(fd);
+    return 0;
 }
 
 static void list_entry(const char *id, const char *selected,
                        const char *running)
 {
+    if (!release_ready(id)) return;
     char path[80];
-    if (!release_root(id, path)) return;
-    printf("%s %s%s\n", strcmp(id, selected) == 0 ? "*" : " ", id,
-           running && strcmp(path, running) == 0 ? " (running)" : "");
-}
-
-static int list_store(const char *store, const char *selected,
-                      const char *running)
-{
-    int fd = open(store, O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) return 0;
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, fd);
-    dirent_t *de;
-    while ((de = dirent_iter_next(&iterator)) != NULL) {
-        if (!valid_entry(de, de->d_reclen)) {
-            close(fd); return -1;
-        }
-        if (de->d_name[0] == 'v' && release_id_valid(de->d_name))
-            list_entry(de->d_name, selected, running);
+    const char *root = "/root/os";
+    if (strcmp(id, "legacy") != 0) {
+        if (path_join(path, sizeof(path), RELEASE_STORE, id) != 0) return;
+        root = path;
     }
-    if (iterator.error < 0) { close(fd); return -1; }
-    close(fd);
-    return 0;
+    printf("%s %s%s\n", strcmp(id, selected) == 0 ? "*" : " ", id,
+           running && strcmp(root, running) == 0 ? " (running)" : "");
 }
 
 static int list(void)
@@ -485,7 +358,17 @@ static int list(void)
     const char *running = getenv("OS_ROOT");
     printf("available disk releases (* next disk boot):\n");
     list_entry("legacy", selected, running);
-    return list_store(RELEASE_STORE, selected, running);
+    int fd = open(RELEASE_STORE, O_RDONLY | O_DIRECTORY, 0);
+    if (fd < 0) return 0;
+    _Alignas(dirent_t) char buffer[4096];
+    dirent_t *de = (dirent_t *)buffer;
+    while (getdent(fd, de, sizeof(buffer)) == 0) {
+        if (!valid_entry(de, sizeof(buffer))) { close(fd); return -1; }
+        if (de->d_name[0] == 'v' && release_id_valid(de->d_name))
+            list_entry(de->d_name, selected, running);
+    }
+    close(fd);
+    return 0;
 }
 
 static int rollback(void)
@@ -516,21 +399,17 @@ static int remove_tree(const char *path, unsigned depth)
     for (;;) {
         fd = open(path, O_RDONLY | O_DIRECTORY, 0);
         if (fd < 0) return -1;
-        dirent_iter_t iterator;
-        dirent_iter_init(&iterator, fd);
-        dirent_t *de;
+        _Alignas(dirent_t) char record[4096];
+        dirent_t *de = (dirent_t *)record;
         char child[256] = {0};
         int result = 0;
-        while ((de = dirent_iter_next(&iterator)) != NULL) {
-            if (!valid_entry(de, de->d_reclen)) {
-                result = -1; break;
-            }
+        while (getdent(fd, de, sizeof(record)) == 0) {
+            if (!valid_entry(de, sizeof(record))) { result = -1; break; }
             if (strcmp(de->d_name, ".") == 0 ||
                 strcmp(de->d_name, "..") == 0) continue;
             result = path_join(child, sizeof(child), path, de->d_name);
             break;
         }
-        if (iterator.error < 0) result = -1;
         close(fd);
         if (result != 0) return -1;
         if (!child[0]) return rmdir(path);
@@ -544,17 +423,11 @@ static int remove_release(const char *id)
     release_record_t record;
     for (unsigned i = 0; i < 2; i++)
         if (read_record(i, &record) == 0 && strcmp(record.id, id) == 0) {
-            dprintf(2, "osctl: %s is referenced by a boot selector\n", id);
+            printf("osctl: %s is referenced by a boot selector\n", id);
             return -1;
         }
     char path[80];
     if (path_join(path, sizeof(path), RELEASE_STORE, id) != 0) return -1;
-    int fd = open(path, O_RDONLY, 0);
-    if (fd < 0) {
-        dprintf(2, "osctl: %s is not in the new release store\n", id);
-        return -1;
-    }
-    close(fd);
     const char *running = getenv("OS_ROOT");
     if (running && strcmp(running, path) == 0) return -1;
     if (remove_tree(path, 0) != 0 || sync() != 0) return -1;
@@ -565,15 +438,13 @@ static int remove_release(const char *id)
 int main(char *argv[])
 {
     if (!argv || !argv[0]) {
-        dprintf(2, "usage: osctl list | status | install | install-root | install-archive FILE | use ID | rollback | remove ID\n");
-        exit(2);
+        printf("usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
+        exit(1);
     }
     int result = -1;
     if (strcmp(argv[0], "list") == 0 && !argv[1]) result = list();
     else if (strcmp(argv[0], "status") == 0 && !argv[1]) result = status();
     else if (strcmp(argv[0], "install") == 0 && !argv[1]) result = install();
-    else if (strcmp(argv[0], "install-root") == 0 && !argv[1])
-        result = install_root();
     else if (strcmp(argv[0], "install-archive") == 0 && argv[1] && !argv[2])
         result = install_archive(argv[1]);
     else if (strcmp(argv[0], "use") == 0 && argv[1] && !argv[2])
@@ -582,10 +453,7 @@ int main(char *argv[])
         result = rollback();
     else if (strcmp(argv[0], "remove") == 0 && argv[1] && !argv[2])
         result = remove_release(argv[1]);
-    else {
-        dprintf(2, "usage: osctl list | status | install | install-root | install-archive FILE | use ID | rollback | remove ID\n");
-        exit(2);
-    }
-    if (result != 0) dprintf(2, "osctl: operation failed\n");
+    else printf("usage: osctl list | status | install | install-archive FILE | use ID | rollback | remove ID\n");
+    if (result != 0) printf("osctl: operation failed\n");
     exit(result == 0 ? 0 : 1);
 }

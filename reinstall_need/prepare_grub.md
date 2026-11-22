@@ -1,10 +1,10 @@
 # 手动准备 GRUB 引导文件指南（适用于自制操作系统）
 
-这是与 `deepseek` 讨论的构建 `boot.img` 与 `core.img` 的方法，作为自制系统安装器的参考。当前仓库的镜像制作仍由宿主 `makeiso.sh` 完成；任意目标盘的自动安装器仍未完成。当前布局只有独立的 BOOT 和 SYSTEM 分区。
+这是与`deepseek`讨论的构建`boot.img`与`core.img`的方法，只要有了这两个文件，结合make ext2的方法和partition edit的全过程，就可以让我们的操作系统真正的能到处被安装。大家可以看看原文，做参考。
 
-当前已有用户态 `mkfs.ext2`、UUID 工具、POSIX 字节流的块设备文件接口和 sbase `dd`，内核按 UUID 挂载 SYSTEM。分区表创建仍由宿主工具完成，操作系统内的完整空盘安装器仍待实现。以下原始命令示例按 BIOS/MBR、512 字节逻辑扇区说明，4Kn 盘需要单独验证引导文件及扇区写入语义。
+在完成ext2系统的mkfs，完善对UUID的用户态读和写之后，在dd命令的基础上，我们就将会着手开始mkfs
 
-本文档描述如何从源码编译 GRUB，生成 `boot.img` 和定制的 `core.img`，并手动将其安装到磁盘上。该方法不依赖 `grub-install`。在 BIOS/MBR 启动链中，`boot.img` 只按预先记录的扇区位置加载 `core.img` 的首扇区；它不识别分区或文件系统。分区标识的搜索由已经运行、带有文件系统模块的 `core.img` 执行。原方案使用固定文件名让 core 搜索 BOOT 分区；若安装 U 盘和内置盘都带有此文件，搜索结果可能不是这次希望启动的分区。因此固定标识只适合单候选盘的实验；多盘安装应生成绑定目标 BOOT 文件系统 UUID 的 `core.img`，或先验证其它无歧义的选盘方法。
+本文档描述如何从源码编译 GRUB，生成 `boot.img` 和定制的 `core.img`，并手动将其安装到磁盘上。该方法不依赖 `grub-install`，适合集成到自制操作系统的安装程序中。核心思想是使用一个自定义的空文件（如 `/boot/my_os_name`）作为分区标识，让 GRUB 自动定位正确的根分区。
 
 ---
 
@@ -54,33 +54,31 @@ make
 
 ## 4. 创建自定义分区标识文件
 
-目标布局中第一分区单独作为 BOOT。假设它挂载在 `/mnt/boot`，标识放在**该分区的根目录**，而不是 SYSTEM 分区的 `/boot` 目录：
+在你的目标系统分区（例如 `/dev/sda1`，挂载点为 `/mnt`）上创建一个独特的空文件，用于 GRUB 搜索定位。
 
 ```bash
-# 假设 BOOT 分区已挂载到 /mnt/boot
-touch /mnt/boot/osx64-boot.marker
+# 假设目标分区已挂载到 /mnt
+touch /mnt/boot/my_os_name
 ```
 
-这时运行时路径是 `/boot/osx64-boot.marker`，但 GRUB 从 BOOT 分区根目录看见的是 `/osx64-boot.marker`。同名文件不能区分两只 osx64 启动盘；正式安装应优先按目标 BOOT UUID 构建专用 core 映像。
+**注意**：如果 `/boot` 是独立分区，则将文件放在分区根目录下，例如 `/mnt/my_os_name`，后续搜索路径需相应调整。
 
 ---
 
 ## 5. 编写 `load.cfg` 嵌入 `core.img`
 
-到这一步 `boot.img` 已经把控制权交给 `core.img`。嵌入的 `load.cfg` 负责定位 BOOT 分区，再让 GRUB 从该分区读取 `grub.cfg` 和内核；它不决定内核运行后挂载哪个 SYSTEM 分区。创建一个名为 `load.cfg` 的文件，内容如下（根据你的实际分区布局调整路径）：
+创建一个名为 `load.cfg` 的文件，内容如下（根据你的实际分区布局调整路径）：
 
 ```bash
-search --file /osx64-boot.marker --set=root
-set prefix=($root)/grub
+search --file /boot/my_os_name --set=root
+set prefix=($root)/boot/grub
 ```
 
-- 上例已经是独立 BOOT 分区。若沿用旧的单分区镜像，则改为：
+- 如果 `/boot` 是独立分区，改为：
   ```
-  search --file /boot/my_os_name --set=root
-  set prefix=($root)/boot/grub
+  search --file /my_os_name --set=root
+  set prefix=($root)/grub
   ```
-
-固定文件名的 `search --file` 示例只用于单候选盘验证，core 中需要同时包含 `search` 与 `search_fs_file`。目标盘专用 `core.img` 应改用 `search --fs-uuid --set=root <BOOT_UUID>`，并在 core 中包含 `search` 与 `search_fs_uuid`；8570p 的安装已按此方式完成。
 
 将 `load.cfg` 保存在工作目录（例如 GRUB 源码根目录）。
 
@@ -92,7 +90,7 @@ set prefix=($root)/grub
 
 ```bash
 ./grub-core/grub-mkimage -O i386-pc -o core.img -d ./grub-core/ \
-    -c load.cfg biosdisk part_msdos ext2 configfile normal search search_fs_file search_fs_uuid multiboot all_video
+    -c load.cfg biosdisk part_msdos ext2 configfile normal search multiboot
 ```
 
 参数说明：
@@ -100,13 +98,13 @@ set prefix=($root)/grub
 - `-o core.img`：输出文件名
 - `-d ./grub-core/`：模块目录
 - `-c load.cfg`：嵌入的配置文件（启动时自动执行）
-- 模块列表：`biosdisk`（磁盘访问）、`part_msdos`（MBR 分区）、`ext2`（ext2/3/4 文件系统）、`configfile`（读取配置文件）、`normal`（正常模式菜单）、`search`（搜索命令）、`search_fs_file`（`search --file`）、`search_fs_uuid`（UUID 搜索）、`multiboot`（加载 Multiboot 内核）、`all_video`（视频输出）
+- 模块列表：`biosdisk`（磁盘访问）、`part_msdos`（MBR 分区）、`ext2`（ext2/3/4 文件系统）、`configfile`（读取配置文件）、`normal`（正常模式菜单）、`search`（搜索命令）、`multiboot`（加载 Multiboot 内核）
 
 ---
 
 ## 7. 准备目标磁盘
 
-假设目标磁盘为 `/dev/sdb`，且已创建 BOOT、SYSTEM 分区。将内核、`grub.cfg` 和标识文件复制到 BOOT 分区的根目录及 `grub/` 子目录；将用户程序复制到 SYSTEM。目标 `grub.cfg` 示例：
+假设目标磁盘为 `/dev/sdb`，且已创建好分区（如 `/dev/sdb1`），格式化为 ext2/ext4，并将内核、`grub.cfg` 以及自定义标识文件复制到相应位置。`grub.cfg` 示例：
 
 ```
 set timeout=1
@@ -114,12 +112,12 @@ set default=0
 
 menuentry "My OS" {
     insmod all_video
-    multiboot /kernel.elf root=UUID=<SYSTEM_UUID>
+    multiboot /boot/kernel.elf root=你的内核参数
     boot
 }
 ```
 
-**注意**：`/kernel.elf` 是相对于 GRUB 选中的 BOOT 分区根目录的路径；内核解析 `root=UUID=` 并挂载 SYSTEM。用户程序升级只改 SYSTEM 中约定的版本目录和选择记录。
+**注意**：菜单中的路径使用相对路径，因为 `root` 已在 `load.cfg` 中正确设置。
 
 ---
 
@@ -151,19 +149,6 @@ fdisk -l /dev/sdb
 sudo dd if=core.img of=/dev/sdb bs=512 seek=1 count=$sectors conv=notrunc
 ```
 
-如果从已经启动的 osx64 内执行，sbase `dd` 的块设备接口现在按 POSIX 字节流工作：
-
-```sh
-# MBR：只写前 440 字节，保留 446..511 分区表
-dd if=/root/os/bin/boot.img of=/dev/sdb bs=440 count=1 conv=notrunc
-
-# core.img：从扇区 1 开始。
-# count = ceil(core_size / 512)，例如 159844 字节 -> 313。
-dd if=/root/os/bin/core.img of=/dev/sdb bs=512 seek=1 count=313 conv=notrunc
-```
-
-`sbase dd` 的 `bs=1` 虽然语义正确，但会触发逐字节 read-modify-write，安装应使用上面的块大小。
-
 ### 8.4 修改 `boot.img` 中的扇区指针
 
 `boot.img` 中偏移 `0x5C`（92 字节）处的 4 字节小端整数保存了 `core.img` 的起始扇区号。默认生成的 `core.img` 起始扇区为 1，但需要确认。
@@ -189,7 +174,8 @@ sudo dd if=/dev/sdb of=orig_partition_table.bin bs=1 skip=446 count=64
 # 写入前 440 字节
 sudo dd if=boot.mod.img of=/dev/sdb bs=1 count=440 conv=notrunc
 
-# 分区表未被前 440 字节写入覆盖；备份仅供异常恢复。
+# 恢复分区表
+sudo dd if=orig_partition_table.bin of=/dev/sdb bs=1 seek=446 count=64 conv=notrunc
 ```
 
 **注意**：MBR 最后两字节（`55 AA`）通常保持不变，无需额外操作。
@@ -199,8 +185,8 @@ sudo dd if=boot.mod.img of=/dev/sdb bs=1 count=440 conv=notrunc
 ## 9. 验证与测试
 
 - 重启并从目标磁盘启动，应直接进入 GRUB 菜单。
-- 如果进入命令行，手动执行 `set` 查看 `root` 和 `prefix` 是否正确；在新 BOOT 分区布局下执行 `ls /kernel.elf` 检查文件是否可读。
-- 若仍无法启动，检查 `load.cfg` 中的搜索路径与 BOOT 分区内的实际位置是否一致；若同时连接安装 U 盘和目标盘，先排除固定标识选错分区。
+- 如果进入命令行，手动执行 `set` 查看 `root` 和 `prefix` 是否正确；执行 `ls /boot/kernel.elf` 检查文件是否可读。
+- 若仍无法启动，检查 `load.cfg` 中的搜索路径与实际文件位置是否一致。
 
 ---
 
@@ -212,11 +198,10 @@ sudo dd if=boot.mod.img of=/dev/sdb bs=1 count=440 conv=notrunc
 
 ## 注意事项
 
-- 整个过程中，**切勿覆盖目标磁盘的分区表**（偏移 446～509）。写入 MBR 时只写前 440 字节，随后读回确认分区表与 `55 AA` 签名仍正确。
+- 整个过程中，**切勿覆盖目标磁盘的分区表**（偏移 446～509）。写入 MBR 时只写前 440 字节，并恢复原分区表。
 - 确保 `core.img` 嵌入的模块足够你的需求。如果需要其他功能（如 `gpt` 支持、其他文件系统），在生成时添加相应模块。
-- 自定义标识文件的路径必须与 `load.cfg` 中的搜索路径一致。独立 BOOT 分区使用分区内的 `/osx64-boot.marker`，不是内核运行时的 `/boot/osx64-boot.marker`。
-- 仓库内预制的 `boot.img`、`core.img` 不能仅凭文件名认定为适用于任何目标盘；写入前须验证配对关系、嵌入配置、扇区长度和分区前间隙。
+- 自定义标识文件的路径必须与 `load.cfg` 中的搜索路径一致。如果 `/boot` 是独立分区，注意路径变化。
 
 ---
 
-8570p 已手动完成分区、格式化、复制、引导安装和读回验证。字节流块设备接口和 sbase `dd` 写 MBR/core 已在测试盘验证；下一步是把已验证步骤整理成能检查目标盘、处理新盘 MBR 的原生安装器。
+按照以上步骤，你可以为自制操作系统准备一套完全自主可控的 GRUB 引导文件，并实现灵活的安装。

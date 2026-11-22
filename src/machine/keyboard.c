@@ -339,11 +339,16 @@ static void handle_scancode(uint8_t scancode)
                 int meta_pressed = (kbd_status->ctrl || kbd_status->alt);
 
                 if (meta_pressed) {
-                    /* Preserve the unshifted key identity.  The terminal
-                     * encoder turns Ctrl+letter into a control byte and
-                     * Alt+key into an ESC prefix; forcing uppercase here
-                     * destroys that mapping. */
-                    result_char = kbd_status->shift ? base_shift : base_no_shift;
+                    // 当 Ctrl 或 Alt 按下时
+                    if (base_no_shift >= 'a' && base_no_shift <= 'z') {
+                        // 字母：强制大写
+                        result_char = base_no_shift - 'a' + 'A';
+                    } else if (base_no_shift >= 'A' && base_no_shift <= 'Z') {
+                        result_char = base_no_shift; // 已经是大写
+                    } else {
+                        // 非字母：使用无 Shift 的基础字符
+                        result_char = base_no_shift;
+                    }
                 } else {
                     // 无 Ctrl/Alt 时，原有逻辑
                     result_char = kbd_status->shift ? base_shift : base_no_shift;

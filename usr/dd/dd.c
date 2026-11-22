@@ -27,9 +27,9 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
                 size_t blocks = remaining / block_size;
                 size_t limit = BLOCK_BATCH_BYTES / block_size;
                 if (blocks > limit) blocks = limit;
-                if (lseek(fd, sector, SEEK_SET) < 0 ||
+                if (lseek(fd, sector, SEEK_SET) == -1 ||
                     read(fd, ptr, blocks) != (ssize_t)blocks) {
-                    dprintf(2, "dd: block-device read error\n");
+                    printf("read (block device)\n");
                     return -1;
                 }
                 size_t bytes = blocks * block_size;
@@ -43,15 +43,15 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
                 to_read = remaining;
 
             /* 定位到该扇区（lseek 参数为扇区号） */
-            if (lseek(fd, sector, SEEK_SET) < 0) {
-                dprintf(2, "dd: block-device seek error\n");
+            if (lseek(fd, sector, SEEK_SET) == -1) {
+                printf("lseek (block device)");
                 return -1;
             }
 
             /* 读取一个扇区（read 返回扇区数，期望为 1） */
             ssize_t n = read(fd, scratch, 1);
             if (n != 1) {
-                dprintf(2, "dd: block-device read error\n");
+                printf("read (block device)");
                 return -1;
             }
 
@@ -62,17 +62,17 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
         }
     } else {
         /* 普通文件：以字节为单位，可能需多次 read 才能读完 */
-        if (lseek(fd, offset, SEEK_SET) < 0) {
-            dprintf(2, "dd: seek error\n");
+        if (lseek(fd, offset, SEEK_SET) == -1) {
+            printf("lseek");
             return -1;
         }
         while (remaining > 0) {
             ssize_t n = read(fd, ptr, remaining);
             if (n <= 0) {
                 if (n == 0)
-                    dprintf(2, "dd: unexpected EOF\n");
+                    printf("unexpected EOF\n");
                 else
-                    dprintf(2, "dd: read error\n");
+                    printf("read error\n");
                 return -1;
             }
             ptr += n;
@@ -102,9 +102,9 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
                 size_t blocks = remaining / block_size;
                 size_t limit = BLOCK_BATCH_BYTES / block_size;
                 if (blocks > limit) blocks = limit;
-                if (lseek(fd, sector, SEEK_SET) < 0 ||
+                if (lseek(fd, sector, SEEK_SET) == -1 ||
                     write(fd, ptr, blocks) != (ssize_t)blocks) {
-                    dprintf(2, "dd: block-device write error\n");
+                    printf("write (block device) error\n");
                     return -1;
                 }
                 size_t bytes = blocks * block_size;
@@ -119,13 +119,13 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
 
             /* 如果不是完整扇区，需要先读出现有内容 */
             if (sector_off != 0 || to_write != block_size) {
-                if (lseek(fd, sector, SEEK_SET) < 0) {
-                    dprintf(2, "dd: block-device read seek error\n");
+                if (lseek(fd, sector, SEEK_SET) == -1) {
+                    printf("lseek (block device for read) error\n");
                     return -1;
                 }
                 ssize_t n = read(fd, scratch, 1);
                 if (n != 1) {
-                    dprintf(2, "dd: block-device read error\n");
+                    printf("read (block device for modify) error\n");
                     return -1;
                 }
             }
@@ -134,13 +134,13 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
             memcpy(scratch + sector_off, ptr, to_write);
 
             /* 写回整个扇区 */
-            if (lseek(fd, sector, SEEK_SET) < 0) {
-                dprintf(2, "dd: block-device write seek error\n");
+            if (lseek(fd, sector, SEEK_SET) == -1) {
+                printf("lseek (block device for write) error\n");
                 return -1;
             }
             ssize_t n = write(fd, scratch, 1);
             if (n != 1) {
-                dprintf(2, "dd: block-device write error\n");
+                printf("write (block device) error\n");
                 return -1;
             }
 
@@ -150,14 +150,14 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
         }
     } else {
         /* 普通文件：以字节为单位，循环写入 */
-        if (lseek(fd, offset, SEEK_SET) < 0) {
-            dprintf(2, "dd: seek error\n");
+        if (lseek(fd, offset, SEEK_SET) == -1) {
+            printf("lseek error\n");
             return -1;
         }
         while (remaining > 0) {
             ssize_t n = write(fd, ptr, remaining);
             if (n <= 0) {
-                dprintf(2, "dd: write error\n");
+                printf("write error\n");
                 return -1;
             }
             ptr += n;
@@ -172,8 +172,8 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
 int main(char *argv[]) {
     if (argv == NULL || argv[0] == NULL || argv[1] == NULL || argv[2] == NULL ||
         argv[3] == NULL || argv[4] == NULL || argv[5] != NULL) {
-        dprintf(2, "usage: dd input output write_offset read_offset length\n");
-        exit(2);
+        printf("Usage: input output write_offset read_offset length\n");
+        exit(1);
     }
 
     char *input_file  = argv[0];
@@ -187,40 +187,40 @@ int main(char *argv[]) {
     off_t length;
 
     if (sscanf(write_off_str, "%ld", &write_offset) != 1) {
-        dprintf(2, "dd: invalid write_offset\n");
-        exit(2);
+        printf("write_offset format error\n");
+        exit(1);
     }
     if (sscanf(read_off_str, "%ld", &read_offset) != 1) {
-        dprintf(2, "dd: invalid read_offset\n");
-        exit(2);
+        printf("read_offset format error\n");
+        exit(1);
     }
     if (sscanf(len_str, "%ld", &length) != 1) {
-        dprintf(2, "dd: invalid len\n");
-        exit(2);
+        printf("len format error\n");
+        exit(1);
     }
 
     /* 打开输入文件 */
     int infd = open(input_file, O_RDONLY, 0);
-    if (infd < 0) {
-        dprintf(2, "dd: cannot open input\n");
+    if (infd == -1) {
+        printf("open input failed\n");
         exit(1);
     }
     /* 打开输出文件（需要读写权限，因为可能读-修改-写） */
     int outfd = open(output_file, O_RDWR, 0);
-    if (outfd < 0) {
-        dprintf(2, "dd: cannot open output\n");
+    if (outfd == -1) {
+        printf("open output failed\n");
         close(infd);
         exit(1);
     }
 
     struct stat st_in, st_out;
-    if (fstat(infd, &st_in) < 0) {
-        dprintf(2, "dd: cannot stat input\n");
+    if (fstat(infd, &st_in) == -1) {
+        printf("fstat input error\n");
         close(infd); close(outfd);
         exit(1);
     }
-    if (fstat(outfd, &st_out) < 0) {
-        dprintf(2, "dd: cannot stat output\n");
+    if (fstat(outfd, &st_out) == -1) {
+        printf("fstat output error\n");
         close(infd); close(outfd);
         exit(1);
     }
@@ -231,7 +231,7 @@ int main(char *argv[]) {
     size_t out_block_size = out_is_blk ? st_out.block_size : 0;
     if ((in_is_blk && in_block_size != 512 && in_block_size != 4096) ||
         (out_is_blk && out_block_size != 512 && out_block_size != 4096)) {
-        dprintf(2, "dd: unsupported device block size\n");
+        printf("Unsupported device block size\n");
         close(infd); close(outfd);
         exit(1);
     }
@@ -239,7 +239,7 @@ int main(char *argv[]) {
     if (length < 0) {
         length = (off_t)st_in.file_size * st_in.block_size;
         if (length < 0) {  /* 防止溢出导致的负数 */
-            dprintf(2, "dd: output file size too large\n");
+            printf("Output file size too large\n");
             close(infd); close(outfd);
             exit(1);
         }
@@ -257,7 +257,7 @@ int main(char *argv[]) {
                           in_block_size : out_block_size;
     char *buffer = (char *)malloc(CHUNK_SIZE + scratch_size);
     if (buffer == NULL) {
-        dprintf(2, "dd: out of memory\n");
+        printf("malloc error\n");
         close(infd); close(outfd);
         exit(1);
     }
@@ -272,7 +272,7 @@ int main(char *argv[]) {
 
         /* 从输入文件读取一个块 */
         if (read_bytes(infd, in_block_size, read_pos, buffer, chunk, scratch) < 0) {
-            dprintf(2, "dd: read failed at byte offset %ld\n", (long long)read_pos);
+            printf("Failed to read from input at offset %ld\n", (long long)read_pos);
             free(buffer); close(infd); close(outfd);
             exit(1);
         }
@@ -280,7 +280,7 @@ int main(char *argv[]) {
         /* 写入输出文件 */
         if (write_bytes(outfd, out_block_size, write_pos, buffer, chunk,
                         scratch) < 0) {
-            dprintf(2, "dd: write failed at byte offset %ld\n", (long long)write_pos);
+            printf("Failed to write to output at offset %ld\n", (long long)write_pos);
             free(buffer); close(infd); close(outfd);
             exit(1);
         }

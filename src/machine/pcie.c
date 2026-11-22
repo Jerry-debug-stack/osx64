@@ -83,14 +83,8 @@ static void pci_scan_function(uint8_t bus, uint8_t dev, uint8_t func)
     uint8_t class = cspr >> 24;
     uint8_t subclass = (cspr >> 16) & 0xff;
     uint8_t progif = (cspr >> 8) & 0xff;
-    uint32_t header = read_pcie(MAKE_PCIE_ADDR_2(addr, 0x0c));
-    bool has_subsystem = ((header >> 16) & 0x7f) == 0;
-    uint32_t subsystem = has_subsystem ?
-        read_pcie(MAKE_PCIE_ADDR_2(addr, 0x2c)) : 0;
     if (sysfs_pci_register(bus, dev, func, vendor & 0xffff,
-                           vendor >> 16, cspr >> 8, cspr & 0xff,
-                           subsystem & 0xffff, subsystem >> 16,
-                           has_subsystem) != 0)
+                           vendor >> 16, cspr >> 8) != 0)
         wb_printf("[  PCI  ] sysfs entry unavailable for %d:%d:%d\n",
                   bus, dev, func);
     wb_printf("[  PCI  ] %d:%d:%d class %x subclass %x progif %x\n", bus, dev, func, class, subclass, progif);

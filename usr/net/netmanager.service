@@ -1,4 +1,0 @@
-Exec=netmanager
-Type=simple
-Restart=on-failure
-StopTimeoutMs=7000

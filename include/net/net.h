@@ -33,7 +33,6 @@ int net_ping(uint32_t destination, uint32_t timeout_ms);
 int net_udp_open(uint16_t port);
 int net_udp_open_ex(uint16_t port, uint32_t flags);
 int net_udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
-int net_udp_path_mtu(uint32_t destination);
 int net_udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                      uint32_t timeout_ms);
 /* UDP: last error returned by recvfrom. TCP: last matched ICMP error.

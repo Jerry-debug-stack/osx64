@@ -2,7 +2,6 @@
 #include "uconst.h"
 #include "mem.h"
 #include "uprintf.h"
-#include "dirent_iter.h"
 #include "ustring.h"
 
 static int entry_name_valid(const dirent_t *entry, size_t capacity)
@@ -67,7 +66,7 @@ int main(char *argv[])
         if (strcmp(argv[i], "-l") == 0 && !detailed) detailed = 1;
         else if (!path && argv[i][0] != '-') path = argv[i];
         else {
-            dprintf(2, "usage: ls [-l] [path]\n");
+            printf("usage: ls [-l] [path]\n");
             exit(2);
         }
     }
@@ -76,7 +75,7 @@ int main(char *argv[])
         current = malloc(USER_PATH_MAX_BYTES);
         if (!current || getcwd(current, USER_PATH_MAX_BYTES) != 0) {
             free(current);
-            dprintf(2, "ls: cannot get current directory\n");
+            printf("ls: cannot get current directory\n");
             exit(1);
         }
         path = current;
@@ -85,7 +84,7 @@ int main(char *argv[])
     stat_t st;
     if (fd < 0 || fstat(fd, &st) != 0) {
         if (fd >= 0) close(fd);
-        dprintf(2, "ls: cannot open %s\n", path);
+        printf("ls: cannot open %s\n", path);
         free(current);
         exit(1);
     }
@@ -98,6 +97,7 @@ int main(char *argv[])
     }
 
     char *full = malloc(USER_PATH_MAX_BYTES);
+    _Alignas(dirent_t) char record[4096];
     if (!full) {
         close(fd);
         free(current);
@@ -105,11 +105,9 @@ int main(char *argv[])
     }
     size_t prefix = strlen(path);
     int status = 0;
-    dirent_iter_t dir_iter;
-    dirent_iter_init(&dir_iter, fd);
-    dirent_t *entry;
-    while ((entry = dirent_iter_next(&dir_iter)) != NULL) {
-        if (!entry_name_valid(entry, entry->d_reclen)) {
+    while (getdent(fd, (dirent_t *)record, sizeof(record)) == 0) {
+        dirent_t *entry = (dirent_t *)record;
+        if (!entry_name_valid(entry, sizeof(record))) {
             status = 1;
             break;
         }
@@ -126,10 +124,6 @@ int main(char *argv[])
         memcpy(full + prefix + slash, name, length + 1);
         if (print_entry(full, name, detailed, entry->d_type == DT_DIR))
             status = 1;
-    }
-    if (dir_iter.error < 0) {
-        dprintf(2, "ls: cannot read %s (%d)\n", path, dir_iter.error);
-        status = 1;
     }
     if (!detailed) printf("\n");
     free(full);

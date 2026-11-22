@@ -1,6 +1,5 @@
 #include "machine/usb/scan.h"
 #include "const.h"
-#include "uconst.h"
 #include "lib/safelist.h"
 #include "lib/timer.h"
 #include "task.h"
@@ -36,10 +35,10 @@ void usb_scan_finished(enum usb_scan_host host, uint64_t generation)
 
 static int usb_scan_wait(enum usb_scan_host host, uint64_t generation)
 {
-    uint64_t start = hpet_time_ns();
+    uint64_t start = atomic_64_read(&wall_clock_ticks);
     while (__atomic_load_n(&finished[host], __ATOMIC_ACQUIRE) < generation) {
-        if (hpet_time_ns() - start >= 30 * 1000000000ULL)
-            return OS_ERR_TIMEOUT;
+        if (atomic_64_read(&wall_clock_ticks) - start >= 30 * CLOCK_FREQ)
+            return -1;
         sys_yield();
     }
     return 0;
@@ -95,11 +94,11 @@ int usb_unplug_request(uint64_t disk_id)
         if (previous && __atomic_load_n(&unplug_done[host],
                                          __ATOMIC_ACQUIRE) < previous) {
             mutex_unlock(&unplug_lock);
-            return OS_ERR_BUSY;
+            return -1;
         }
     if (previous == UINT64_MAX) {
         mutex_unlock(&unplug_lock);
-        return OS_ERR_TOO_LARGE;
+        return -1;
     }
     uint64_t generation = previous + 1;
     unplug_disk_id = disk_id;
@@ -107,53 +106,42 @@ int usb_unplug_request(uint64_t disk_id)
         unplug_result[host] = USB_UNPLUG_NOT_FOUND;
     __atomic_store_n(&unplug_requested, generation, __ATOMIC_RELEASE);
 
-    uint64_t start = hpet_time_ns();
+    uint64_t start = atomic_64_read(&wall_clock_ticks);
     for (;;) {
         int waiting = 0;
         for (int host = 0; host < USB_SCAN_HOST_COUNT; host++)
             waiting |= __atomic_load_n(&unplug_done[host],
                                         __ATOMIC_ACQUIRE) < generation;
         if (!waiting) break;
-        if (hpet_time_ns() - start >= 30 * 1000000000ULL) {
+        if (atomic_64_read(&wall_clock_ticks) - start >= 30 * CLOCK_FREQ) {
             mutex_unlock(&unplug_lock);
-            return OS_ERR_TIMEOUT;
+            return -1;
         }
         sys_yield();
     }
     int safe = 0;
     for (int host = 0; host < USB_SCAN_HOST_COUNT; host++) {
         if (unplug_result[host] == USB_UNPLUG_SAFE) safe++;
-        else if (unplug_result[host] == USB_UNPLUG_BUSY) {
-            mutex_unlock(&unplug_lock);
-            return OS_ERR_BUSY;
-        }
         else if (unplug_result[host] != USB_UNPLUG_NOT_FOUND) {
             mutex_unlock(&unplug_lock);
-            return OS_ERR_IO;
+            return -1;
         }
     }
     mutex_unlock(&unplug_lock);
-    return safe == 1 ? 0 : safe == 0 ? OS_ERR_NOT_FOUND : OS_ERR_BAD_FORMAT;
+    return safe == 1 ? 0 : -1;
 }
 
 int sys_usb_unplug(const char *path)
 {
-    if (!path) return OS_ERR_INVALID;
-    int lookup_status;
-    dentry_t *entry = vfs_lookup_status(get_current()->cwd, path,
-                                         &lookup_status);
-    if (!entry)
-        return lookup_status == VFS_LOOKUP_MISSING ? OS_ERR_NOT_FOUND :
-               lookup_status;
-    int result = OS_ERR_INVALID;
+    if (!path) return -1;
+    dentry_t *entry = vfs_lookup(get_current()->cwd, path);
+    if (!entry) return -1;
+    int result = -1;
     if (entry->inode && (entry->flags & DENTRY_BLOCK_DEV)) {
         block_device_t *disk = entry->inode->private_data;
-        if (disk && disk->type == BLOCK_DISK && disk->removable_usb) {
-            if (__atomic_load_n(&disk->state, __ATOMIC_ACQUIRE) == BLOCK_ONLINE)
-                result = usb_unplug_request(disk->id);
-            else
-                result = OS_ERR_BUSY;
-        }
+        if (disk && disk->type == BLOCK_DISK && disk->removable_usb &&
+            __atomic_load_n(&disk->state, __ATOMIC_ACQUIRE) == BLOCK_ONLINE)
+            result = usb_unplug_request(disk->id);
     }
     dentry_put(entry);
     return result;

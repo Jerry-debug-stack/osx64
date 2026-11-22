@@ -4,11 +4,11 @@
 int main(char *argv[])
 {
     if (!argv || !argv[0] || argv[1]) {
-        dprintf(2, "usage: rm file\n");
-        exit(2);
+        printf("rm [name]\nremove file only!!\n");
+        exit(1);
     }
     if (unlink(argv[0]) != 0) {
-        dprintf(2, "rm: cannot remove '%s'\n", argv[0]);
+        printf("Delete failed!\n");
         exit(1);
     }
     exit(0);

@@ -338,7 +338,7 @@ static int tar_walk(archive_reader_t *reader, const char *release, int extract)
             if (!directory || has_root) return -1;
             has_root = 1;
         } else if (!has_root) return -1;
-        int shell = !directory && strcmp(relative, "bin/bash") == 0;
+        int shell = !directory && strcmp(relative, "bash") == 0;
         if (shell && size < 4) return -1;
         char target[256];
         int out = -1;

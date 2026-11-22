@@ -2,7 +2,6 @@
 #include "uconst.h"
 #include "mem.h"
 #include "uprintf.h"
-#include "dirent_iter.h"
 #include "ustring.h"
 
 /* Paths passed to syscalls are bounded by USER_PATH_MAX_BYTES. Normalize
@@ -112,7 +111,7 @@ static int copy_file(const char *src, const char *dst)
 {
     int src_fd = open(src, O_RDONLY, 0);
     if (src_fd < 0) {
-        dprintf(2, "cp: cannot open '%s'\n", src);
+        printf("cp: cannot open '%s'\n", src);
         return -1;
     }
     /* Do not truncate on open: src and dst may be the same inode, including
@@ -120,7 +119,7 @@ static int copy_file(const char *src, const char *dst)
      * leave that inode intact; only trim any excess after the copy finishes. */
     int dst_fd = open(dst, O_WRONLY | O_CREAT, 0644);
     if (dst_fd < 0) {
-        dprintf(2, "cp: cannot create '%s'\n", dst);
+        printf("cp: cannot create '%s'\n", dst);
         close(src_fd);
         return -1;
     }
@@ -137,7 +136,7 @@ static int copy_file(const char *src, const char *dst)
     for (;;) {
         ssize_t n = read(src_fd, buf, sizeof(buf));
         if (n < 0) {
-            dprintf(2, "cp: read error\n");
+            printf("cp: read error\n");
             close(src_fd);
             close(dst_fd);
             return -1;
@@ -146,7 +145,7 @@ static int copy_file(const char *src, const char *dst)
         for (ssize_t done = 0; done < n;) {
             ssize_t written = write(dst_fd, buf + done, (size_t)(n - done));
             if (written <= 0) {
-                dprintf(2, "cp: write error\n");
+                printf("cp: write error\n");
                 close(src_fd);
                 close(dst_fd);
                 return -1;
@@ -156,7 +155,7 @@ static int copy_file(const char *src, const char *dst)
         copied += n;
     }
     if (ftruncate(dst_fd, copied) != 0) {
-        dprintf(2, "cp: truncate error\n");
+        printf("cp: truncate error\n");
         close(src_fd);
         close(dst_fd);
         return -1;
@@ -171,12 +170,12 @@ static int copy_entry(const char *src, const char *dst)
 {
     int src_fd = open(src, O_RDONLY, 0);
     if (src_fd < 0) {
-        dprintf(2, "cp: cannot open '%s'\n", src);
+        printf("cp: cannot open '%s'\n", src);
         return -1;
     }
     stat_t src_stat;
     if (fstat(src_fd, &src_stat) != 0) {
-        dprintf(2, "cp: cannot stat '%s'\n", src);
+        printf("cp: cannot stat '%s'\n", src);
         close(src_fd);
         return -1;
     }
@@ -211,23 +210,23 @@ static int copy_entry(const char *src, const char *dst)
     }
     int dst_fd = open(dst, O_RDONLY, 0);
     if (dst_fd >= 0) {
-        dprintf(2, "cp: target '%s' already exists (cannot overwrite directory)\n", dst);
+        printf("cp: target '%s' already exists (cannot overwrite directory)\n", dst);
         close(dst_fd);
         close(src_fd);
         return -1;
     }
     if (mkdir(dst, 0755) < 0) {
-        dprintf(2, "cp: cannot create directory '%s'\n", dst);
+        printf("cp: cannot create directory '%s'\n", dst);
         close(src_fd);
         return -1;
     }
 
-    dirent_iter_t dir_iter;
-    dirent_iter_init(&dir_iter, src_fd);
-    dirent_t *dir;
-    while ((dir = dirent_iter_next(&dir_iter)) != NULL) {
-        if (!valid_entry_name(dir, dir->d_reclen)) {
-            dprintf(2, "cp: invalid directory entry\n");
+    _Alignas(dirent_t) char record[4096];
+    dirent_t *dir = (dirent_t *)record;
+    /* This OS returns zero for one entry, nonzero for end or error. */
+    while (getdent(src_fd, dir, sizeof(record)) == 0) {
+        if (!valid_entry_name(dir, sizeof(record))) {
+            printf("cp: invalid directory entry\n");
             close(src_fd);
             return -1;
         }
@@ -251,12 +250,6 @@ static int copy_entry(const char *src, const char *dst)
             return -1;
         }
     }
-    if (dir_iter.error < 0) {
-        dprintf(2, "cp: cannot read directory '%s' (%d)\n",
-                src, dir_iter.error);
-        close(src_fd);
-        return -1;
-    }
     close(src_fd);
     printf("cp: copied directory '%s' to '%s'\n", src, dst);
     return 0;
@@ -271,7 +264,7 @@ int main(char *argv[])
     char *src = absolute_path(argv[0]);
     char *dst = absolute_path(argv[1]);
     if (!src || !dst) {
-        dprintf(2, "cp: path too long or invalid\n");
+        printf("cp: path too long or invalid\n");
         free(src);
         free(dst);
         exit(1);

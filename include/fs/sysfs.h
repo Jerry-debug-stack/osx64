@@ -10,8 +10,6 @@ int sysfs_block_register_locked(struct block_device *dev);
 int sysfs_block_unregister_locked(struct block_device *dev);
 /* PCI enumeration calls this before driver matching, without VFS locks. */
 int sysfs_pci_register(uint8_t bus, uint8_t slot, uint8_t function,
-                       uint16_t vendor, uint16_t device, uint32_t class_code,
-                       uint8_t revision, uint16_t subsystem_vendor,
-                       uint16_t subsystem_device, bool has_subsystem);
+                       uint16_t vendor, uint16_t device, uint32_t class_code);
 
 #endif

@@ -1,8 +1,6 @@
-#include "const.h"
 #include "mm/mm.h"
 #include "view/view.h"
 #include "machine/uart.h"
-#include "lib/io.h"
 #include <stdarg.h>
 #include <stdbool.h>
 #include "fs/fs.h"
@@ -46,20 +44,6 @@ uint32_t wb_printf(const char* fmt,...){
         color_print(buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
     }
     return written;
-}
-
-void panic(const char *fmt, ...)
-{
-    char buf[768];
-    va_list args;
-    va_start(args, fmt);
-    uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
-    static const char head[] = "\r\n[ PANIC ] ";
-    uart_write_emergency(head, sizeof(head) - 1);
-    uart_write_emergency(buf, written);
-    uart_write_emergency("\r\n", 2);
-    halt();
 }
 
 uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...){
