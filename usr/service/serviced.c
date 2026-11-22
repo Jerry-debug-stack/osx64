@@ -4,6 +4,7 @@
 #include "uenv.h"
 #include "uprintf.h"
 #include "ustring.h"
+#include "dirent_iter.h"
 #include "usignal.h"
 #include "mem.h"
 
@@ -135,20 +136,17 @@ static void clear_dir(const char *path)
 {
     int fd = open(path, O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) return;
-    _Alignas(dirent_t) char record[512];
-    dirent_t *entry = (dirent_t *)record;
-    for (;;) {
-        int bytes = getdent(fd, entry, sizeof(record));
-        if (bytes <= 0) {
-            if (bytes < 0) log_event("manager", "request cleanup read failed");
-            break;
-        }
-        if (entry->d_reclen != bytes || !valid_entry(entry, bytes) ||
+    dirent_iter_t iterator;
+    dirent_iter_init(&iterator, fd);
+    dirent_t *entry;
+    while ((entry = dirent_iter_next(&iterator)) != NULL) {
+        if (!valid_entry(entry, entry->d_reclen) ||
             !strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         char full[256];
         u_format(full, sizeof(full), "%s/%s", path, entry->d_name);
         unlink(full);
     }
+    if (iterator.error < 0) log_event("manager", "request cleanup read failed");
     close(fd);
 }
 
@@ -280,18 +278,11 @@ static void scan_directory(const char *directory, const char *prefix)
 {
     int fd = open(directory, O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) return;
-    _Alignas(dirent_t) char record[512];
-    dirent_t *entry = (dirent_t *)record;
-    for (;;) {
-        int bytes = getdent(fd, entry, sizeof(record));
-        if (bytes <= 0) {
-            if (bytes < 0) {
-                load_errors++;
-                log_event("manager", "unit directory read failed");
-            }
-            break;
-        }
-        if (entry->d_reclen != bytes || !valid_entry(entry, bytes)) {
+    dirent_iter_t iterator;
+    dirent_iter_init(&iterator, fd);
+    dirent_t *entry;
+    while ((entry = dirent_iter_next(&iterator)) != NULL) {
+        if (!valid_entry(entry, entry->d_reclen)) {
             load_errors++;
             log_event("manager", "invalid unit directory entry");
             break;
@@ -466,7 +457,12 @@ static int start_process(unit_t *unit)
         u_format(os_env, sizeof(os_env), "OS_ROOT=%s", os_root);
         u_format(ready_env, sizeof(ready_env), "SERVICE_READY_FILE=%s", ready);
         char *envp[] = {os_env, ready_env, NULL};
-        execve(unit->exec, unit->args, envp);
+        char *argv[SVC_MAX_ARGS + 2];
+        argv[0] = unit->exec;
+        for (unsigned i = 0; i < unit->args_count; i++)
+            argv[i + 1] = unit->args[i];
+        argv[unit->args_count + 1] = NULL;
+        execve(unit->exec, argv, envp);
         exit(127);
     }
     unit->pid = pid;
@@ -881,15 +877,11 @@ static void poll_requests(void)
 {
     int fd = open(SVC_REQUESTS, O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) return;
-    _Alignas(dirent_t) char record[512];
-    dirent_t *entry = (dirent_t *)record;
-    for (;;) {
-        int bytes = getdent(fd, entry, sizeof(record));
-        if (bytes <= 0) {
-            if (bytes < 0) log_event("manager", "request directory read failed");
-            break;
-        }
-        if (entry->d_reclen != bytes || !valid_entry(entry, bytes) ||
+    dirent_iter_t iterator;
+    dirent_iter_init(&iterator, fd);
+    dirent_t *entry;
+    while ((entry = dirent_iter_next(&iterator)) != NULL) {
+        if (!valid_entry(entry, entry->d_reclen) ||
             entry->d_name[0] == '.') continue;
         char request[160], body[257], reply[8192];
         if (u_format(request, sizeof(request), "%s/%s", SVC_REQUESTS,

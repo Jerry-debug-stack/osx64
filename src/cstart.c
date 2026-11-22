@@ -1,3 +1,4 @@
+#include "machine/debug.h"
 #include "const.h"
 #include "multiboot.h"
 #include <stdint.h>
@@ -12,6 +13,7 @@
 #include "net/net.h"
 
 MULTIBOOT_INFO* global_multiboot_info;
+extern GLOBAL_CPU *cpus;
 
 void init_mm(MULTIBOOT_INFO* info);
 void parse_cmd_line(MULTIBOOT_INFO *info);
@@ -34,8 +36,13 @@ bool tty_ready = false;
 bool boot_log_copy = true;
 
 _Noreturn void ap_start(void){
+    /* multi_core_start is already true; locks in printf/preempt call
+     * get_current(), so publish this AP's GS base before any logging. */
+    init_cpu_local(get_logic_cpu_id_bootstrap());
     init_apic_ap();
     init_protect(0);
+    calibrate_cpu_tsc(get_logic_cpu_id());
+    init_tsc_timer(get_logic_cpu_id());
     wb_printf("[AP Core] Core %d started!\n",get_logic_cpu_id());
     init_fpu_sse();
     cpu_task_start();
@@ -55,6 +62,7 @@ _Noreturn void cstart(MULTIBOOT_INFO* info)
     init_protect(1);
     init_task();
     init_time();
+    debug_core_init();
     init_keyboard();
     wb_printf("[SYSTEM ] task ready\n");
     init_fpu_sse();
@@ -125,6 +133,8 @@ void init(void){
 }
 
 void idle(void){
+    if (cpus->items[get_logic_cpu_id()].debug_core)
+        debug_core_main();
     while(1){
         __asm__ __volatile__("hlt");
     }

@@ -21,7 +21,7 @@
 #define OS_SYS_MOUNT                  16
 #define OS_SYS_UMOUNT                 17
 #define OS_SYS_RELOAD_PARTITION       18
-#define OS_SYS_GETDENT                19
+#define OS_SYS_GETDENTS               19
 #define OS_SYS_EXIT                   20
 #define OS_SYS_YIELD                  21
 #define OS_SYS_WAITPID                22
@@ -76,6 +76,38 @@
 #define OS_SYS_GETRANDOM              71
 #define OS_SYS_PTY_GETINDEX           72
 #define OS_SYS_GETPPID                73
+#define OS_SYS_WAITPID_POSIX          74
+#define OS_SYS_BRK                    75
+#define OS_SYS_FCNTL                  76
+#define OS_SYS_SIGPROCMASK            77
+#define OS_SYS_LINK                   78
+#define OS_SYS_SYMLINK                79
+#define OS_SYS_READLINK               80
+#define OS_SYS_LSTAT                  81
+#define OS_SYS_OPENAT                 82
+#define OS_SYS_FSTATAT                83
+#define OS_SYS_UNLINKAT               84
+#define OS_SYS_MKDIRAT                85
+#define OS_SYS_RENAMEAT               86
+#define OS_SYS_FACCESSAT              87
+#define OS_SYS_LINKAT                 88
+#define OS_SYS_SYMLINKAT              89
+#define OS_SYS_READLINKAT             90
+#define OS_SYS_FCHMOD                 91
+#define OS_SYS_UTIMENSAT              92
+#define OS_SYS_FUTIMENS               93
+#define OS_SYS_GET_CPU_TIME           94
+#define OS_SYS_MKNODAT                95
+#define OS_SYS_FCHMODAT               96
+#define OS_SYS_SETSID                 97
+#define OS_SYS_GETSID                 98
+#define OS_SYS_CHROOT                 99
+#define OS_SYS_SLEEP_NS               100
+#define OS_SYS_TIMER_TEST             101
+#define OS_SYS_TIMER_LAZY_TEST         102
+#define OS_SYS_WAIT_TEST               103
+#define OS_SYS_WAIT_WAKE               104
+#define OS_SYS_TTY_SETSIZE             105
 
 #define OS_SYS_LIMIT                 128
 

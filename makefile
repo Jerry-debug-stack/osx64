@@ -5,6 +5,15 @@ nasm            = nasm
 ld              = ld
 gcc             = gcc -O2 -o
 objcopy         = objcopy
+
+# KVM is the default local run path; override QEMU_ACCEL=tcg QEMU_CPU=max
+# on hosts where /dev/kvm is unavailable.
+QEMU            ?= qemu-system-x86_64
+QEMU_ACCEL      ?= kvm
+QEMU_CPU        ?= host
+QEMU_DEBUG_SOCK ?= /tmp/osx64-debug.sock
+QEMU_DEBUG      = -chardev socket,id=dbg,path=$(QEMU_DEBUG_SOCK),server=on,wait=off -serial chardev:dbg
+QEMU_RUN        = rm -f $(QEMU_DEBUG_SOCK); $(QEMU) -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
 kinc            = include
 uinc            = usr/include
 
@@ -72,10 +81,38 @@ KERNEL_C_OBJS := $(patsubst src/%.c,$(KERNEL_OBJ_DIR)/%.o,$(KERNEL_C_SRCS))
 KERNEL_OBJS := $(KERNEL_OBJ_DIR)/boot.o $(KERNEL_C_OBJS)
 KERNEL_SOURCES_KEY := $(shell printf '%s\n' $(KERNEL_C_SRCS) | sha256sum | cut -c1-12)
 KERNEL_SOURCES_MARKER := $(KERNEL_DIR)/sources-$(KERNEL_SOURCES_KEY).list
-PUB_C_SRCS := usr/pub/io.c usr/pub/mem.c usr/pub/printf.c usr/pub/string.c usr/pub/env.c
-PUB_ASM_SRCS := usr/pub/sysapi.asm usr/pub/start.asm
+PUB_C_SRCS := usr/pub/io.c usr/pub/mem.c usr/pub/printf.c usr/pub/string.c usr/pub/env.c usr/pub/dirent.c
+PUB_ASM_SRCS := usr/pub/sysapi.asm usr/pub/native_api.asm usr/pub/start.asm
 PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
             $(patsubst usr/%.asm,$(USER_OBJ_DIR)/%.o,$(PUB_ASM_SRCS))
+
+
+# Bootstrap newlib install kept outside the osx64 repository so `make clean`
+# cannot delete it.  A reproducible build script will replace it later.
+NEWLIB_PREFIX ?= ../newlib/x86_64-elf-c99-osx64
+NEWLIB_INCLUDE := $(NEWLIB_PREFIX)/include
+GCC_INCLUDE := $(shell gcc -print-file-name=include)
+NEWLIB_LIBC := $(NEWLIB_PREFIX)/lib/libc.a
+NEWLIB_LIBM := $(NEWLIB_PREFIX)/lib/libm.a
+NEWLIB_LIBGCC := $(shell gcc -print-libgcc-file-name)
+NEWLIB_CRT0 := $(USER_OBJ_DIR)/newlib/crt0.o
+NEWLIB_SYSCALLS := $(USER_OBJ_DIR)/newlib/syscalls.o
+NEWLIB_OBJS := $(NEWLIB_CRT0) $(NEWLIB_SYSCALLS)
+NEWLIB_USER_CFLAGS := -D__osx64__ -Iusr/newlib/include $(filter-out -I$(uinc),$(u_cflags))
+
+$(NEWLIB_LIBC):
+	@printf '%s\n' "newlib libc.a not found: $(NEWLIB_LIBC)" >&2
+	@printf '%s\n' "Set NEWLIB_PREFIX to an installed x86_64-elf newlib prefix." >&2
+	@printf '%s\n' "The local bootstrap prefix is ../newlib/x86_64-elf-c99." >&2
+	@false
+
+$(NEWLIB_CRT0): usr/newlib/crt0.S makefile | $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	$(nasm) -f elf64 -g -o $@ $<
+
+$(NEWLIB_SYSCALLS): usr/newlib/syscalls.c usr/include/uerror.h usr/include/user_layout.h makefile | $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	$(gcc) $@ -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) -Iusr/newlib/include $(u_cflags) $<
 
 $(STAGE_READY): usr/pkglist $(PRESET_FILE) $(PACKAGE_MAKEFILES) makefile
 	@rm -f -- $@
@@ -117,9 +154,25 @@ $(target_bin): $(target_elf)
 # Called from each selected package Makefile: name, C sources, system path, owner.
 define user_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
-$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS)
+$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS) usr/$(4)/Makefile
 	@mkdir -p $$(dir $$@)
-	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
+	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$(filter-out usr/$(4)/Makefile,$$^)
+$(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
+	@mkdir -p $$(dir $$@)
+	cp -- $$< $$@
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(3)
+endef
+
+# A newlib program links the static C library and our BSP objects.
+# Arguments: name, C sources, system path, owner, extra include flags.
+define newlib_program
+USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
+$(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): private u_cflags := -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) $(NEWLIB_USER_CFLAGS) $(5)
+$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(NEWLIB_OBJS) $(USER_OBJ_DIR)/pub/sysapi.o $(6) $(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_LIBGCC) usr/$(4)/Makefile
+	@mkdir -p $$(dir $$@)
+	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ \
+	  $$(NEWLIB_OBJS) $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) \
+	  $$(USER_OBJ_DIR)/pub/sysapi.o $(6) $$(NEWLIB_LIBM) $$(NEWLIB_LIBC) $$(NEWLIB_LIBGCC)
 $(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $$(dir $$@)
 	cp -- $$< $$@
@@ -205,10 +258,10 @@ clean:
 	rm -rf target
 
 run: all
-	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
+	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
 
 run_headless: all
-	qemu-system-x86_64 -smp 4 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
+	$(QEMU_RUN) -smp 5 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
 
 target/ahci-scratch.img:
 	@mkdir -p $(dir $@)
@@ -217,13 +270,13 @@ target/ahci-scratch.img:
 	printf 'OSX64-AHCI-SCRATCH-2026' | dd of=$@ bs=1 conv=notrunc status=none
 
 run_headless_scratch: all target/ahci-scratch.img
-	qemu-system-x86_64 -smp 4 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 -drive file=target/ahci-scratch.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1
+	$(QEMU_RUN) -smp 5 -m 4096 -display none -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 -drive file=target/ahci-scratch.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 $(QEMU_DEBUG)
 
 rerun:
-	qemu-system-x86_64 -smp 4 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0
+	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial stdio -monitor none -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 $(QEMU_DEBUG)
 
 usb_rerun:
-	qemu-system-x86_64 -smp 4 -m 4096 -vga std -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
+	$(QEMU_RUN) -smp 5 -m 4096 -vga std -serial null $(QEMU_DEBUG) -device ahci,id=ahci -drive file=$(img),if=none,id=disk0,format=raw -device ide-hd,drive=disk0,bus=ahci.0 \
 	-drive file=usb_extended.img,if=none,id=disk1,format=raw -device ide-hd,drive=disk1,bus=ahci.1 \
 	-device usb-ehci,id=ehci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=ehci.0
 #	-device piix3-usb-uhci,id=usb-uhci -drive if=none,id=myusb,file=extended.img,format=raw -device usb-storage,drive=myusb,bus=usb-uhci.0 \

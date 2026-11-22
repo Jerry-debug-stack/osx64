@@ -7,7 +7,9 @@
 #include "view/view.h"
 #include "user_boot.h"
 
-#define USER_BUNDLE_MAX_BYTES (16U * 1024U * 1024U)
+/* The PXE user bundle contains the complete static userland.  Keep a
+ * generous bound while still rejecting absurd/malformed module sizes. */
+#define USER_BUNDLE_MAX_BYTES (96U * 1024U * 1024U)
 #define TAR_BLOCK_BYTES 512U
 #define BUNDLE_PATH_BYTES 128U
 

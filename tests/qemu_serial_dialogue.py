@@ -14,7 +14,7 @@ import time
 
 # The line editor redraws an incomplete prompt after each typed character.
 # Match only a fresh line so the next command waits for the previous one.
-PROMPT = re.compile(rb"(?:^|\n)\[root[^\r\n]*\]\$ ")
+PROMPT = re.compile(rb"(?:^|\n)\x1b7?\[root[^\r\n]*\]\$ ?")
 
 
 def digest(path):
@@ -40,7 +40,12 @@ def main():
     parser.add_argument("--extra-drive-physical-block-size", type=int,
                         choices=(4096,),
                         help="advertise a 512e AHCI test disk")
-    parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument("--cpus", type=int, default=5)
+    parser.add_argument("--accel", choices=("tcg", "kvm"),
+                        default=os.environ.get("QEMU_ACCEL", "tcg"),
+                        help="QEMU accelerator (KVM needs /dev/kvm)")
+    parser.add_argument("--cpu", default=os.environ.get("QEMU_CPU", "max"),
+                        help="QEMU CPU model; use 'host' with KVM")
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--step", action="append", type=parse_step, required=True)
@@ -62,7 +67,8 @@ def main():
     boot_overlay = out_dir / "boot.qcow2"
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                     "-b", str(image), str(boot_overlay)], check=True)
-    command = ["qemu-system-x86_64", "-smp", str(args.cpus), "-m", "4096",
+    command = ["qemu-system-x86_64", "-accel", args.accel,
+               "-cpu", args.cpu, "-smp", str(args.cpus), "-m", "4096",
                "-display", "none", "-serial", "stdio", "-monitor", "none",
                "-device", "ahci,id=ahci",
                "-drive", f"file={boot_overlay},if=none,id=disk0,format=qcow2",

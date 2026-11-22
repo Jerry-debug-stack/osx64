@@ -4,6 +4,7 @@
 #include "fs/block.h"
 #include "fs/fsmod.h"
 #include "lib/string.h"
+#include "lib/timer.h"
 #include "view/view.h"
 #include "const.h"
 #include "task.h"
@@ -14,6 +15,7 @@
 #include "fs/sysfs.h"
 #include "fs/ext2.h"
 #include "fs/pty.h"
+#include "fs/pipe.h"
 
 void init_block(void);
 
@@ -45,13 +47,27 @@ static file_operations_t null_file_ops = {
     .write = null_write,
 };
 
+/*
+ * Contract: the caller holds mount_lock for read until this function returns.
+ * vfs_open() may take namespace_lock internally. On success the file owns one
+ * reference to its dentry's super_block; vfs_close() releases it. This mount
+ * lock keeps dentry->in_mnt alive across the namespace unlock below.
+ */
 static struct file *vfs_open(const char *path, int flags, int mode, int *error);
+static struct file *vfs_open_at(dentry_t *start, const char *path, int flags, int mode, int *error);
 ssize_t vfs_read(struct file *file, char *buf, size_t count);
 ssize_t vfs_write(struct file *file, const char *buf, size_t count);
 int vfs_close(struct file *file);
 
 vfs_manager_t vfs_mgr;
 char rootuuid[37] = "?";
+static uint64_t devfs_next_ino = 2;
+static dentry_t *task_root(void)
+{
+    pcb_t *current = get_current();
+    return current && current->root ? current->root : vfs_mgr.root;
+}
+
 
 void init_fs_mem(void){
     init_block();
@@ -85,6 +101,8 @@ static inline void init_vfs_mgr(void){
     sys_mkdir("/mnt",0755);
     sys_mkdir("/run",0755);
     sys_mkdir("/run/os",0755);
+    /* Conventional writable temp directory for tmpfile()/mkstemp(). */
+    (void)sys_mkdir("/tmp", 0777);
     sys_mkdir("/root",0755);
 
     init_cwd_for_started_tasks(vfs_mgr.root);
@@ -123,165 +141,299 @@ failed:
     halt();
 }
 
-static dentry_t *vfs_lookup_result_locked(dentry_t *start,
-                                          const char *target_path,
-                                          int *result)
+#define VFS_MAX_SYMLINKS 16
+
+static bool dentry_within_root(dentry_t *dentry, dentry_t *root)
+{
+    /* Walk parents, crossing a mount root through its mountpoint. */
+    for (unsigned int depth = 0; dentry && depth < 4096; depth++) {
+        if (dentry == root)
+            return true;
+        if (dentry->parent) {
+            dentry = dentry->parent;
+        } else if (dentry->in_mnt && dentry->in_mnt->mountpoint) {
+            dentry = dentry->in_mnt->mountpoint;
+        } else {
+            break;
+        }
+    }
+    return false;
+}
+
+static dentry_t *vfs_lookup_result_locked_ex(dentry_t *start,
+                                             const char *target_path,
+                                             bool follow_final,
+                                             unsigned int symlink_depth,
+                                             int *result)
 {
     *result = OS_ERR_INVALID;
-    if (!target_path || target_path[0] == '\0')
+    if (!target_path || target_path[0] == '\0' ||
+        strlen(target_path) > USER_PATH_MAX_BYTES) {
+        *result = OS_ERR_TOO_LARGE;
         return NULL;
-
-    dentry_t *current;
-    char *path_copy;
-    char *saveptr;
-    char *token;
-
-    // 确定起始点
-    if (target_path[0] == '/') {
-        current = vfs_mgr.root;
-    } else {
-        current = start ? start : vfs_mgr.root;
     }
-    dentry_get(current);   // 增加查找者引用
 
-    path_copy = kstrdup(target_path);
-    if (!path_copy) {
-        dentry_put(current);
+    bool trailing_slash = target_path[strlen(target_path) - 1] == '/';
+    char *work = kstrdup(target_path);
+    if (!work) {
         *result = OS_ERR_NO_MEMORY;
         return NULL;
     }
 
-    token = strtok_r(path_copy, "/", &saveptr);
-    while (token) {
-        dentry_t *next = NULL;
-        inode_t *current_inode = current->inode;
+    dentry_t *current;
+    if (target_path[0] == '/')
+        current = task_root();
+    else
+        current = start ? start : task_root();
+    dentry_get(current);
 
-        // 处理 "." 和 ".."
-        if (strcmp(token, ".") == 0) {
-            next = current;
-            dentry_get(next);
-            goto handle_mount;
+    char *cursor = work;
+    for (;;) {
+        while (*cursor == '/')
+            cursor++;
+        if (*cursor == '\0')
+            break;
+
+        char *name = cursor;
+        while (*cursor && *cursor != '/')
+            cursor++;
+        if (*cursor == '/') {
+            *cursor = '\0';
+            cursor++;
         }
-        if (strcmp(token, "..") == 0) {
-            // 判断当前是否在挂载点根
-            if (current->in_mnt && current == current->in_mnt->root) {
-                // 当前是挂载点根，应跳转到挂载点的父目录
-                if (current->in_mnt->mountpoint) {
-                    next = current->in_mnt->mountpoint->parent;
-                    if (next)
-                        dentry_get(next);
-                    else
-                        next = current; // 回退到自身（根目录的父目录是自身）
-                } else {
-                    next = current;
-                    dentry_get(next);
-                }
+        while (*cursor == '/')
+            cursor++;
+        bool more = *cursor != '\0';
+
+        if (strcmp(name, ".") == 0) {
+            if (more && (!current->inode || !S_ISDIR(current->inode->mode))) {
+                *result = OS_ERR_NOT_DIR;
+                goto fail;
+            }
+            continue;
+        }
+        if (strcmp(name, "..") == 0) {
+            dentry_t *root = task_root();
+            dentry_t *next;
+            if (current == root) {
+                next = current;
             } else {
-                // 普通情况
-                if (current->parent) {
-                    next = current->parent;
-                    dentry_get(next);
+                if (current->in_mnt && current == current->in_mnt->root) {
+                    if (current->in_mnt->mountpoint) {
+                        next = current->in_mnt->mountpoint->parent;
+                        if (!next)
+                            next = current;
+                    } else {
+                        next = current;
+                    }
                 } else {
-                    next = current;
-                    dentry_get(next);
+                    next = current->parent ? current->parent : current;
                 }
+                if (!dentry_within_root(next, root))
+                    next = root;
             }
-            goto handle_mount;
+            dentry_get(next);
+            dentry_put(current);
+            current = next;
+            if (more && (!current->inode || !S_ISDIR(current->inode->mode))) {
+                *result = OS_ERR_NOT_DIR;
+                goto fail;
+            }
+            continue;
         }
 
-        if (!current_inode || !S_ISDIR(current_inode->mode)) {
-            dentry_put(current);
-            kfree(path_copy);
+        if (!current->inode || !S_ISDIR(current->inode->mode)) {
             *result = OS_ERR_NOT_DIR;
-            return NULL;
+            goto fail;
         }
 
-        // 读锁查找 child_list
-        read_lock(&current_inode->i_meta_lock);
+        dentry_t *next = NULL;
         struct list_head *pos;
+        read_lock(&current->inode->i_meta_lock);
         list_for_each(pos, &current->child_list) {
             dentry_t *child = container_of(pos, dentry_t, child_list_item);
-            if (strcmp(child->name, token) == 0) {
-                next = child;
-                dentry_get(next);   // 查找者引用
-                break;
-            }
-        }
-        read_unlock(&current_inode->i_meta_lock);
-
-        if (next)
-            goto handle_mount;
-
-        // 未找到，调用底层 lookup
-        if (!current_inode->inode_ops || !current_inode->inode_ops->lookup) {
-            dentry_put(current);
-            kfree(path_copy);
-            *result = VFS_LOOKUP_MISSING;
-            return NULL;
-        }
-
-        dentry_t *tmp = dentry_create(token, NULL);  // refcount = 1 (缓存持有)
-        if (!tmp) {
-            dentry_put(current);
-            kfree(path_copy);
-            *result = OS_ERR_NO_MEMORY;
-            return NULL;
-        }
-
-        int err = current_inode->inode_ops->lookup(current_inode, tmp);
-        if (err != 0) {
-            dentry_delete(tmp);   // 释放临时 dentry
-            dentry_put(current);
-            kfree(path_copy);
-            *result = err;
-            return NULL;
-        }
-
-        // lookup 成功，tmp->inode 已设置
-        write_lock(&current_inode->i_meta_lock);
-        // 再次检查是否已被其他线程插入
-        list_for_each(pos, &current->child_list) {
-            dentry_t *child = container_of(pos, dentry_t, child_list_item);
-            if (strcmp(child->name, token) == 0) {
+            if (strcmp(child->name, name) == 0) {
                 next = child;
                 dentry_get(next);
-                dentry_delete(tmp);    // 释放临时 dentry
                 break;
             }
         }
+        read_unlock(&current->inode->i_meta_lock);
+
         if (!next) {
-            // 插入新 dentry
-            dentry_get(current);   // 子 dentry 持有父目录引用
+            if (!current->inode->inode_ops ||
+                !current->inode->inode_ops->lookup) {
+                *result = VFS_LOOKUP_MISSING;
+                goto fail;
+            }
+            dentry_t *tmp = dentry_create(name, NULL);
+            if (!tmp) {
+                *result = OS_ERR_NO_MEMORY;
+                goto fail;
+            }
+            int err = current->inode->inode_ops->lookup(current->inode, tmp);
+            if (err != 0) {
+                dentry_delete(tmp);
+                *result = err;
+                goto fail;
+            }
+            write_lock(&current->inode->i_meta_lock);
+            list_for_each(pos, &current->child_list) {
+                dentry_t *child = container_of(pos, dentry_t, child_list_item);
+                if (strcmp(child->name, name) == 0) {
+                    next = child;
+                    dentry_get(next);
+                    dentry_delete(tmp);
+                    goto inserted;
+                }
+            }
+            next = tmp;
+            dentry_get(current);
             tmp->parent = current;
             list_add_tail(&tmp->child_list_item, &current->child_list);
-            next = tmp;            // next 获得临时 dentry 的引用（创建者引用）
-            // 注意：tmp 的 refcount 现在为 2（创建者 + 父目录持有）
+inserted:
+            write_unlock(&current->inode->i_meta_lock);
         }
-        write_unlock(&current_inode->i_meta_lock);
 
-        // 如果 next 是已有 child，tmp 已被释放；如果 next 是 tmp，则 next 持有创建者引用
-        // 继续处理挂载点
-
-handle_mount:
-        // 处理挂载点跳转：如果当前 dentry 是挂载点，则跳转到被挂载文件系统的根
-        if (next && (next->flags & DENTRY_FLAG_MOUNTPOINT) && next->mounted_here) {
+        if ((next->flags & DENTRY_FLAG_MOUNTPOINT) && next->mounted_here) {
             dentry_t *mnt_root = next->mounted_here->root;
             if (mnt_root) {
                 dentry_get(mnt_root);
-                dentry_put(next);   // 释放原 next 的查找者引用
+                dentry_put(next);
                 next = mnt_root;
             }
         }
 
-        // 释放上一级 current 的查找者引用，进入下一层
+        if (next->inode &&
+            (next->inode->mode & S_IFMT) == S_IFLNK) {
+            bool final = !more;
+            if (final && !follow_final && !trailing_slash) {
+                dentry_put(current);
+                current = next;
+                break;
+            }
+            if (symlink_depth >= VFS_MAX_SYMLINKS ||
+                !next->inode->inode_ops ||
+                !next->inode->inode_ops->readlink) {
+                dentry_put(next);
+                *result = OS_ERR_SYMLINK_LOOP;
+                goto fail;
+            }
+
+            /* A symlink target can be up to PATH_MAX.  Keep it on the heap:
+             * kernel stacks are small and symlink resolution is recursive. */
+            char *target = kmalloc(USER_PATH_MAX_BYTES + 1);
+            if (!target) {
+                dentry_put(next);
+                *result = OS_ERR_NO_MEMORY;
+                goto fail;
+            }
+            ssize_t target_len = next->inode->inode_ops->readlink(
+                next->inode, target, USER_PATH_MAX_BYTES);
+            if (target_len < 0) {
+                kfree(target);
+                dentry_put(next);
+                *result = (int)target_len;
+                goto fail;
+            }
+            if ((size_t)target_len > USER_PATH_MAX_BYTES) {
+                kfree(target);
+                dentry_put(next);
+                *result = OS_ERR_TOO_LARGE;
+                goto fail;
+            }
+            target[target_len] = '\0';
+            if (target_len == 0) {
+                kfree(target);
+                dentry_put(next);
+                *result = OS_ERR_NOT_FOUND;
+                goto fail;
+            }
+
+            size_t remain_len = strlen(cursor);
+            size_t combined_len = (size_t)target_len + remain_len + 2;
+            if (combined_len > USER_PATH_MAX_BYTES + 1) {
+                kfree(target);
+                dentry_put(next);
+                *result = OS_ERR_TOO_LARGE;
+                goto fail;
+            }
+            char *combined = kmalloc(combined_len);
+            if (!combined) {
+                kfree(target);
+                dentry_put(next);
+                *result = OS_ERR_NO_MEMORY;
+                goto fail;
+            }
+            memcpy(combined, target, (size_t)target_len);
+            size_t pos = (size_t)target_len;
+            if (remain_len) {
+                combined[pos++] = '/';
+                memcpy(combined + pos, cursor, remain_len);
+                pos += remain_len;
+            }
+            if (trailing_slash && remain_len == 0)
+                combined[pos++] = '/';
+            combined[pos] = '\0';
+            kfree(target);
+
+            dentry_t *base;
+            if (combined[0] == '/') {
+                base = task_root();
+            } else {
+                base = current;
+            }
+            dentry_get(base);
+            dentry_put(next);
+            dentry_put(current);
+            kfree(work);
+
+            int sub_result;
+            dentry_t *resolved = vfs_lookup_result_locked_ex(
+                base, combined, follow_final, symlink_depth + 1, &sub_result);
+            dentry_put(base);
+            kfree(combined);
+            *result = sub_result;
+            return resolved;
+        }
+
+        if (more && (!next->inode || !S_ISDIR(next->inode->mode))) {
+            dentry_put(next);
+            *result = OS_ERR_NOT_DIR;
+            goto fail;
+        }
         dentry_put(current);
         current = next;
-        token = strtok_r(NULL, "/", &saveptr);
     }
 
-    kfree(path_copy);
+    if (trailing_slash &&
+        (!current->inode || !S_ISDIR(current->inode->mode))) {
+        *result = OS_ERR_NOT_DIR;
+        goto fail;
+    }
+    kfree(work);
     *result = VFS_LOOKUP_FOUND;
-    return current;   // 返回的 current 包含查找者引用
+    return current;
+
+fail:
+    dentry_put(current);
+    kfree(work);
+    return NULL;
+}
+
+
+static dentry_t *vfs_lookup_result_locked(dentry_t *start,
+                                          const char *target_path,
+                                          int *result)
+{
+    return vfs_lookup_result_locked_ex(start, target_path, true, 0, result);
+}
+
+static dentry_t *vfs_lookup_result_locked_nofollow(dentry_t *start,
+                                                   const char *target_path,
+                                                   int *result)
+{
+    return vfs_lookup_result_locked_ex(start, target_path, false, 0, result);
 }
 
 dentry_t *__vfs_lookup_locked(dentry_t *start, const char *target_path)
@@ -290,6 +442,11 @@ dentry_t *__vfs_lookup_locked(dentry_t *start, const char *target_path)
     return vfs_lookup_result_locked(start, target_path, &result);
 }
 
+/*
+ * The returned dentry owns a reference, but not a super_block reference.
+ * Callers that will keep using dentry->in_mnt must hold mount_lock for read
+ * or call sb_get() before releasing namespace/mount protection.
+ */
 dentry_t *vfs_lookup_status(dentry_t *start, const char *target_path,
                             int *status){
     read_lock(&vfs_mgr.namespace_lock);
@@ -456,7 +613,7 @@ void inode_put(inode_t *inode){
 
     if (inode->inode_ops && inode->inode_ops->delete)
         inode->inode_ops->delete(inode);
-    
+    fifo_inode_cleanup(inode);
     kfree(inode);
 }
 
@@ -651,7 +808,7 @@ int sys_umount(const char *target_path)
     write_lock(&vfs_mgr.namespace_lock);
 
     // 查找挂载点 dentry（从根开始）
-    mountpoint = vfs_lookup_result_locked(vfs_mgr.root, target_path,
+    mountpoint = vfs_lookup_result_locked(task_root(), target_path,
                                           &lookup_result);
     if (!mountpoint) {
         ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
@@ -764,7 +921,7 @@ out_unlock:
 int fd_alloc(pcb_t *proc)
 {
     for (int i = 0; i < NR_OPEN_DEFAULT; i++) {
-        if (proc->files[i] == NULL)
+        if (proc->fds[i].file == NULL)
             return i;
     }
     return -1;  // 无可用
@@ -775,7 +932,8 @@ void fd_install(pcb_t *proc, int fd, struct file *file)
 {
     if (fd < 0 || fd >= NR_OPEN_DEFAULT)
         return;
-    proc->files[fd] = file;
+    proc->fds[fd].file = file;
+    proc->fds[fd].flags = 0;
 }
 
 // 根据 fd 获取 file 指针，若 fd 无效或未打开则返回 NULL
@@ -783,7 +941,54 @@ struct file *fd_get(pcb_t *proc, int fd)
 {
     if (fd < 0 || fd >= NR_OPEN_DEFAULT)
         return NULL;
-    return proc->files[fd];
+    return proc->fds[fd].file;
+}
+
+/*
+ * Resolve a *at(2) dirfd into a referenced starting dentry.  Absolute paths
+ * ignore dirfd, as POSIX requires.  The caller owns the returned reference.
+ */
+static int vfs_start_from_fd(int dirfd, const char *path,
+                             dentry_t **start_out, int *error)
+{
+    *start_out = NULL;
+    *error = OS_ERR_UNCLASSIFIED;
+
+    if (!path || !path[0]) {
+        *error = OS_ERR_INVALID;
+        return -1;
+    }
+    if (path[0] == '/')
+        return 0;
+
+    pcb_t *current = get_current();
+    if (dirfd == AT_FDCWD) {
+        dentry_t *cwd = current->cwd;
+        if (!cwd) {
+            *error = OS_ERR_NOT_FOUND;
+            return -1;
+        }
+        dentry_get(cwd);
+        *start_out = cwd;
+        return 0;
+    }
+    if (dirfd < 0) {
+        *error = OS_ERR_BAD_FD;
+        return -1;
+    }
+
+    struct file *file = fd_get(current, dirfd);
+    if (!file) {
+        *error = OS_ERR_BAD_FD;
+        return -1;
+    }
+    if (!file->dentry || !file->inode || !S_ISDIR(file->inode->mode)) {
+        *error = OS_ERR_NOT_DIR;
+        return -1;
+    }
+    dentry_get(file->dentry);
+    *start_out = file->dentry;
+    return 0;
 }
 
 // 关闭指定 fd（由系统调用 close 调用）
@@ -792,7 +997,8 @@ int fd_close(pcb_t *proc, int fd)
     struct file *file = fd_get(proc, fd);
     if (!file)
         return OS_ERR_BAD_FD;
-    proc->files[fd] = NULL;
+    proc->fds[fd].file = NULL;
+    proc->fds[fd].flags = 0;
     return vfs_close(file);  // 假设 vfs_close 释放 file 结构并返回 0 成功
 }
 
@@ -814,68 +1020,221 @@ void dentry_set_parent(dentry_t *parent,dentry_t *child){
 /// @warning 本函数不会检查路径是否存在，只做字符串分割。
 static int split_path(const char *path, char **dir_path, const char **name)
 {
-    const char *p, *last_slash;
-
     if (!path || path[0] == '\0')
         return OS_ERR_INVALID;
 
-    // 找到路径最后一个非斜杠字符的位置
-    p = path + strlen(path) - 1;
-    while (p >= path && *p == '/')
-        p--;
+    size_t end = strlen(path);
+    while (end > 0 && path[end - 1] == '/')
+        end--;
 
-    if (p < path) {
-        // 路径只包含斜杠，如 "/" 或 "///"
+    if (end == 0) {
+        /* Path consists only of slashes: the root directory. */
         *dir_path = kstrdup("/");
-        if (!*dir_path) return OS_ERR_NO_MEMORY;
-        *name = "";   // 空文件名，表示根目录自身
+        if (!*dir_path)
+            return OS_ERR_NO_MEMORY;
+        *name = "";
         return 0;
     }
 
-    // 现在 p 指向最后一个非斜杠字符
-    // 从 p 向前找到上一个 '/'（即路径分隔符）
-    last_slash = p;
-    while (last_slash >= path && *last_slash != '/')
-        last_slash--;
+    size_t slash = end;
+    while (slash > 0 && path[slash - 1] != '/')
+        slash--;
 
-    // 确定文件名部分
-    *name = last_slash + 1;  // 即使 last_slash 指向 '/' 的前一个，+1 指向文件名首字符
+    /* slash is the index just past the last separator, or zero if none. */
+    *name = path + slash;
 
-    // 确定父目录部分
-    if (last_slash < path) {
-        // 没有斜杠，父目录为空
+    if (slash == 0) {
         *dir_path = kstrdup("");
-        if (!*dir_path) return OS_ERR_NO_MEMORY;
-    } else {
-        // 有斜杠，截取 [path, last_slash) 作为父目录，并去除末尾多余的斜杠
-        int parent_len = last_slash - path;
-        // 去除父目录末尾多余的斜杠（保留一个？）
-        while (parent_len > 1 && path[parent_len-1] == '/')
-            parent_len--;
-        if (parent_len == 0) {
-            // 父目录是根目录 "/"
-            *dir_path = kstrdup("/");
-            if (!*dir_path) return OS_ERR_NO_MEMORY;
-        } else {
-            char *parent = kmalloc(parent_len + 1);
-            if (!parent) return OS_ERR_NO_MEMORY;
-            memcpy(parent, (void*)path, parent_len);
-            parent[parent_len] = '\0';
-            *dir_path = parent;
-        }
+        if (!*dir_path)
+            return OS_ERR_NO_MEMORY;
+        return 0;
     }
 
-    // 如果用于创建文件，不允许最后一个分量为 "." 或 ".."
-    // 调用者可以自行检查，这里不强制
+    size_t parent_len = slash - 1;
+    while (parent_len > 1 && path[parent_len - 1] == '/')
+        parent_len--;
+
+    if (parent_len == 0) {
+        *dir_path = kstrdup("/");
+        if (!*dir_path)
+            return OS_ERR_NO_MEMORY;
+    } else {
+        char *parent = kmalloc(parent_len + 1);
+        if (!parent)
+            return OS_ERR_NO_MEMORY;
+        memcpy(parent, path, parent_len);
+        parent[parent_len] = '\0';
+        *dir_path = parent;
+    }
     return 0;
 }
 
-static struct file *vfs_open(const char *path, int flags, int mode, int *error)
+static int vfs_readlink_alloc(inode_t *inode, char **target_out)
+{
+    *target_out = NULL;
+    if (!inode || !inode->inode_ops || !inode->inode_ops->readlink)
+        return OS_ERR_UNSUPPORTED;
+    char *target = kmalloc(USER_PATH_MAX_BYTES + 1);
+    if (!target)
+        return OS_ERR_NO_MEMORY;
+    ssize_t length = inode->inode_ops->readlink(inode, target,
+                                                USER_PATH_MAX_BYTES);
+    if (length < 0) {
+        kfree(target);
+        return (int)length;
+    }
+    if ((size_t)length > USER_PATH_MAX_BYTES) {
+        kfree(target);
+        return OS_ERR_TOO_LARGE;
+    }
+    target[length] = '\0';
+    if (length == 0) {
+        kfree(target);
+        return OS_ERR_NOT_FOUND;
+    }
+    *target_out = target;
+    return 0;
+}
+
+/*
+ * Resolve the location where O_CREAT should create a name.  Unlike the normal
+ * lookup result, this returns the effective parent and final name after
+ * following a dangling final symlink.  The caller holds namespace_lock for
+ * write, so the returned location cannot change before creation.
+ */
+static int vfs_lookup_create_target_locked(dentry_t *start, const char *path,
+                                           bool follow_final,
+                                           dentry_t **parent_out,
+                                           char **name_out, bool *exists_out,
+                                           unsigned int symlink_depth,
+                                           int *result)
+{
+    *parent_out = NULL;
+    *name_out = NULL;
+    *exists_out = false;
+    *result = OS_ERR_INVALID;
+
+    if (!path || !path[0] || strlen(path) > USER_PATH_MAX_BYTES) {
+        *result = OS_ERR_INVALID;
+        return -1;
+    }
+    if (symlink_depth > VFS_MAX_SYMLINKS) {
+        *result = OS_ERR_SYMLINK_LOOP;
+        return -1;
+    }
+
+    char *parent_path = NULL;
+    const char *name = NULL;
+    int ret = split_path(path, &parent_path, &name);
+    if (ret < 0) {
+        *result = ret;
+        return -1;
+    }
+    bool trailing_slash = path[strlen(path) - 1] == '/';
+    if (trailing_slash || !strcmp(name, ".") || !strcmp(name, "..")) {
+        int type_result = OS_ERR_UNCLASSIFIED;
+        dentry_t *typed = vfs_lookup_result_locked_ex(
+            start, path, true, 0, &type_result);
+        if (typed) {
+            dentry_put(typed);
+            *result = OS_ERR_IS_DIR;
+        } else if (type_result == VFS_LOOKUP_MISSING) {
+            *result = OS_ERR_NOT_FOUND;
+        } else {
+            *result = type_result < 0 ? type_result : OS_ERR_NOT_FOUND;
+        }
+        if (parent_path) kfree(parent_path);
+        return -1;
+    }
+    if (!name || !name[0]) {
+        if (parent_path) kfree(parent_path);
+        *result = OS_ERR_INVALID;
+        return -1;
+    }
+
+    dentry_t *parent;
+    if (!parent_path[0]) {
+        parent = start ? start : task_root();
+        dentry_get(parent);
+    } else {
+        parent = vfs_lookup_result_locked(start, parent_path, result);
+        if (!parent) {
+            if (*result >= 0)
+                *result = OS_ERR_NOT_FOUND;
+            if (parent_path) kfree(parent_path);
+            return -1;
+        }
+    }
+    if (parent_path) kfree(parent_path);
+
+    if (!parent->inode || !S_ISDIR(parent->inode->mode)) {
+        dentry_put(parent);
+        *result = OS_ERR_NOT_DIR;
+        return -1;
+    }
+
+    dentry_t *existing = vfs_lookup_result_locked_nofollow(parent, name,
+                                                            result);
+    if (!existing) {
+        if (*result != VFS_LOOKUP_MISSING) {
+            dentry_put(parent);
+            return -1;
+        }
+        char *copy = kstrdup(name);
+        if (!copy) {
+            dentry_put(parent);
+            *result = OS_ERR_NO_MEMORY;
+            return -1;
+        }
+        *parent_out = parent;
+        *name_out = copy;
+        *result = VFS_LOOKUP_FOUND;
+        return 0;
+    }
+
+    if ((existing->inode->mode & S_IFMT) == S_IFLNK && follow_final) {
+        char *target = NULL;
+        ret = vfs_readlink_alloc(existing->inode, &target);
+        if (ret < 0) {
+            dentry_put(existing);
+            dentry_put(parent);
+            *result = ret;
+            return -1;
+        }
+
+        dentry_t *base = target[0] == '/' ? task_root() : parent;
+        dentry_get(base);
+        dentry_put(existing);
+        dentry_put(parent);
+
+        int sub_result = OS_ERR_UNCLASSIFIED;
+        int sub = vfs_lookup_create_target_locked(
+            base, target, true, parent_out, name_out, exists_out,
+            symlink_depth + 1, &sub_result);
+        dentry_put(base);
+        kfree(target);
+        *result = sub_result;
+        return sub;
+    }
+
+    dentry_put(existing);
+    dentry_put(parent);
+    *exists_out = true;
+    *result = VFS_LOOKUP_FOUND;
+    return 0;
+}
+
+/*
+ * The caller must hold mount_lock for read until this function returns.
+ * vfs_open_at() may take namespace_lock internally. The returned file owns
+ * one reference to dentry->in_mnt, released by vfs_close().
+ */
+static struct file *vfs_open_at(dentry_t *start, const char *path, int flags,
+                                int mode, int *error)
 {
     dentry_t *dentry = NULL;
     dentry_t *parent = NULL;
-    dentry_t *start = NULL;
-    char *parent_path = NULL;
+    char *create_name = NULL;
     const char *filename = NULL;
     struct file *file;
     int ret;
@@ -886,18 +1245,22 @@ static struct file *vfs_open(const char *path, int flags, int mode, int *error)
         return NULL;
 
     // 确定起始 dentry
-    pcb_t *current = get_current();   // 假设存在获取当前进程的函数
+    pcb_t *current = get_current();
     if (path[0] == '/') {
-        start = vfs_mgr.root;
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = current->cwd;
         dentry_get(start);
     } else {
-        start = current->cwd;
         dentry_get(start);
     }
 
     // 先尝试完整路径查找
     read_lock(&vfs_mgr.namespace_lock);
-    dentry = vfs_lookup_result_locked(start, path, &lookup_result);
+    dentry = vfs_lookup_result_locked_ex(start, path,
+                                         !(flags & O_NOFOLLOW), 0,
+                                         &lookup_result);
     read_unlock(&vfs_mgr.namespace_lock);
     if (lookup_result < 0) {
         *error = lookup_result;
@@ -926,7 +1289,9 @@ static struct file *vfs_open(const char *path, int flags, int mode, int *error)
 
     // 创建必须与其它创建、删除和查找串行；写锁内再次确认名称仍不存在。
     write_lock(&vfs_mgr.namespace_lock);
-    dentry = vfs_lookup_result_locked(start, path, &lookup_result);
+    dentry = vfs_lookup_result_locked_ex(start, path,
+                                         !(flags & O_NOFOLLOW), 0,
+                                         &lookup_result);
     if (lookup_result < 0) {
         *error = lookup_result;
         goto create_fail_start;
@@ -942,35 +1307,22 @@ static struct file *vfs_open(const char *path, int flags, int mode, int *error)
         goto found;
     }
 
-    // 分割路径
-    ret = split_path(path, &parent_path, &filename);
+    dentry_t *create_parent = NULL;
+    bool exists = false;
+    ret = vfs_lookup_create_target_locked(start, path,
+                                          !(flags & O_EXCL),
+                                          &create_parent, &create_name,
+                                          &exists, 0, &lookup_result);
     if (ret < 0) {
-        *error = ret;
+        *error = lookup_result;
         goto create_fail_start;
     }
-
-    // 解析父目录
-    if (parent_path[0] == '\0') {
-        parent = start;
-        dentry_get(parent);
-    } else {
-        parent = vfs_lookup_result_locked(start, parent_path, &lookup_result);
-    }
-    kfree(parent_path);
-    if (!parent) {
-        *error = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+    if (exists) {
+        *error = OS_ERR_EXISTS;
         goto create_fail_start;
     }
-
-    // 检查父目录是否为目录
-    if (!S_ISDIR(parent->inode->mode)) {
-        *error = OS_ERR_NOT_DIR;
-        goto create_fail_parent;
-    }
-
-    // 检查文件名是否有效（不能为 "." 或 ".."）
-    if (strcmp(filename, ".") == 0 || strcmp(filename, "..") == 0)
-        goto create_fail_parent;
+    parent = create_parent;
+    filename = create_name;
 
     // 创建 dentry 对象（暂时没有 inode）
     dentry = dentry_create(filename, NULL);
@@ -994,6 +1346,8 @@ static struct file *vfs_open(const char *path, int flags, int mode, int *error)
     // dentry 的 negative 标志已被清除
     // 释放临时 parent 引用（因为 dentry 已经持有 parent，并且我们不再需要单独的 parent）
     dentry_set_parent(parent, dentry);
+    if (create_name) kfree(create_name);
+    create_name = NULL;
     dentry_put(parent);
     dentry_put(start);
     write_unlock(&vfs_mgr.namespace_lock);
@@ -1005,17 +1359,37 @@ create_fail_dentry:
     dentry_delete(dentry);
 create_fail_parent:
     dentry_put(parent);
+    if (create_name) kfree(create_name);
 create_fail_start:
     dentry_put(start);
     write_unlock(&vfs_mgr.namespace_lock);
     return NULL;
 
 found:
+    /* O_DIRECTORY is a lookup constraint, not a hint.  Directories are
+     * read-only streams here, so reject write modes before allocating a
+     * file and before a backend open hook can run. */
+    if ((flags & O_DIRECTORY) && !S_ISDIR(dentry->inode->mode)) {
+        *error = OS_ERR_NOT_DIR;
+        dentry_put(dentry);
+        return NULL;
+    }
+    if (S_ISFIFO(dentry->inode->mode) && (flags & O_TRUNC)) {
+        *error = OS_ERR_INVALID;
+        dentry_put(dentry);
+        return NULL;
+    }
+    if (S_ISDIR(dentry->inode->mode) &&
+        ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC))) {
+        *error = OS_ERR_IS_DIR;
+        dentry_put(dentry);
+        return NULL;
+    }
     /* Path lookup does not traverse symbolic links today. Reject a final
      * link explicitly when the caller requests O_NOFOLLOW. */
     if ((flags & O_NOFOLLOW) &&
         (dentry->inode->mode & S_IFMT) == S_IFLNK) {
-        *error = OS_ERR_UNSUPPORTED;
+        *error = OS_ERR_SYMLINK_LOOP;
         dentry_put(dentry);
         return NULL;
     }
@@ -1039,11 +1413,22 @@ found:
     mutex_init(&file->lock);
     atomic_set(&file->refcount, 1);
     file->file_ops = dentry->inode->default_file_ops;
+    if (S_ISFIFO(dentry->inode->mode))
+        file->file_ops = &fifo_file_ops;
     if (!file->file_ops) {
         *error = OS_ERR_UNSUPPORTED;
         kfree(file);
         dentry_put(dentry);
         return NULL;
+    }
+
+    if (S_ISFIFO(dentry->inode->mode)) {
+        /* FIFO open can block; sys_open_start() calls this after it has
+         * released mount_lock. */
+        file->backend_open_pending = true;
+        inode_get(dentry->inode);
+        sb_get(file->dentry->in_mnt);
+        return file;
     }
 
     if (file->file_ops->open) {
@@ -1088,6 +1473,11 @@ open_fail:
     kfree(file);
     dentry_put(dentry);
     return NULL;
+}
+
+static struct file *vfs_open(const char *path, int flags, int mode, int *error)
+{
+    return vfs_open_at(NULL, path, flags, mode, error);
 }
 
 static bool vfs_stream_io(const struct file *file)
@@ -1282,10 +1672,11 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
     }
 
     new_node->default_file_ops = fops;
+    new_node->fifo_data = NULL;
     new_node->deleting = false;
     mutex_init(&new_node->i_data_lock);
     rwlock_init(&new_node->i_meta_lock);
-    new_node->ino = 0;
+    new_node->ino = __sync_fetch_and_add(&devfs_next_ino, 1);
     new_node->inode_ops = &devfs_block_iops;
     INIT_LIST_HEAD(&new_node->lru_node);
     new_node->mode = mode;
@@ -1293,7 +1684,7 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
     atomic_set(&new_node->refcount,1);
     atomic_set(&new_node->link_count,1);
     new_node->sb = devfs_sb;
-    new_node->size = bdev->total_blocks;
+    new_node->size = bdev->total_blocks * bdev->block_size;
 
     dentry_t *new_dentry = dentry_create(name,new_node);
     if (!new_dentry){
@@ -1342,10 +1733,11 @@ int devfs_chr_register(const char *name, int mode, struct file_operations *fops,
     }
 
     new_node->default_file_ops = fops;
+    new_node->fifo_data = NULL;
     new_node->deleting = false;
     mutex_init(&new_node->i_data_lock);
     rwlock_init(&new_node->i_meta_lock);
-    new_node->ino = 0;
+    new_node->ino = __sync_fetch_and_add(&devfs_next_ino, 1);
     new_node->inode_ops = &devfs_root_iops;  // 使用现有的 devfs 根 inode 操作
     INIT_LIST_HEAD(&new_node->lru_node);
     new_node->mode = mode;
@@ -1401,14 +1793,25 @@ int __devfs_unregister_locked(const char *name)
     return 0;
 }
 
-int sys_open(const char *path, int flags, int mode)
+static int sys_open_start(dentry_t *start, const char *path,
+                          int flags, int mode)
 {
+    /* vfs_open_at() relies on this read lock for dentry->in_mnt lifetime. */
     read_lock(&vfs_mgr.mount_lock);
     int error;
-    struct file *file = vfs_open(path, flags, mode, &error);
+    struct file *file = vfs_open_at(start, path, flags, mode, &error);
     read_unlock(&vfs_mgr.mount_lock);
     if (!file)
         return error;
+
+    if (file->backend_open_pending) {
+        int open_error = file->file_ops->open(file->inode, file);
+        if (open_error < 0) {
+            vfs_close(file);
+            return open_error;
+        }
+        file->backend_open_pending = false;
+    }
 
     pcb_t *current = get_current();
     int fd = fd_alloc(current);
@@ -1417,7 +1820,25 @@ int sys_open(const char *path, int flags, int mode)
         return OS_ERR_TOO_MANY_FILES;
     }
     fd_install(current, fd, file);
+    if (flags & O_CLOEXEC)
+        current->fds[fd].flags = 1;
     return fd;
+}
+
+int sys_open(const char *path, int flags, int mode)
+{
+    return sys_open_start(NULL, path, flags, mode);
+}
+
+int sys_openat(int dirfd, const char *path, int flags, int mode)
+{
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    int ret = sys_open_start(start, path, flags, mode);
+    if (start) dentry_put(start);
+    return ret;
 }
 
 ssize_t kernel_read(int fd, char *buf, size_t count)
@@ -1509,6 +1930,13 @@ int sys_tty_getsize(int fd, tty_size_t *size)
     return pty_getsize(file, size) == 0 ? 0 : OS_ERR_INVALID;
 }
 
+int sys_tty_setsize(int fd, const tty_size_t *size)
+{
+    struct file *file = fd_get(get_current(), fd);
+    if (!file) return OS_ERR_BAD_FD;
+    return pty_setsize(file, size) == 0 ? 0 : OS_ERR_INVALID;
+}
+
 int sys_pty_getindex(int fd)
 {
     struct file *file = fd_get(get_current(), fd);
@@ -1544,6 +1972,8 @@ off_t sys_lseek(int fd, off_t offset, int whence)
         return OS_ERR_BAD_FD;
     if (!file->inode)
         return OS_ERR_UNSUPPORTED;
+    if (S_ISFIFO(file->inode->mode))
+        return OS_ERR_SPIPE;
 
     mutex_lock(&file->lock);
     inode = file->inode;
@@ -1587,14 +2017,12 @@ failed:
     return OS_ERR_INVALID;
 }
 
-int sys_mkdir(const char *path, int mode)
+static int sys_mkdir_start(dentry_t *start, const char *path, int mode)
 {
-    dentry_t *start = NULL;
     dentry_t *parent = NULL;
     dentry_t *dentry = NULL;
     char *parent_path = NULL;
     const char *name;
-    pcb_t *current = get_current();
     int ret = OS_ERR_UNCLASSIFIED;
     int lookup_result;
 
@@ -1605,15 +2033,17 @@ int sys_mkdir(const char *path, int mode)
 
     // 确定起始 dentry
     if (path[0] == '/') {
-        start = vfs_mgr.root;
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = get_current()->cwd;
         dentry_get(start);
     } else {
-        start = current->cwd;
         dentry_get(start);
     }
 
     // 先尝试查找，若存在则返回错误
-    dentry = vfs_lookup_result_locked(start, path, &lookup_result);
+    dentry = vfs_lookup_result_locked_nofollow(start, path, &lookup_result);
     if (lookup_result < 0) {
         ret = lookup_result;
         goto out_put_start;
@@ -1632,7 +2062,7 @@ int sys_mkdir(const char *path, int mode)
 
     // 不允许以 "." 或 ".." 作为新目录名
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-        kfree(parent_path);
+        if (parent_path) kfree(parent_path);
         goto out_put_start;
     }
 
@@ -1644,11 +2074,11 @@ int sys_mkdir(const char *path, int mode)
         parent = vfs_lookup_result_locked(start, parent_path, &lookup_result);
         if (!parent) {
             ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
-            kfree(parent_path);
+            if (parent_path) kfree(parent_path);
             goto out_put_start;
         }
     }
-    kfree(parent_path);
+    if (parent_path) kfree(parent_path);
 
     // 检查父目录是否为目录
     if (!S_ISDIR(parent->inode->mode)) {
@@ -1697,12 +2127,139 @@ out_put_start:
     return ret;
 }
 
-int sys_rmdir(const char *path)
+int sys_mkdir(const char *path, int mode)
 {
-    dentry_t *start = NULL;
+    return sys_mkdir_start(NULL, path, mode);
+}
+static int sys_mknod_start(dentry_t *start, const char *path,
+                           int mode, uint32_t rdev)
+{
     dentry_t *parent = NULL;
     dentry_t *dentry = NULL;
-    pcb_t *current = get_current();
+    char *parent_path = NULL;
+    const char *name;
+    int ret = OS_ERR_UNCLASSIFIED;
+    int lookup_result;
+
+    if ((mode & S_IFMT) != S_IFIFO)
+        return OS_ERR_UNSUPPORTED;
+    if (!path || path[0] == '\0')
+        return OS_ERR_INVALID;
+
+    write_lock(&vfs_mgr.namespace_lock);
+    if (path[0] == '/') {
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = get_current()->cwd;
+        dentry_get(start);
+    } else {
+        dentry_get(start);
+    }
+
+    dentry = vfs_lookup_result_locked_nofollow(start, path, &lookup_result);
+    if (lookup_result < 0) {
+        ret = lookup_result;
+        goto out_start;
+    }
+    if (dentry) {
+        dentry_put(dentry);
+        ret = OS_ERR_EXISTS;
+        goto out_start;
+    }
+
+    ret = split_path(path, &parent_path, &name);
+    if (ret < 0)
+        goto out_start;
+    ret = OS_ERR_INVALID;
+    if (!name || !name[0] || !strcmp(name, ".") || !strcmp(name, "..")) {
+        kfree(parent_path);
+        goto out_start;
+    }
+
+    if (!parent_path[0]) {
+        parent = start;
+        dentry_get(parent);
+    } else {
+        parent = vfs_lookup_result_locked(start, parent_path, &lookup_result);
+        if (!parent) {
+            ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+            kfree(parent_path);
+            goto out_start;
+        }
+    }
+    kfree(parent_path);
+    parent_path = NULL;
+
+    if (!S_ISDIR(parent->inode->mode)) {
+        ret = OS_ERR_NOT_DIR;
+        goto out_parent;
+    }
+
+    dentry = dentry_create(name, NULL);
+    if (!dentry) {
+        ret = OS_ERR_NO_MEMORY;
+        goto out_parent;
+    }
+    if (!parent->inode->inode_ops || !parent->inode->inode_ops->mknod) {
+        ret = OS_ERR_READ_ONLY;
+        goto out_dentry;
+    }
+    ret = parent->inode->inode_ops->mknod(parent->inode, dentry, mode, rdev);
+    if (ret < 0)
+        goto out_dentry;
+
+    dentry->in_mnt = parent->in_mnt;
+    dentry_set_parent(parent, dentry);
+    dentry_put(dentry);
+    dentry_put(parent);
+    dentry_put(start);
+    write_unlock(&vfs_mgr.namespace_lock);
+    return 0;
+
+out_dentry:
+    dentry_delete(dentry);
+out_parent:
+    dentry_put(parent);
+out_start:
+    if (parent_path) kfree(parent_path);
+    dentry_put(start);
+    write_unlock(&vfs_mgr.namespace_lock);
+    return ret;
+}
+
+int sys_mknodat(int dirfd, const char *path, int mode, uint32_t rdev)
+{
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    int ret = sys_mknod_start(start, path, mode, rdev);
+    if (start) dentry_put(start);
+    return ret;
+}
+
+int sys_mknod(const char *path, int mode, uint32_t rdev)
+{
+    return sys_mknodat(AT_FDCWD, path, mode, rdev);
+}
+
+
+int sys_mkdirat(int dirfd, const char *path, int mode)
+{
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    int ret = sys_mkdir_start(start, path, mode);
+    if (start) dentry_put(start);
+    return ret;
+}
+
+static int sys_rmdir_start(dentry_t *start, const char *path)
+{
+    dentry_t *parent = NULL;
+    dentry_t *dentry = NULL;
     int ret = OS_ERR_UNCLASSIFIED;
     int lookup_result;
 
@@ -1713,15 +2270,17 @@ int sys_rmdir(const char *path)
 
     // 确定起始 dentry
     if (path[0] == '/') {
-        start = vfs_mgr.root;
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = get_current()->cwd;
         dentry_get(start);
     } else {
-        start = current->cwd;
         dentry_get(start);
     }
 
     // 查找目标 dentry
-    dentry = vfs_lookup_result_locked(start, path, &lookup_result);
+    dentry = vfs_lookup_result_locked_nofollow(start, path, &lookup_result);
     if (!dentry) {
         ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
         goto out_put_start;  // 不存在
@@ -1797,12 +2356,26 @@ out_put_start:
     return ret;
 }
 
-int sys_unlink(const char *path)
+int sys_rmdir(const char *path)
+{
+    return sys_rmdir_start(NULL, path);
+}
+
+int sys_rmdirat(int dirfd, const char *path)
+{
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    int ret = sys_rmdir_start(start, path);
+    if (start) dentry_put(start);
+    return ret;
+}
+
+static int sys_unlink_start(dentry_t *start, const char *path)
 {
     dentry_t *dentry = NULL;
     dentry_t *parent = NULL;
-    dentry_t *start = NULL;
-    pcb_t *current = get_current();
     int ret = OS_ERR_UNCLASSIFIED;
     int lookup_result;
 
@@ -1813,14 +2386,18 @@ int sys_unlink(const char *path)
     write_lock(&vfs_mgr.namespace_lock);
 
     // 确定起始 dentry（根或当前工作目录）
-    if (path[0] == '/')
-        start = vfs_mgr.root;
-    else
-        start = current->cwd;
-    dentry_get(start);  // 临时引用，防止被释放
+    if (path[0] == '/') {
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = get_current()->cwd;
+        dentry_get(start);
+    } else {
+        dentry_get(start);
+    }
 
     // 使用 __vfs_lookup_locked 在锁保护下查找目标 dentry
-    dentry = vfs_lookup_result_locked(start, path, &lookup_result);
+    dentry = vfs_lookup_result_locked_nofollow(start, path, &lookup_result);
     if (!dentry) {
         dentry_put(start);
         write_unlock(&vfs_mgr.namespace_lock);
@@ -1876,6 +2453,573 @@ out:
     dentry_put(start);
     write_unlock(&vfs_mgr.namespace_lock);
     return ret;
+}
+
+int sys_unlink(const char *path)
+{
+    return sys_unlink_start(NULL, path);
+}
+
+int sys_unlinkat(int dirfd, const char *path, int flags)
+{
+    if (flags & ~AT_REMOVEDIR)
+        return OS_ERR_INVALID;
+
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    int ret;
+    if (flags & AT_REMOVEDIR)
+        ret = sys_rmdir_start(start, path);
+    else
+        ret = sys_unlink_start(start, path);
+    if (start) dentry_put(start);
+    return ret;
+}
+
+static int sys_link_start(dentry_t *old_start, dentry_t *new_start,
+                          const char *old_path, const char *new_path,
+                          bool follow_old)
+{
+    dentry_t *old_dentry = NULL;
+    dentry_t *parent = NULL;
+    char *parent_path = NULL;
+    const char *new_name = NULL;
+    pcb_t *current = get_current();
+    int lookup_result;
+    int ret = OS_ERR_UNCLASSIFIED;
+
+    if (!old_path || !old_path[0] || !new_path || !new_path[0])
+        return OS_ERR_INVALID;
+
+    write_lock(&vfs_mgr.namespace_lock);
+    if (old_path[0] == '/') {
+        old_start = task_root();
+        dentry_get(old_start);
+    } else if (!old_start) {
+        old_start = current->cwd;
+        dentry_get(old_start);
+    } else {
+        dentry_get(old_start);
+    }
+    if (new_path[0] == '/') {
+        new_start = task_root();
+        dentry_get(new_start);
+    } else if (!new_start) {
+        new_start = current->cwd;
+        dentry_get(new_start);
+    } else {
+        dentry_get(new_start);
+    }
+
+    old_dentry = follow_old
+                     ? vfs_lookup_result_locked(old_start, old_path,
+                                                &lookup_result)
+                     : vfs_lookup_result_locked_nofollow(old_start, old_path,
+                                                         &lookup_result);
+    if (!old_dentry) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+        goto out;
+    }
+    if (!old_dentry->inode) {
+        ret = OS_ERR_BAD_FORMAT;
+        goto out;
+    }
+    if (S_ISDIR(old_dentry->inode->mode)) {
+        ret = OS_ERR_NOT_PERMITTED;
+        goto out;
+    }
+
+    ret = split_path(new_path, &parent_path, &new_name);
+    if (ret < 0)
+        goto out;
+    if (!new_name || !new_name[0] || !strcmp(new_name, ".") ||
+        !strcmp(new_name, "..")) {
+        ret = OS_ERR_INVALID;
+        goto out;
+    }
+
+    if (!parent_path[0]) {
+        parent = new_start;
+        dentry_get(parent);
+    } else {
+        parent = vfs_lookup_result_locked(new_start, parent_path, &lookup_result);
+        if (!parent) {
+            ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+            goto out;
+        }
+    }
+    if (!parent->inode || !S_ISDIR(parent->inode->mode)) {
+        ret = OS_ERR_NOT_DIR;
+        goto out;
+    }
+    if (old_dentry->inode->sb != parent->inode->sb) {
+        ret = OS_ERR_CROSS_DEVICE;
+        goto out;
+    }
+
+    dentry_t *exists = vfs_lookup_result_locked_nofollow(parent, new_name, &lookup_result);
+    if (exists) {
+        dentry_put(exists);
+        ret = OS_ERR_EXISTS;
+        goto out;
+    }
+    if (lookup_result != VFS_LOOKUP_MISSING) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+        goto out;
+    }
+    if (atomic_read(&old_dentry->inode->link_count) >= INT32_MAX) {
+        ret = OS_ERR_TOO_MANY_LINKS;
+        goto out;
+    }
+    if (!parent->inode->inode_ops || !parent->inode->inode_ops->link) {
+        ret = OS_ERR_UNSUPPORTED;
+        goto out;
+    }
+
+    dentry_t *new_dentry = dentry_create(new_name, old_dentry->inode);
+    if (!new_dentry) {
+        ret = OS_ERR_NO_MEMORY;
+        goto out;
+    }
+
+    ret = parent->inode->inode_ops->link(parent->inode, old_dentry->inode,
+                                         new_name);
+    if (ret < 0) {
+        dentry_delete(new_dentry);
+        goto out;
+    }
+
+    /* The backend has created the directory entry and updated its own link
+     * count.  Publish the new dentry and the VFS link count only now. */
+    dentry_set_parent(parent, new_dentry);
+    atomic_inc(&old_dentry->inode->link_count);
+    ret = 0;
+
+out:
+    if (parent_path) kfree(parent_path);
+    if (parent) dentry_put(parent);
+    if (old_dentry) dentry_put(old_dentry);
+    if (old_start) dentry_put(old_start);
+    if (new_start) dentry_put(new_start);
+    write_unlock(&vfs_mgr.namespace_lock);
+    return ret;
+}
+
+int sys_link(const char *old_path, const char *new_path)
+{
+    return sys_link_start(NULL, NULL, old_path, new_path, false);
+}
+
+int sys_linkat(int olddirfd, const char *old_path,
+               int newdirfd, const char *new_path, int flags)
+{
+    if (flags & ~AT_SYMLINK_FOLLOW)
+        return OS_ERR_INVALID;
+
+    dentry_t *old_start = NULL;
+    dentry_t *new_start = NULL;
+    int error;
+    if (vfs_start_from_fd(olddirfd, old_path, &old_start, &error) < 0)
+        return error;
+    if (vfs_start_from_fd(newdirfd, new_path, &new_start, &error) < 0) {
+        if (old_start) dentry_put(old_start);
+        return error;
+    }
+    int ret = sys_link_start(old_start, new_start, old_path, new_path,
+                             !!(flags & AT_SYMLINK_FOLLOW));
+    if (old_start) dentry_put(old_start);
+    if (new_start) dentry_put(new_start);
+    return ret;
+}
+
+static int sys_symlink_start(dentry_t *start, const char *target,
+                             const char *link_path)
+{
+    dentry_t *parent = NULL;
+    char *parent_path = NULL;
+    const char *name = NULL;
+    pcb_t *current = get_current();
+    int lookup_result;
+    int ret = OS_ERR_UNCLASSIFIED;
+
+    if (!target || !target[0] || !link_path || !link_path[0])
+        return OS_ERR_INVALID;
+    if (strlen(target) > USER_PATH_MAX_BYTES)
+        return OS_ERR_TOO_LARGE;
+
+    write_lock(&vfs_mgr.namespace_lock);
+    if (link_path[0] == '/') {
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = current->cwd;
+        dentry_get(start);
+    } else {
+        dentry_get(start);
+    }
+
+    ret = split_path(link_path, &parent_path, &name);
+    if (ret < 0)
+        goto out;
+    if (!name || !name[0] || !strcmp(name, ".") || !strcmp(name, "..")) {
+        ret = OS_ERR_INVALID;
+        goto out;
+    }
+    if (!parent_path[0]) {
+        parent = start;
+        dentry_get(parent);
+    } else {
+        parent = vfs_lookup_result_locked(start, parent_path, &lookup_result);
+        if (!parent) {
+            ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+            goto out;
+        }
+    }
+    if (!parent->inode || !S_ISDIR(parent->inode->mode)) {
+        ret = OS_ERR_NOT_DIR;
+        goto out;
+    }
+
+    dentry_t *exists = vfs_lookup_result_locked_nofollow(parent, name,
+                                                          &lookup_result);
+    if (exists) {
+        dentry_put(exists);
+        ret = OS_ERR_EXISTS;
+        goto out;
+    }
+    if (lookup_result != VFS_LOOKUP_MISSING) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+        goto out;
+    }
+    if (!parent->inode->inode_ops ||
+        !parent->inode->inode_ops->symlink) {
+        ret = OS_ERR_UNSUPPORTED;
+        goto out;
+    }
+
+    dentry_t *new_dentry = dentry_create(name, NULL);
+    if (!new_dentry) {
+        ret = OS_ERR_NO_MEMORY;
+        goto out;
+    }
+    ret = parent->inode->inode_ops->symlink(parent->inode, new_dentry, target);
+    if (ret < 0) {
+        dentry_delete(new_dentry);
+        goto out;
+    }
+    dentry_set_parent(parent, new_dentry);
+    ret = 0;
+
+out:
+    if (parent_path) kfree(parent_path);
+    if (parent) dentry_put(parent);
+    if (start) dentry_put(start);
+    write_unlock(&vfs_mgr.namespace_lock);
+    return ret;
+}
+
+int sys_symlink(const char *target, const char *link_path)
+{
+    return sys_symlink_start(NULL, target, link_path);
+}
+
+int sys_symlinkat(const char *target, int newdirfd, const char *link_path)
+{
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(newdirfd, link_path, &start, &error) < 0)
+        return error;
+    int ret = sys_symlink_start(start, target, link_path);
+    if (start) dentry_put(start);
+    return ret;
+}
+
+static int sys_readlink_start(dentry_t *start, const char *path, char *buf,
+                              size_t size)
+{
+    dentry_t *dentry = NULL;
+    pcb_t *current = get_current();
+    int lookup_result;
+    int ret = OS_ERR_UNCLASSIFIED;
+
+    if (!path || !path[0] || !buf || size > USER_PATH_MAX_BYTES)
+        return OS_ERR_INVALID;
+    if (size == 0)
+        return 0;
+
+    read_lock(&vfs_mgr.namespace_lock);
+    if (path[0] == '/') {
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = current->cwd;
+        dentry_get(start);
+    } else {
+        dentry_get(start);
+    }
+    dentry = vfs_lookup_result_locked_nofollow(start, path, &lookup_result);
+    if (!dentry) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+        goto out;
+    }
+    if (!dentry->inode || (dentry->inode->mode & S_IFMT) != S_IFLNK) {
+        ret = OS_ERR_INVALID;
+        goto out;
+    }
+    if (!dentry->inode->inode_ops || !dentry->inode->inode_ops->readlink) {
+        ret = OS_ERR_UNSUPPORTED;
+        goto out;
+    }
+    char *tmp = kmalloc(size);
+    if (!tmp) {
+        ret = OS_ERR_NO_MEMORY;
+        goto out;
+    }
+    ret = (int)dentry->inode->inode_ops->readlink(dentry->inode, tmp, size);
+    if (ret >= 0 && copy_to_user(buf, tmp, (uint32_t)ret) < 0)
+        ret = OS_ERR_BAD_ADDRESS;
+    kfree(tmp);
+
+out:
+    if (dentry) dentry_put(dentry);
+    if (start) dentry_put(start);
+    read_unlock(&vfs_mgr.namespace_lock);
+    return ret;
+}
+
+int sys_readlink(const char *path, char *buf, size_t size)
+{
+    return sys_readlink_start(NULL, path, buf, size);
+}
+
+int sys_readlinkat(int dirfd, const char *path, char *buf, size_t size)
+{
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    int ret = sys_readlink_start(start, path, buf, size);
+    if (start) dentry_put(start);
+    return ret;
+}
+
+static int sys_stat_start(dentry_t *start, const char *path, bool follow_final,
+                          stat_t *stat)
+{
+    dentry_t *dentry = NULL;
+    pcb_t *current = get_current();
+    stat_t snapshot;
+    int lookup_result;
+    int ret = OS_ERR_UNCLASSIFIED;
+
+    if (!path || !path[0] || !stat)
+        return OS_ERR_INVALID;
+
+    read_lock(&vfs_mgr.namespace_lock);
+    if (path[0] == '/') {
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = current->cwd;
+        dentry_get(start);
+    } else {
+        dentry_get(start);
+    }
+    dentry = follow_final
+                 ? vfs_lookup_result_locked(start, path, &lookup_result)
+                 : vfs_lookup_result_locked_nofollow(start, path,
+                                                     &lookup_result);
+    if (!dentry) {
+        ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+        goto out;
+    }
+    if (!dentry->inode) {
+        ret = OS_ERR_BAD_FORMAT;
+        goto out;
+    }
+
+    inode_t *inode = dentry->inode;
+    memset(&snapshot, 0, sizeof(snapshot));
+    snapshot.dev = (uint64_t)(uintptr_t)inode->sb;
+    snapshot.ino = inode->ino;
+    snapshot.mode = inode->mode;
+    snapshot.nlink = (uint32_t)atomic_read(&inode->link_count);
+    snapshot.blksize = 4096;
+    read_lock(&inode->i_meta_lock);
+    snapshot.file_size = inode->size;
+    if (inode->sb && inode->sb->fs_type == PARTITION_LINUX &&
+        inode->private_data) {
+        ext2_inode_t *ei = inode->private_data;
+        snapshot.uid = (uint32_t)ei->i_uid |
+                       ((uint32_t)ei->i_uid_high << 16);
+        snapshot.gid = (uint32_t)ei->i_gid |
+                       ((uint32_t)ei->i_gid_high << 16);
+        snapshot.atime_sec = (int64_t)ei->i_atime;
+        snapshot.mtime_sec = (int64_t)ei->i_mtime;
+        snapshot.ctime_sec = (int64_t)ei->i_ctime;
+        snapshot.blocks = ei->i_blocks;
+    } else if (inode->sb && inode->sb->fs_type == FS_TYPE_RAMFS &&
+               inode->private_data) {
+        ramfs_node_t *node = inode->private_data;
+        snapshot.ino = node->ino;
+        snapshot.blocks = (snapshot.file_size + 511) / 512;
+        snapshot.atime_sec = node->atime_sec;
+        snapshot.mtime_sec = node->mtime_sec;
+        snapshot.ctime_sec = node->ctime_sec;
+    }
+    read_unlock(&inode->i_meta_lock);
+
+    if (copy_to_user(stat, &snapshot, sizeof(snapshot)) < 0)
+        ret = OS_ERR_BAD_ADDRESS;
+    else
+        ret = 0;
+
+out:
+    if (dentry) dentry_put(dentry);
+    if (start) dentry_put(start);
+    read_unlock(&vfs_mgr.namespace_lock);
+    return ret;
+}
+
+/*
+ * There is no uid/gid permission model yet.  F_OK is exact; R/W/X are a
+ * conservative mode-bit approximation so tools can detect obvious failures.
+ */
+int sys_faccessat(int dirfd, const char *path, int mode, int flags)
+{
+    if (mode & ~(R_OK | W_OK | X_OK))
+        return OS_ERR_INVALID;
+    if (flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW))
+        return OS_ERR_INVALID;
+
+    dentry_t *start = NULL;
+    dentry_t *dentry = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    dentry_t *fd_start = start;
+
+    int lookup_result;
+    read_lock(&vfs_mgr.namespace_lock);
+    if (path[0] == '/') {
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = get_current()->cwd;
+        dentry_get(start);
+    } else {
+        dentry_get(start);
+    }
+    dentry = (flags & AT_SYMLINK_NOFOLLOW)
+                 ? vfs_lookup_result_locked_nofollow(start, path,
+                                                     &lookup_result)
+                 : vfs_lookup_result_locked(start, path, &lookup_result);
+    if (!dentry) {
+        int ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+        dentry_put(start);
+        if (fd_start) dentry_put(fd_start);
+        read_unlock(&vfs_mgr.namespace_lock);
+        return ret;
+    }
+
+    if (!dentry->inode) {
+        dentry_put(dentry);
+        dentry_put(start);
+        if (fd_start) dentry_put(fd_start);
+        read_unlock(&vfs_mgr.namespace_lock);
+        return OS_ERR_BAD_FORMAT;
+    }
+
+    int ret = 0;
+    /* This system has a single root credential.  Root bypasses R/W checks;
+     * execute still requires at least one execute bit, as POSIX specifies. */
+    if (mode & X_OK) {
+        uint32_t m = dentry->inode->mode;
+        if (!(m & (S_IXUSR | S_IXGRP | S_IXOTH)))
+            ret = OS_ERR_ACCESS;
+    }
+
+    dentry_put(dentry);
+    dentry_put(start);
+    if (fd_start) dentry_put(fd_start);
+    read_unlock(&vfs_mgr.namespace_lock);
+    return ret;
+}
+
+int sys_access(const char *path, int mode)
+{
+    return sys_faccessat(AT_FDCWD, path, mode, 0);
+}
+
+int sys_lstat(const char *path, stat_t *stat)
+{
+    return sys_stat_start(NULL, path, false, stat);
+}
+
+int sys_fstatat(int dirfd, const char *path, stat_t *stat, int flags)
+{
+    if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+        return OS_ERR_INVALID;
+    if (!stat)
+        return OS_ERR_INVALID;
+
+    if ((flags & AT_EMPTY_PATH) && path && path[0] == '\0') {
+        if (dirfd < 0)
+            return OS_ERR_BAD_FD;
+        return sys_fstat(dirfd, stat);
+    }
+
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    int ret = sys_stat_start(start, path,
+                             !(flags & AT_SYMLINK_NOFOLLOW), stat);
+    if (start) dentry_put(start);
+    return ret;
+}
+
+int sys_chroot(const char *path)
+{
+    if (!path || !path[0])
+        return OS_ERR_INVALID;
+    pcb_t *current = get_current();
+    dentry_t *dentry;
+    int lookup_result;
+
+    read_lock(&vfs_mgr.mount_lock);
+    read_lock(&vfs_mgr.namespace_lock);
+    dentry = vfs_lookup_result_locked(current->cwd, path, &lookup_result);
+    if (!dentry) {
+        read_unlock(&vfs_mgr.namespace_lock);
+        read_unlock(&vfs_mgr.mount_lock);
+        return lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+    }
+    if (!dentry->inode || !S_ISDIR(dentry->inode->mode)) {
+        dentry_put(dentry);
+        read_unlock(&vfs_mgr.namespace_lock);
+        read_unlock(&vfs_mgr.mount_lock);
+        return OS_ERR_NOT_DIR;
+    }
+    if (!dentry->in_mnt) {
+        dentry_put(dentry);
+        read_unlock(&vfs_mgr.namespace_lock);
+        read_unlock(&vfs_mgr.mount_lock);
+        return OS_ERR_BAD_FORMAT;
+    }
+
+    dentry_get(dentry);
+    sb_get(dentry->in_mnt);
+    dentry_t *old_root = current->root;
+    current->root = dentry;
+    dentry_put(dentry);
+    read_unlock(&vfs_mgr.namespace_lock);
+    read_unlock(&vfs_mgr.mount_lock);
+    if (old_root)
+        exit_cwd(old_root);
+    return 0;
 }
 
 int sys_chdir(const char *path)
@@ -1967,7 +3111,7 @@ int sys_truncate(const char *path, off_t length)
 
     // 确定起始 dentry
     if (path[0] == '/') {
-        start = vfs_mgr.root;
+        start = task_root();
         dentry_get(start);
     } else {
         start = current->cwd;
@@ -2021,9 +3165,9 @@ out:
     return ret;
 }
 
-int sys_rename(const char *oldpath, const char *newpath)
+static int sys_rename_start(dentry_t *old_start, dentry_t *new_start,
+                            const char *oldpath, const char *newpath)
 {
-    dentry_t *old_start = NULL, *new_start = NULL;
     dentry_t *old_dentry = NULL;
     dentry_t *old_parent = NULL, *new_parent = NULL;
     char *old_parent_path = NULL, *new_parent_path = NULL;
@@ -2040,20 +3184,28 @@ int sys_rename(const char *oldpath, const char *newpath)
     write_lock(&vfs_mgr.namespace_lock);
 
     // 确定起始 dentry
-    if (oldpath[0] == '/')
-        old_start = vfs_mgr.root;
-    else
+    if (oldpath[0] == '/') {
+        old_start = task_root();
+        dentry_get(old_start);
+    } else if (!old_start) {
         old_start = current->cwd;
-    dentry_get(old_start);
+        dentry_get(old_start);
+    } else {
+        dentry_get(old_start);
+    }
 
-    if (newpath[0] == '/')
-        new_start = vfs_mgr.root;
-    else
+    if (newpath[0] == '/') {
+        new_start = task_root();
+        dentry_get(new_start);
+    } else if (!new_start) {
         new_start = current->cwd;
-    dentry_get(new_start);
+        dentry_get(new_start);
+    } else {
+        dentry_get(new_start);
+    }
 
     // 查找源 dentry
-    old_dentry = vfs_lookup_result_locked(old_start, oldpath, &lookup_result);
+    old_dentry = vfs_lookup_result_locked_nofollow(old_start, oldpath, &lookup_result);
     if (!old_dentry) {
         ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
         goto out;
@@ -2134,7 +3286,7 @@ int sys_rename(const char *oldpath, const char *newpath)
     }
 
     // 完整查找会读底层文件系统；只查 child_list 会漏掉未缓存的目标项。
-    dentry_t *target = vfs_lookup_result_locked(new_start, newpath,
+    dentry_t *target = vfs_lookup_result_locked_nofollow(new_start, newpath,
                                                 &target_result);
     if (target) {
         bool same_file = target->inode && old_dentry->inode &&
@@ -2199,6 +3351,75 @@ out:
     return ret;
 }
 
+int sys_rename(const char *oldpath, const char *newpath)
+{
+    return sys_rename_start(NULL, NULL, oldpath, newpath);
+}
+
+int sys_renameat(int olddirfd, const char *oldpath,
+                 int newdirfd, const char *newpath)
+{
+    dentry_t *old_start = NULL;
+    dentry_t *new_start = NULL;
+    int error;
+
+    if (vfs_start_from_fd(olddirfd, oldpath, &old_start, &error) < 0)
+        return error;
+    if (vfs_start_from_fd(newdirfd, newpath, &new_start, &error) < 0) {
+        if (old_start) dentry_put(old_start);
+        return error;
+    }
+
+    int ret = sys_rename_start(old_start, new_start, oldpath, newpath);
+    if (old_start) dentry_put(old_start);
+    if (new_start) dentry_put(new_start);
+    return ret;
+}
+
+int sys_fcntl(int fd, int command, uintptr_t argument)
+{
+    pcb_t *current = get_current();
+    struct file *file = fd_get(current, fd);
+    if (!file)
+        return OS_ERR_BAD_FD;
+
+    switch (command) {
+    case F_GETFD:
+        return current->fds[fd].flags;
+    case F_SETFD:
+        current->fds[fd].flags = (uint8_t)(argument & FD_CLOEXEC);
+        return 0;
+    case F_GETFL:
+        return (int)file->flags;
+    case F_SETFL:
+        file->flags = (file->flags & ~FCNTL_SETFL_MASK) |
+                      ((int)argument & FCNTL_SETFL_MASK);
+        return 0;
+    case F_DUPFD:
+    case F_DUPFD_CLOEXEC: {
+        int minimum = (int)argument;
+        if (minimum < 0)
+            return OS_ERR_INVALID;
+        int newfd = -1;
+        for (int i = minimum; i < NR_OPEN_DEFAULT; i++) {
+            if (!current->fds[i].file) {
+                newfd = i;
+                break;
+            }
+        }
+        if (newfd < 0)
+            return OS_ERR_TOO_MANY_FILES;
+        atomic_inc(&file->refcount);
+        current->fds[newfd].file = file;
+        current->fds[newfd].flags =
+            command == F_DUPFD_CLOEXEC ? FD_CLOEXEC : 0;
+        return newfd;
+    }
+    default:
+        return OS_ERR_INVALID;
+    }
+}
+
 int sys_dup(int oldfd)
 {
     pcb_t *current = get_current();
@@ -2211,7 +3432,8 @@ int sys_dup(int oldfd)
         return OS_ERR_TOO_MANY_FILES;
 
     atomic_inc(&file->refcount);
-    current->files[newfd] = file;
+    current->fds[newfd].file = file;
+    current->fds[newfd].flags = 0;
     return newfd;
 }
 
@@ -2234,7 +3456,7 @@ int sys_dup2(int oldfd, int newfd)
     if (!oldfile)
         return OS_ERR_BAD_FD;
 
-    struct file *target = current->files[newfd];
+    struct file *target = current->fds[newfd].file;
     if (target == oldfile) {
         // 已经指向同一个文件，无需操作
         return newfd;
@@ -2245,7 +3467,8 @@ int sys_dup2(int oldfd, int newfd)
     }
 
     atomic_inc(&oldfile->refcount);
-    current->files[newfd] = oldfile;
+    current->fds[newfd].file = oldfile;
+    current->fds[newfd].flags = 0;
     return newfd;
 }
 
@@ -2269,7 +3492,7 @@ int sys_getcwd(char *buf, size_t size)
         goto out;
 
     // 回溯收集路径上的 dentry（不包括根）
-    while (cur != vfs_mgr.root) {
+    while (cur != task_root()) {
         if (!cur)
             goto out;
         if (depth >= 256) {
@@ -2303,7 +3526,7 @@ int sys_getcwd(char *buf, size_t size)
             total_len += strlen(name);
         }
     }
-    if (cur == vfs_mgr.root) {
+    if (cur == task_root()) {
         // 根目录需要加 "/"
         total_len += 1;
     }
@@ -2328,7 +3551,7 @@ int sys_getcwd(char *buf, size_t size)
     // 在 namespace 锁内构建稳定快照；用户页可能缺失，放锁后再复制。
     int pos = 0;
     // 先处理根
-    if (cur == vfs_mgr.root) {
+    if (cur == task_root()) {
         path[pos++] = '/';
     }
     // 从根向下遍历 names（逆序）
@@ -2415,7 +3638,7 @@ out:
     return ret;
 }
 
-int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count)
+int sys_getdents(int fd, void __user *dirp, size_t count)
 {
     pcb_t *current = get_current();
     if (count < sizeof(struct dirent) + 1 || count > USER_IO_MAX_BYTES)
@@ -2425,31 +3648,56 @@ int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count)
     struct file *file = fd_get(current, fd);
     if (!file)
         return OS_ERR_BAD_FD;
-
     if (!file->inode || !S_ISDIR(file->inode->mode))
         return OS_ERR_NOT_DIR;
-
     if (!file->file_ops || !file->file_ops->readdir)
         return OS_ERR_UNSUPPORTED;
 
-    /* Backends emit one bounded record. Stage it while the namespace and
-     * inode are locked, then touch the potentially lazy user page afterward. */
-    _Alignas(struct dirent) char record[VFS_DIRENT_MAX_BYTES] = {0};
-    unsigned int capacity = count < sizeof(record) ? count : sizeof(record);
+    char *staging = kmalloc(count);
+    if (!staging)
+        return OS_ERR_NO_MEMORY;
+
+    /* Backends still emit one record per call.  Stage a whole batch under
+     * the VFS locks, then copy it out after unlocking so a lazy user page
+     * cannot hold the namespace lock. */
+    size_t filled = 0;
+    int error = 0;
     read_lock(&vfs_mgr.namespace_lock);
     mutex_lock(&file->lock);
     read_lock(&file->inode->i_meta_lock);
-    int ret = file->file_ops->readdir(file, (struct dirent *)record, capacity);
+    while (filled < count) {
+        struct dirent *entry = (struct dirent *)(staging + filled);
+        int ret = file->file_ops->readdir(file, entry, count - filled);
+        if (ret == 0)
+            break;
+        if (ret < 0) {
+            error = ret;
+            break;
+        }
+        if ((size_t)ret > count - filled ||
+            ret < (int)sizeof(struct dirent) + 1 ||
+            entry->d_reclen != ret ||
+            entry->d_reclen < sizeof(struct dirent) + 1) {
+            error = OS_ERR_BAD_FORMAT;
+            break;
+        }
+        filled += (size_t)ret;
+    }
     read_unlock(&file->inode->i_meta_lock);
     mutex_unlock(&file->lock);
     read_unlock(&vfs_mgr.namespace_lock);
-    if (ret <= 0)
-        return ret;
-    struct dirent *entry = (struct dirent *)record;
-    if (entry->d_reclen < sizeof(*entry) + 1 ||
-        entry->d_reclen != ret || entry->d_reclen > capacity)
-        return OS_ERR_BAD_FORMAT;
-    return copy_to_user(dirp, entry, ret) == 0 ? ret : OS_ERR_BAD_ADDRESS;
+
+    int result;
+    if (filled) {
+        result = copy_to_user(dirp, staging, filled) == 0 ?
+                 (int)filled : OS_ERR_BAD_ADDRESS;
+    } else {
+        result = error;
+    }
+    kfree(staging);
+    /* An error after some records is reported as the successful prefix;
+     * the next call can retry the backend. */
+    return result;
 }
 
 int sys_sync(void){
@@ -2475,39 +3723,80 @@ int kernel_fstat(int fd, stat_t *stat){
     pcb_t *current = get_current();
     file_t *file = fd_get(current, fd);
     uint64_t file_size = 0;
+    uint64_t block_size = 1;
+    uint64_t io_block_size = 4096;
+    uint32_t mode = S_IFREG;
+    bool special = false;
+    if (!stat)
+        return OS_ERR_BAD_ADDRESS;
     if (!file)
         return OS_ERR_BAD_FD;
+
+    memset(stat, 0, sizeof(*stat));
     stat->block_size = 1;
+    stat->nlink = 1;
+    stat->blksize = io_block_size;
+    if (file->file_ops && !file->dentry)
+        mode = S_IFSOCK;
+
     if (file->dentry){
         if (file->dentry->flags & DENTRY_BLOCK_DEV){
             block_device_t *dev = file->inode ? file->inode->private_data : NULL;
             if (!dev || !dev->block_size)
                 return OS_ERR_IO;
-            stat->block_size = dev->block_size;
-            stat->mode = S_IFBLK | 0755;
-            goto next;
+            block_size = dev->block_size;
+            io_block_size = dev->block_size;
+            stat->block_size = block_size;
+            stat->blksize = io_block_size;
+            mode = S_IFBLK | 0755;
+            special = true;
         }else if (file->dentry->flags & DENTRY_CHARACTER_DEV){
-            stat->mode = S_IFCHR | 0755;
-            goto next;
+            mode = S_IFCHR | 0755;
+            special = true;
         }else if (file->dentry->flags & DENTRY_BLOCK_ROOT){
-            stat->mode = S_IFDIR | 0755;
-            goto next;
+            mode = S_IFDIR | 0755;
+            special = true;
         }
     }
+
     if (file->inode){
-        stat->mode = file->inode->mode;
-    }else{
-        stat->mode = file->file_ops && !file->dentry ? S_IFSOCK : S_IFREG;
+        inode_t *inode = file->inode;
+        if (!special)
+            mode = inode->mode;
+        stat->dev = (uint64_t)(uintptr_t)inode->sb;
+        stat->ino = inode->ino;
+        stat->nlink = (uint32_t)atomic_read(&inode->link_count);
+        read_lock(&inode->i_meta_lock);
+        file_size = inode->size;
+        if (inode->sb && inode->sb->fs_type == PARTITION_LINUX &&
+            inode->private_data) {
+            ext2_inode_t *ei = inode->private_data;
+            ext2_fs_info_t *fsi = inode->sb->private_data;
+            stat->uid = (uint32_t)ei->i_uid |
+                        ((uint32_t)ei->i_uid_high << 16);
+            stat->gid = (uint32_t)ei->i_gid |
+                        ((uint32_t)ei->i_gid_high << 16);
+            stat->atime_sec = (int64_t)ei->i_atime;
+            stat->mtime_sec = (int64_t)ei->i_mtime;
+            stat->ctime_sec = (int64_t)ei->i_ctime;
+            stat->blocks = ei->i_blocks;
+            if (fsi && fsi->block_size)
+                io_block_size = fsi->block_size;
+        } else if (inode->sb && inode->sb->fs_type == FS_TYPE_RAMFS &&
+                   inode->private_data) {
+            ramfs_node_t *node = inode->private_data;
+            stat->ino = node->ino;
+            stat->blocks = (file_size + 511) / 512;
+            stat->atime_sec = node->atime_sec;
+            stat->mtime_sec = node->mtime_sec;
+            stat->ctime_sec = node->ctime_sec;
+        }
+        read_unlock(&inode->i_meta_lock);
     }
-next:
-    if (file->inode) {
-        read_lock(&file->inode->i_meta_lock);
-        file_size = file->inode->size;
-        read_unlock(&file->inode->i_meta_lock);
-    }
-    /* A user stat buffer may fault in a lazy heap page. Do that after the
-     * inode lock is released. */
+
+    stat->mode = mode;
     stat->file_size = file_size;
+    stat->blksize = io_block_size;
     return 0;
 }
 
@@ -2516,6 +3805,211 @@ int sys_fstat(int fd, stat_t *stat){
     if (!user_buffer_accessible(current->cr3, stat, sizeof(*stat), true))
         return OS_ERR_BAD_ADDRESS;
     return kernel_fstat(fd, stat);
+}
+
+static int inode_set_times(inode_t *inode, const k_timespec_t *times)
+{
+    if (!inode || !inode->inode_ops || !inode->inode_ops->setattr)
+        return OS_ERR_READ_ONLY;
+
+    int64_t now = (int64_t)get_time();
+    struct iattr attr;
+    memset(&attr, 0, sizeof(attr));
+
+    if (!times) {
+        attr.ia_valid = ATTR_ATIME | ATTR_MTIME;
+        attr.ia_atime_sec = now;
+        attr.ia_mtime_sec = now;
+    } else {
+        for (int i = 0; i < 2; i++) {
+            int64_t sec = times[i].sec;
+            int64_t nsec = times[i].nsec;
+            if (nsec == OS_UTIME_OMIT)
+                continue;
+            if (nsec == OS_UTIME_NOW) {
+                sec = now;
+                nsec = 0;
+            } else if (nsec < 0 || nsec > 999999999) {
+                return OS_ERR_INVALID;
+            }
+            if (i == 0) {
+                attr.ia_valid |= ATTR_ATIME;
+                attr.ia_atime_sec = sec;
+                attr.ia_atime_nsec = (uint32_t)nsec;
+            } else {
+                attr.ia_valid |= ATTR_MTIME;
+                attr.ia_mtime_sec = sec;
+                attr.ia_mtime_nsec = (uint32_t)nsec;
+            }
+        }
+    }
+
+    if (!(attr.ia_valid & (ATTR_ATIME | ATTR_MTIME)))
+        return 0;
+
+    write_lock(&inode->i_meta_lock);
+    int ret = inode->inode_ops->setattr(inode, &attr);
+    write_unlock(&inode->i_meta_lock);
+    return ret;
+}
+
+int sys_futimens(int fd, const k_timespec_t *times)
+{
+    pcb_t *current = get_current();
+    struct file *file = fd_get(current, fd);
+    if (!file || !file->inode)
+        return OS_ERR_BAD_FD;
+    return inode_set_times(file->inode, times);
+}
+
+int sys_utimensat(int dirfd, const char *path, const k_timespec_t *times,
+                  int flags)
+{
+    if (flags & ~AT_SYMLINK_NOFOLLOW)
+        return OS_ERR_INVALID;
+
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    dentry_t *fd_start = start;
+
+    read_lock(&vfs_mgr.mount_lock);
+    read_lock(&vfs_mgr.namespace_lock);
+    if (path[0] == '/') {
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = get_current()->cwd;
+        dentry_get(start);
+    } else {
+        dentry_get(start);
+    }
+
+    int lookup_result;
+    dentry_t *dentry = (flags & AT_SYMLINK_NOFOLLOW)
+                           ? vfs_lookup_result_locked_nofollow(start, path,
+                                                               &lookup_result)
+                           : vfs_lookup_result_locked(start, path,
+                                                      &lookup_result);
+    if (!dentry) {
+        int ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+        dentry_put(start);
+        if (fd_start) dentry_put(fd_start);
+        read_unlock(&vfs_mgr.namespace_lock);
+        read_unlock(&vfs_mgr.mount_lock);
+        return ret;
+    }
+    if (!dentry->inode) {
+        dentry_put(dentry);
+        dentry_put(start);
+        if (fd_start) dentry_put(fd_start);
+        read_unlock(&vfs_mgr.namespace_lock);
+        read_unlock(&vfs_mgr.mount_lock);
+        return OS_ERR_BAD_FORMAT;
+    }
+
+    int ret = inode_set_times(dentry->inode, times);
+    dentry_put(dentry);
+    dentry_put(start);
+    if (fd_start) dentry_put(fd_start);
+    read_unlock(&vfs_mgr.namespace_lock);
+    read_unlock(&vfs_mgr.mount_lock);
+    return ret;
+}
+
+int sys_fchmod(int fd, int mode)
+{
+    pcb_t *current = get_current();
+    struct file *file = fd_get(current, fd);
+    if (!file || !file->inode)
+        return OS_ERR_BAD_FD;
+    inode_t *inode = file->inode;
+    if (!inode->inode_ops || !inode->inode_ops->setattr)
+        return OS_ERR_READ_ONLY;
+
+    struct iattr attr = {
+        .ia_valid = ATTR_MODE,
+        .ia_mode = (uint32_t)mode,
+    };
+    write_lock(&inode->i_meta_lock);
+    int ret = inode->inode_ops->setattr(inode, &attr);
+    write_unlock(&inode->i_meta_lock);
+    return ret;
+}
+
+int sys_fchmodat(int dirfd, const char *path, int mode, int flags)
+{
+    if (!path || !path[0])
+        return OS_ERR_INVALID;
+    if (flags & ~AT_SYMLINK_NOFOLLOW)
+        return OS_ERR_INVALID;
+
+    dentry_t *start = NULL;
+    int error;
+    if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
+        return error;
+    dentry_t *fd_start = start;
+
+    read_lock(&vfs_mgr.mount_lock);
+    read_lock(&vfs_mgr.namespace_lock);
+    if (path[0] == '/') {
+        start = task_root();
+        dentry_get(start);
+    } else if (!start) {
+        start = get_current()->cwd;
+        dentry_get(start);
+    } else {
+        dentry_get(start);
+    }
+
+    int lookup_result;
+    dentry_t *dentry = (flags & AT_SYMLINK_NOFOLLOW)
+                           ? vfs_lookup_result_locked_nofollow(start, path,
+                                                               &lookup_result)
+                           : vfs_lookup_result_locked(start, path,
+                                                      &lookup_result);
+    if (!dentry) {
+        int ret = lookup_result < 0 ? lookup_result : OS_ERR_NOT_FOUND;
+        dentry_put(start);
+        if (fd_start) dentry_put(fd_start);
+        read_unlock(&vfs_mgr.namespace_lock);
+        read_unlock(&vfs_mgr.mount_lock);
+        return ret;
+    }
+
+    inode_t *inode = dentry->inode;
+    if (!inode) {
+        dentry_put(dentry);
+        dentry_put(start);
+        if (fd_start) dentry_put(fd_start);
+        read_unlock(&vfs_mgr.namespace_lock);
+        read_unlock(&vfs_mgr.mount_lock);
+        return OS_ERR_BAD_FORMAT;
+    }
+    int ret;
+    if (!inode->inode_ops || !inode->inode_ops->setattr) {
+        ret = OS_ERR_READ_ONLY;
+    } else {
+        struct iattr attr = {
+            .ia_valid = ATTR_MODE,
+            .ia_mode = (uint32_t)mode,
+        };
+        write_lock(&inode->i_meta_lock);
+        ret = inode->inode_ops->setattr(inode, &attr);
+        write_unlock(&inode->i_meta_lock);
+    }
+    dentry_put(dentry);
+    dentry_put(start);
+    if (fd_start) dentry_put(fd_start);
+    read_unlock(&vfs_mgr.namespace_lock);
+    read_unlock(&vfs_mgr.mount_lock);
+    return ret;
+}
+
+int sys_chmod(const char *path, int mode)
+{
+    return sys_fchmodat(AT_FDCWD, path, mode, 0);
 }
 
 int sys_uuid_config(char *path, char uuid[37], bool read){

@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish osx64 PXE release %i
+
+[Service]
+Type=oneshot
+User=jerry
+Group=jerry
+ExecStart=/home/jerry/Develop/osdev/osx64/host/8570p/publish-pxe.sh %i
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

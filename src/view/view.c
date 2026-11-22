@@ -84,6 +84,9 @@ void init_view(MULTIBOOT_INFO* info)
     system_screen.stride_pixels = info->framebuffer_pitch / 4;
     system_screen.disp_c_x = 0;
     system_screen.disp_c_y = 0;
+    system_screen.saved_c_x = 0;
+    system_screen.saved_c_y = 0;
+    system_screen.saved_cursor_valid = false;
     system_screen.disp_position = 0;
     system_screen.csi_state = 0;
     system_screen.cursor_visible = false;
@@ -103,6 +106,9 @@ void init_view(MULTIBOOT_INFO* info)
         memset(scr->vbuffer, 0, SCREEN_WIDTH * SCREEN_HEIGHT * 4); // 清黑屏
         scr->disp_c_x = 0;
         scr->disp_c_y = 0;
+        scr->saved_c_x = 0;
+        scr->saved_c_y = 0;
+        scr->saved_cursor_valid = false;
         scr->disp_position = 0;
         scr->csi_state = 0;
         scr->cursor_visible = false;
@@ -237,6 +243,17 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
             scr->csi_private = false;
             return false;
         }
+        if (ch == '7') {
+            scr->saved_c_x = scr->disp_c_x;
+            scr->saved_c_y = scr->disp_c_y;
+            scr->saved_cursor_valid = true;
+            return false;
+        }
+        if (ch == '8') {
+            if (scr->saved_cursor_valid)
+                set_position(scr, scr->saved_c_x, scr->saved_c_y);
+            return false;
+        }
         /* An unknown ESC sequence is discarded; the following byte is text. */
     } else if (scr->csi_state == 3) {
         if (ch == 0x1b)
@@ -281,6 +298,17 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
                 scr->cursor_visible = ch == 'h';
             return false;
         }
+        if (ch == 's') {
+            scr->saved_c_x = scr->disp_c_x;
+            scr->saved_c_y = scr->disp_c_y;
+            scr->saved_cursor_valid = true;
+            return false;
+        }
+        if (ch == 'u') {
+            if (scr->saved_cursor_valid)
+                set_position(scr, scr->saved_c_x, scr->saved_c_y);
+            return false;
+        }
         if (ch == 'H' || ch == 'f') {
             uint16_t row = scr->csi_has_digit[0] ? scr->csi_param[0] : 1;
             uint16_t col = scr->csi_has_digit[1] ? scr->csi_param[1] : 1;
@@ -308,6 +336,31 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
                 col = steps > SCREEN_WIDTH / CHAR_X ?
                       SCREEN_WIDTH / CHAR_X - 1 : steps - 1;
             set_position(scr, col, row);
+        } else if (ch == '@' || ch == 'P') {
+            uint16_t columns = SCREEN_WIDTH / CHAR_X;
+            uint16_t count = scr->csi_param[0] ? scr->csi_param[0] : 1;
+            uint16_t x = scr->disp_c_x;
+            uint16_t y = scr->disp_c_y;
+            if (count > columns - x) count = columns - x;
+            uint32_t row = y * CHAR_Y * scr->stride_pixels;
+            for (uint16_t i = 0; i < CHAR_Y; i++) {
+                uint32_t base = row + i * scr->stride_pixels;
+                if (ch == '@') {
+                    for (uint16_t col = columns; col-- > x + count;)
+                        memmove(scr->vbuffer + base + col * CHAR_X,
+                                scr->vbuffer + base + (col - count) * CHAR_X,
+                                CHAR_X * sizeof(uint32_t));
+                    print_rect(scr, base + (columns - count) * CHAR_X,
+                               count * CHAR_X, 1, color_back);
+                } else {
+                    for (uint16_t col = x; col + count < columns; col++)
+                        memmove(scr->vbuffer + base + col * CHAR_X,
+                                scr->vbuffer + base + (col + count) * CHAR_X,
+                                CHAR_X * sizeof(uint32_t));
+                    print_rect(scr, base + (columns - count) * CHAR_X,
+                               count * CHAR_X, 1, color_back);
+                }
+            }
         } else if (ch == 'J' && scr->csi_param[0] == 2) {
             screen_clear(scr, color_back);
         } else if (ch == 'K') {

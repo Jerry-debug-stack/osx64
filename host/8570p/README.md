@@ -1,71 +1,254 @@
-# 8570p development network on the host
+# 8570p host development environment
 
-This directory owns the **host-side** development setup. The OS kernel and
-user programs remain under the normal build tree. PXE artifacts are staged at
-`/var/lib/tftp/osx64`; configuration and units installed into `/etc` and
-`/usr/local/libexec` are root-owned copies of the files here.
+This directory owns the host side of the physical 8570p setup: PXE DHCP/TFTP,
+serial console, the Mihomo target route, and the explicit PXE release catalog.
+Kernel and user programs remain in the normal checkout.
 
-## One-time installation
+## Current machine state
 
-Run `./host/8570p/devnet install` from the host desktop. It asks for one
-administrator authorization and installs two system units:
-
-- `osx64-8570p-pxe.service`: prepares the dedicated ASIX link and supervises
-  dnsmasq in the foreground for DHCP/TFTP. It binds only `enp0s13f0u1u4`.
-- `osx64-8570p-router.service`: adds the target-only forwarding/NAT rules via
-  the existing `Mihomo` TUN. PXE can run without this unit.
-
-The installer does **not** start either unit or enable them at boot. It copies
-the current-kernel `ax_usb_nic` module from
-`../notes/net/driver/ax_usb_nic-$(uname -r).ko` unless a module path is passed
-to `devnet install`. A host kernel upgrade requires a matching rebuilt module
-and another install.
-
-The installed polkit rule permits the checkout owner to start, stop, and
-restart **only** these two root-owned units without another password prompt.
-The units run copied, root-owned scripts and configuration; editing the
-checkout cannot silently change what runs as root. Unit-file changes require
-another one-time install. No general `sudo` access is granted.
-
-## Daily commands
-
-```sh
-./host/8570p/devnet stage   # build and update TFTP files; no root
-./host/8570p/devnet pxe     # stage, then start DHCP/TFTP only
-./host/8570p/devnet up      # stage, then start DHCP/TFTP and router
-./host/8570p/devnet status
-./host/8570p/devnet down
+```text
+Target SSH:          192.168.77.103 (reachable)
+PXE host address:    192.168.77.1/24 on enp0s13f0u1u4
+Target MAC:          a0:d3:c1:6f:64:58
+Host USB NIC:        6c:1f:f7:d1:b1:fb (ASIX AX88179)
+Serial bridge:       067b:23a3 ATEN/Prolific, sysfs ttyUSB0 = 188:0
+Active PXE release:  readline-edit-5
+TFTP root:           /var/lib/tftp/osx64
+Root UUID:           64034b95-dae9-4691-b1d0-59aed7d4f10a
+Controller requests: osx64/.pxe-control/requests
 ```
 
-The service can also be controlled directly:
+`/dev/ttyUSB0` is not currently present even though the device is in sysfs;
+use SSH while that node is missing.  `devnet bootstrap` contains a udev rule
+and an `mknod` fallback.
 
-```sh
-systemctl status osx64-8570p-pxe.service osx64-8570p-router.service
-systemctl start osx64-8570p-pxe.service
-systemctl start osx64-8570p-router.service
-journalctl -u osx64-8570p-pxe.service -u osx64-8570p-router.service -b
+## One systemd unit
+
+The host uses one controller unit:
+
+```text
+osx64-8570p.service
 ```
 
-`stage` updates the next PXE boot. It does not reboot the 8570p. The PXE
-source settings, including the root UUID, remain in `pxe/8570p.env`.
-`dnsmasq.conf` advertises `192.168.77.1` as the target's DNS and gateway;
-Mihomo supplies DNS on that host address. The router unit needs Mihomo's TUN
-to exist when it starts. Stopping the router leaves DHCP/TFTP available.
+It runs:
 
-## Transition from the old helper
+```text
+/home/jerry/Develop/osdev/osx64/host/8570p/control.sh run
+```
 
-The existing manually started dnsmasq uses the same DHCP port. The new PXE
-unit will refuse to take it over while that process is running. After
-installation, run `./host/8570p/devnet adopt` once. It checks the old PID and
-exact command, stops only the known PXE-only daemon, then starts the systemd
-unit. If the new unit fails, it attempts to restore the old daemon. It asks
-for administrator authorization because it stops the old root process. A
-brief development-network interruption is expected. Then use
-`./host/8570p/devnet up` for the router. If the old router configuration is
-running, `adopt` refuses to stop it; shut it down with the old helper first.
-The old `notes/net/8570p-env.sh` and `notes/net/8570p-router.sh` remain only
-for this transition.
+The controller owns:
 
-The development host needs `dnsmasq`, `grub-mknetdir`, `NetworkManager`,
-`nftables`, `iptables`, `polkit`, `pkexec`, `modinfo`, and the matching ASIX
-module. These programs are already present on the current host.
+```text
+dnsmasq DHCP/TFTP
+Mihomo policy route / nftables rules
+osx64/.pxe-control/requests
+```
+
+`devnet publish` and `devnet use` drop an explicit request file into that
+directory.  The controller picks it up, runs the operation as the checkout
+owner and writes `/run/osx64-8570p/result`.  They do not create extra
+systemd units, do not need a new approval, and do not write `/var/lib` from
+the agent workspace.
+
+The previous split layout (`osx64-8570p-pxe.service`,
+`osx64-8570p-router.service`, `osx64-pxe-publish@.service`) is history only.
+The next `devnet bootstrap` removes those live units and installs the
+controller.
+
+## One-time privileged setup
+
+Connect the USB Ethernet adapter and serial bridge, then from the desktop:
+
+```sh
+cd /home/jerry/Develop/osdev/osx64
+./host/8570p/devnet bootstrap
+```
+
+One authorization installs:
+
+- current-kernel `ax_usb_nic` and `/usr/local/libexec/osx64-8570p/`;
+- the single `osx64-8570p.service` controller;
+- serial udev rule and `/dev/ttyUSB0` fallback;
+- the scoped polkit rule for controlling the controller.
+
+It enables and starts the controller.  It does **not** install a timer and it
+does **not** publish automatically.  After this migration the controller is
+run directly from `host/8570p/control.sh`; ordinary controller changes only
+need `systemctl restart osx64-8570p.service`.  Only unit or polkit changes
+need another bootstrap.
+
+## Explicit PXE releases
+
+Publishing is always an explicit version selection.  There is no background
+process that replaces the active kernel or user bundle.
+
+```sh
+./host/8570p/devnet publish                 # current tree, generated id
+./host/8570p/devnet publish my-release      # choose an id
+./host/8570p/devnet list                    # list active + stored
+./host/8570p/devnet use my-release          # activate an older release
+./host/8570p/devnet delete old-release      # delete an inactive release
+./host/8570p/devnet cleanup                 # reset stale split units
+```
+
+`delete` refuses the currently active release; switch with `use` first and
+then remove the old one.  The `list` output marks the active release with
+`*`.
+
+`publish` sends a request to the controller.  The root controller runs
+`publish-pxe.sh` as the checkout owner, builds the current tree, stores the
+complete payload in:
+
+```text
+/var/lib/tftp/osx64/releases/<release>/
+```
+
+then atomically switches:
+
+```text
+kernel.elf
+user-update.tar
+boot/grub/grub.cfg
+CURRENT
+```
+
+Older releases are retained until explicitly deleted.  `use` only copies the
+selected stored payload back to the TFTP root; it does not rebuild anything.
+`delete` removes one inactive release directory; it refuses the active release.
+
+`stage` only builds into the local staging directory and does not activate:
+
+```sh
+./host/8570p/devnet stage
+```
+
+## Service commands
+
+```sh
+./host/8570p/devnet pxe       # start the controller (PXE + router)
+./host/8570p/devnet up        # same
+./host/8570p/devnet down      # stop controller, PXE and router
+./host/8570p/devnet status    # unit state + CURRENT release
+```
+
+The controller is enabled at boot.  It needs NetworkManager and the Mihomo TUN
+for the router part; if Mihomo is absent, PXE still runs and the router failure
+is logged.
+
+Logs:
+
+```sh
+journalctl -u osx64-8570p.service -b
+cat /run/osx64-8570p/operation.log
+```
+
+## Network and routing
+
+The PXE interface is `enp0s13f0u1u4`.  dnsmasq binds only that interface and
+serves:
+
+```text
+DHCP range:   192.168.77.100-120
+Fixed target: 192.168.77.103
+Gateway/DNS:  192.168.77.1
+TFTP root:    /var/lib/tftp/osx64
+GRUB core:    boot/grub/i386-pc/core.0
+```
+
+`network.sh` adds this policy route for the target:
+
+```text
+ip rule add from 192.168.77.103 lookup 2022 priority 1000
+```
+
+Mihomo owns table `2022`.  `router.nft` adds target-only forwarding/NAT.
+Stopping the controller removes the policy rule, nftables table and iptables
+rules; DHCP/TFTP stop with it.
+
+## Serial and SSH
+
+Preferred control path while `/dev/ttyUSB0` is missing:
+
+```sh
+ssh root@192.168.77.103
+```
+
+The shell does not accept a remote command request in this build; use an
+interactive PTY.  A non-login test can be driven with:
+
+```sh
+ssh -F /dev/null -tt -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null root@192.168.77.103
+```
+
+Once bootstrap has created the node:
+
+```text
+/dev/ttyUSB0
+/dev/osx64-serial
+```
+
+mode `0666`, 115200 8N1.
+
+## Target PXE boot
+
+Use Legacy/BIOS PXE, not UEFI PXE.  GRUB loads `core.0`, then the active
+`grub.cfg`, then `kernel.elf` and `user-update.tar`.
+
+The first menu entry uses the RAM user bundle (`user=module`); the second uses
+the installed disk userspace.  The selected SYSTEM partition must match
+`PXE_ROOT_UUID` in `pxe/8570p.env`.
+
+The target user bundle is currently about 54 MiB.  The kernel limit is 96 MiB
+(`USER_BUNDLE_MAX_BYTES`); do not reduce it back to 16 MiB or the bundle is
+rejected as invalid.
+
+## Systemd snapshot
+
+An exact installed-unit snapshot is under `systemd/`:
+
+```text
+systemd/osx64-8570p.service
+systemd/history/osx64-8570p-pxe.service
+systemd/history/osx64-8570p-router.service
+systemd/history/osx64-pxe-publish@.service
+systemd/dnsmasq.conf.installed
+systemd/49-osx64-8570p.rules.installed
+systemd/SHA256SUMS
+systemd/STATE.txt
+```
+
+See `systemd/README.md`.  The single controller source is
+`host/8570p/osx64-8570p.service`; the installed split units are retained in
+`history/` for audit.  The live files remain under `/etc/systemd/system`.
+
+## Recent terminal fixes
+
+```text
+clear:      ESC[H ESC[2J ESC[3J (visible screen + scrollback)
+readline:   left/right/home/end move the cursor directly; insert/delete/
+            Ctrl+K/Ctrl+U/Ctrl+D edit in place with ICH/DCH; history replaces
+            the line in place.  Boundary backspace/delete are no-ops.  After
+            the initial prompt there is no full redraw path.
+```
+
+The screen emulator also implements `ESC 7/8` and `CSI s/u`.
+
+## Recovery
+
+If the controller route is broken, the manual fallback is still available:
+
+```sh
+pkexec bash host/8570p/manual-pxe.sh
+```
+
+It serves the local staging directory directly and bypasses the version catalog.
+`manual-pxe.sh` is only a rescue path.
+
+## Host requirements
+
+`dnsmasq`, `grub-mknetdir`, `NetworkManager`, `nftables`, `iptables`, `polkit`,
+`pkexec`, `runuser`, `modinfo`, and an ASIX module built for the running
+kernel.  The module is kept at
+`../notes/net/driver/ax_usb_nic-$(uname -r).ko`; a kernel upgrade requires
+rebuilding it and rerunning `devnet bootstrap`.

@@ -7,6 +7,8 @@
 #include "mm/mm.h"
 #include "machine/uart.h"
 #include "user_boot.h"
+#include "lib/timer.h"
+#include "lib/string.h"
 
 extern bool tty_ready;
 extern bool boot_log_copy;
@@ -19,6 +21,9 @@ _Static_assert(PTY_COUNT >= LOCAL_PTY_COUNT,
                "local displays and COM1 need dedicated PTYs");
 _Static_assert(PTY_LOCAL_COUNT == LOCAL_PTY_COUNT,
                "dynamic PTYs must start after every local terminal");
+
+
+#include "console/keymap.h"
 
 static void sh_runner(void *arg);
 
@@ -61,42 +66,28 @@ void display_server(UNUSED void *arg)
             int j = 0;
             for (int i = 0; i < kbd_len; i++) {
                 keycode_t code = kbd_buf[i];
-                uint8_t key = code & 0xFF;
-                uint16_t mod = code & 0xFF00;
+                uint8_t key = code & 0xff;
+                uint16_t mod = code & 0xff00;
 
-                // 检测 Alt+Fn 切换终端
-                if (mod & MOD_ALT) {
-                    int new_tty = -1;
-                    if (key >= KEY_F1 && key <= KEY_F8) {
-                        new_tty = key - KEY_F1;
-                    }
-                    if (new_tty >= 0 && new_tty < MAX_TTYS && master_fds[new_tty] >= 0) {
-                        if (new_tty != __atomic_load_n(&current_tty, __ATOMIC_ACQUIRE)) {
-                            screen_switch(new_tty);  // 切换屏幕显示
-                        }
-                        break;
-                    }
-                    continue;  // 切换键不写入 pty
+                /* Alt+F1..F8 is a local terminal switch, never input. */
+                if ((mod & MOD_ALT) && key >= KEY_F1 && key <= KEY_F8) {
+                    int new_tty = key - KEY_F1;
+                    if (new_tty >= 0 && new_tty < MAX_TTYS &&
+                        master_fds[new_tty] >= 0 &&
+                        new_tty != __atomic_load_n(&current_tty,
+                                                   __ATOMIC_ACQUIRE))
+                        screen_switch(new_tty);
+                    continue;
                 }
 
-                // 普通 ASCII 字符（无修饰标志）
-                if ((mod & MOD_CTRL) && !(mod & MOD_ALT) &&
-                    (key == 'c' || key == 'C' ||
-                     key == 'd' || key == 'D')) {
-                    io_buf[j++] = (key == 'c' || key == 'C') ? 3 : 4;
-                } else if (key < 0x80 && !(code >> 8)) {
-                    io_buf[j++] = (char)key;
-                } else if (!(mod & (MOD_CTRL | MOD_ALT | MOD_SHIFT)) &&
-                           (key == KEY_UP || key == KEY_DOWN ||
-                            key == KEY_LEFT || key == KEY_RIGHT) &&
-                           j + 3 < KEYBOARD_BUFFER_SIZE) {
-                    io_buf[j++] = 0x1b;
-                    io_buf[j++] = '[';
-                    io_buf[j++] = key == KEY_UP ? 'A' :
-                                  key == KEY_DOWN ? 'B' :
-                                  key == KEY_RIGHT ? 'C' : 'D';
-                }
-                // 其他特殊键暂不处理
+                char seq[8];
+                size_t seq_len = keymap_encode(code, seq, sizeof(seq));
+                if (!seq_len)
+                    continue;
+                if (j + (int)seq_len > KEYBOARD_BUFFER_SIZE - 1)
+                    break;
+                memcpy(io_buf + j, seq, seq_len);
+                j += (int)seq_len;
             }
             if (j > 0) {
                 int active_tty = __atomic_load_n(&current_tty, __ATOMIC_ACQUIRE);
@@ -134,7 +125,8 @@ void display_server(UNUSED void *arg)
                 }
             }
         }
-        sys_yield();
+        /* Keyboard and PTY output are sampled; sleep between scans. */
+        (void)sys_sleep_ms(5);
     }
 }
 
@@ -164,12 +156,12 @@ static void sh_start(char *std_name){
     if (fd > 2){
         sys_close(fd);
     }
-    char *argv[] = {NULL};
     const char *root = boot_user_root();
     char path[64];
     char os_root_env[64];
     char *envp[] = {os_root_env, NULL};
     sprintf(path, "%s/bin/bash", sizeof(path), root);
+    char *argv[] = {path, NULL};
     sprintf(os_root_env, "OS_ROOT=%s", sizeof(os_root_env), root);
     int ret = sys_execve(path, argv, envp);
     wb_printf("sys_execve %s failed: %d\n", path, ret);

@@ -7,6 +7,7 @@
 #include "view/view.h"
 #include "user_boot.h"
 #include "net/net.h"
+#include "machine/debug.h"
 
 #define ROOT_UUID_LENGTH 36
 #define CMDLINE_MAX_LENGTH 4096
@@ -59,6 +60,36 @@ static bool extract_ipv4_option(const char *cmdline, size_t length,
                 return false;
             *value = (octets[0] << 24) | (octets[1] << 16) |
                      (octets[2] << 8) | octets[3];
+        }
+        start = end;
+    }
+    return true;
+}
+
+
+static bool extract_debug_core(const char *cmdline, size_t length)
+{
+    static const char prefix[] = "debug.core=";
+    const size_t prefix_length = sizeof(prefix) - 1;
+    bool found = false;
+    for (size_t start = 0; start < length;) {
+        while (start < length && is_separator(cmdline[start])) start++;
+        size_t end = start;
+        while (end < length && !is_separator(cmdline[end])) end++;
+        if (end - start >= prefix_length &&
+            token_starts_with(cmdline + start, prefix, prefix_length)) {
+            if (found) return false;
+            found = true;
+            if (end == start + prefix_length) return false;
+            uint64_t value = 0;
+            for (size_t at = start + prefix_length; at < end; at++) {
+                char ch = cmdline[at];
+                if (ch < '0' || ch > '9') return false;
+                value = value * 10 + (uint64_t)(ch - '0');
+                if (value > UINT32_MAX) return false;
+            }
+            debug_cpu_id = (uint32_t)value;
+            debug_core_enabled = value != 0;
         }
         start = end;
     }
@@ -163,6 +194,7 @@ void parse_cmd_line(MULTIBOOT_INFO *info) {
     uint32_t net_ip, net_mask, net_gateway;
     bool has_ip, has_mask, has_gateway;
     if (length == limit || !parse_user_source(cmdline, length) ||
+        !extract_debug_core(cmdline, length) ||
         !extract_ipv4_option(cmdline, length, "net.ip=", 7,
                              &net_ip, &has_ip) ||
         !extract_ipv4_option(cmdline, length, "net.mask=", 9,
@@ -171,7 +203,7 @@ void parse_cmd_line(MULTIBOOT_INFO *info) {
                              &net_gateway, &has_gateway) ||
         !extract_root_uuid(cmdline, length, rootuuid, sizeof(rootuuid)) ||
         (!has_ip && (has_mask || has_gateway))) {
-        wb_printf("[ PANIC ] invalid root=UUID, user=, or net.* option\n");
+        wb_printf("[ PANIC ] invalid root=UUID, user=, debug.core, or net.* option\n");
         halt();
     }
     if (net_ip && !has_mask) net_mask = 0xffffff00U;

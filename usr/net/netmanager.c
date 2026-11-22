@@ -167,8 +167,8 @@ static int launch_dhcp(const policy_t *policy)
     ip_text(dns, sizeof(dns), policy->ipv4.dns);
     int pid = fork();
     if (pid != 0) return pid;
-    char *args[] = {"--managed", NULL, NULL};
-    if (policy->fields & 16) args[1] = dns;
+    char *args[] = {path, "--managed", NULL, NULL};
+    if (policy->fields & 16) args[2] = dns;
     char *env[] = {NULL};
     execve(path, args, env);
     exit(127);

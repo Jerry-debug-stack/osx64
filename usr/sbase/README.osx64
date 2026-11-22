@@ -1,0 +1,64 @@
+sbase source: https://git.suckless.org/sbase
+Pinned commit: c546c3a5724c81cee9a11d816a38ccdf17472129
+
+This port builds sbase tools directly against newlib and the vendored
+sbase libutil/libutf helpers.  The path-oriented tools use the osx64 VFS
+`*at` family; libutil/cp.c, libutil/rm.c, and libutil/recurse.c are now
+vendored as well.
+
+Current tool set includes:
+
+    basename cal cat chgrp chmod chown chroot cksum cmp cols comm cp cut
+    date dc dd dirname du echo ed env expand expr false find fold getconf
+    grep head hostname join kill link ln logname ls md5sum mkdir mkfifo
+    mknod mktemp mv nl nohup
+    od paste pathchk printenv printf pwd readlink rev rm rmdir sed seq
+    sha1sum sha224sum sha256sum sha384sum sha512-224sum sha512-256sum
+    setsid sha512sum sleep sort split sponge strings sync tail tee test time
+    touch tr true tsort tty uname unexpand uniq unlink uudecode uuencode wc
+    which whoami xargs xinstall yes
+
+Root-only policy:
+
+- uid/gid are always 0;
+- chown/chgrp accept only 0 or -1;
+- unknown user/group names and non-root numeric IDs fail;
+- ls -l displays root/root;
+- no permission enforcement between processes.
+
+Deferred or intentionally unsupported:
+
+- tar and cp -a device/socket special files (FIFO is supported);
+- mknod character/block devices (FIFO creation is supported);
+- flock;
+- bc/cron/tftp/logger;
+- getconf values beyond the sysconf/pathconf subset in syscalls.c.
+
+FIFO / named pipe support:
+
+- mkfifo and mknod -p create S_IFIFO inodes on ramfs and ext2;
+- FIFO open uses the same blocking rendezvous rules as POSIX;
+- read/write reuse the anonymous pipe buffer and support O_NONBLOCK;
+- unlink removes the name while open descriptors keep the pipe alive;
+- mknod device nodes remain unsupported and return ENOTSUP;
+- lseek on a FIFO returns ESPIPE.
+
+Local OS-specific adjustments:
+
+- libposix uses ASCII collation;
+- seq uses integer arithmetic because the newlib profile has no float printf;
+- time uses raw HPET CPU accounting, with syscall time attributed to sys and
+  fixed-point output; IRQ/exception time outside syscalls is not separately
+  attributed yet;
+- touch parses date fields locally (UTC);
+- setsid creates a new session and process group; no controlling-terminal
+  field is currently tracked;
+- chroot uses a per-process root dentry and confines absolute paths and "..";
+  it is root-only because the credential model has only uid 0;
+- nice/renice are compatibility interfaces until scheduler priorities exist;
+- newlib compat headers provide fnmatch/regex/ioctl/utsname/sysmacros and
+  the missing POSIX declarations.
+
+The native base implementations of the replaced tools have been removed;
+their sbase versions install to the same paths.  Programs are built with
+newlib_program and link the shared usr/sbase/vendor/libsbase.a archive.

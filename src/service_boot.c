@@ -17,7 +17,7 @@ static void service_child(UNUSED void *arg)
     for (int i = 0; i < 3; i++)
         if (sys_dup2(fd, i) < 0) sys_exit(1);
     if (fd > 2) sys_close(fd);
-    char *argv[] = {NULL};
+    char *argv[] = {path, NULL};
     char *envp[] = {os_root_env, NULL};
     int ret = sys_execve(path, argv, envp);
     wb_printf("[SERVICE] could not start %s (%d)\n", path, ret);

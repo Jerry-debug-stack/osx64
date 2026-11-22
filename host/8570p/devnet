@@ -4,51 +4,109 @@ set -euo pipefail
 base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$base/../.." && pwd)
 source "$repo/pxe/8570p.env"
-pxe_unit=osx64-8570p-pxe.service
-router_unit=osx64-8570p-router.service
+service=osx64-8570p.service
+control_dir=$repo/.pxe-control
+requests=$control_dir/requests
+result=$control_dir/result
+stage_dir=${PXE_STAGE_DIR:-"$repo/../.pxe-stage"}
 
 stage() {
-    mkdir -p -- "$PXE_DIR"
-    if [[ ! -s $PXE_DIR/boot/grub/i386-pc/core.0 ]]; then
-        grub-mknetdir --net-directory="$PXE_DIR"
+    mkdir -p -- "$stage_dir"
+    if [[ ! -s $stage_dir/boot/grub/i386-pc/core.0 ]]; then
+        grub-mknetdir --net-directory="$stage_dir"
     fi
-    make -C "$repo" -j4 pxe-stage
+    make -C "$repo" -j4 pxe-stage PXE_DIR="$stage_dir"
 }
 
-check_legacy() {
-    if ! systemctl is-active --quiet "$pxe_unit" &&
-       pgrep -a -x dnsmasq | grep -Eq 'dnsmasq\.conf|dnsmasq-router\.conf'; then
-        echo 'An unmanaged dnsmasq is running. Stop the old PXE helper before starting the systemd unit.' >&2
-        exit 1
-    fi
+wait_for_controller() {
+    for _ in $(seq 1 50); do
+        [[ -d $requests ]] && return 0
+        sleep 0.1
+    done
+    echo 'osx64 controller is not ready; run devnet bootstrap or devnet up first.' >&2
+    exit 1
+}
+
+request() {
+    local action=$1 release=$2 token status
+    wait_for_controller
+    token="$$-$(date +%s%N)"
+    tmp=$requests/.$token.tmp
+    printf '%s %s %s\n' "$action" "$release" "$token" > "$tmp"
+    chmod 0666 "$tmp"
+    mv -f -- "$tmp" "$requests/$token.req"
+    for _ in $(seq 1 600); do
+        if [[ -r $result ]] && read -r got status < "$result" && [[ $got == "$token" ]]; then
+            if [[ $status == ok ]]; then
+                echo "$action $release: ok"
+                return 0
+            fi
+            case $status in
+                current) echo "$action $release: refused (active release); use another release first" >&2 ;;
+                missing) echo "$action $release: not found" >&2 ;;
+                *) echo "$action $release: failed (see journalctl / run/osx64-8570p/operation.log)" >&2 ;;
+            esac
+            return 1
+        fi
+        sleep 0.1
+    done
+    echo "$action $release: timed out" >&2
+    return 1
+}
+
+current_release() {
+    cat "$PXE_DIR/CURRENT" 2>/dev/null || echo '(none)'
 }
 
 case ${1:-} in
     stage) stage ;;
-    pxe)
-        check_legacy
-        stage
-        systemctl start "$pxe_unit"
+    publish)
+        [[ $# -le 2 ]] || { echo 'usage: devnet publish [RELEASE]' >&2; exit 2; }
+        release=${2:-$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null || echo local)-$(date +%Y%m%d-%H%M%S)}
+        [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $release != *..* ]] || { echo "Invalid release id: $release" >&2; exit 2; }
+        request publish "$release"
         ;;
-    up)
-        check_legacy
-        stage
-        systemctl start "$pxe_unit"
-        systemctl start "$router_unit"
+    use)
+        [[ $# -eq 2 ]] || { echo 'usage: devnet use RELEASE' >&2; exit 2; }
+        request use "$2"
+        ;;
+    list|releases)
+        if [[ -d $PXE_DIR/releases ]]; then
+            current=$(current_release)
+            printf 'current: %s\n' "$current"
+            for dir in "$PXE_DIR"/releases/*; do
+                [[ -d $dir ]] || continue
+                id=$(basename "$dir")
+                marker=' '
+                [[ $id == "$current" ]] && marker='*'
+                printf '%s %s\n' "$marker" "$id"
+            done
+        else
+            echo 'No published releases.'
+        fi
+        ;;
+    delete)
+        [[ $# -eq 2 ]] || { echo 'usage: devnet delete RELEASE' >&2; exit 2; }
+        [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $2 != *..* ]] || {
+            echo "Invalid release id: $2" >&2; exit 2;
+        }
+        request delete "$2"
+        ;;
+    cleanup)
+        request cleanup-old old
+        ;;
+    pxe|up)
+        systemctl start "$service"
         ;;
     down)
-        systemctl stop "$router_unit"
-        systemctl stop "$pxe_unit"
+        systemctl stop "$service"
         ;;
     status)
-        systemctl --no-pager --plain status "$pxe_unit" "$router_unit"
+        systemctl --no-pager --plain status "$service"
+        printf 'current PXE release: '; current_release
         ;;
-    install)
+    install|bootstrap)
         pkexec bash "$base/install.sh" "$(id -un)" "${2:-$repo/../notes/net/driver/ax_usb_nic-$(uname -r).ko}"
         ;;
-    adopt)
-        stage
-        pkexec /usr/local/libexec/osx64-8570p/adopt.sh
-        ;;
-    *) echo "usage: $0 install [ASIX_MODULE]|adopt|stage|pxe|up|down|status" >&2; exit 2 ;;
+    *) echo "usage: $0 install|bootstrap [ASIX_MODULE]|publish [RELEASE]|use RELEASE|list|delete RELEASE|cleanup|stage|pxe|up|down|status" >&2; exit 2 ;;
 esac

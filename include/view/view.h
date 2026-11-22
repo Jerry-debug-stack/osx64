@@ -17,6 +17,9 @@ typedef struct {
     uint32_t stride_pixels; // 一行在缓冲区中占用的像素数
     uint16_t disp_c_x;       // 当前字符列
     uint16_t disp_c_y;       // 当前字符行
+    uint16_t saved_c_x;      // ESC 7 / CSI s saved cursor
+    uint16_t saved_c_y;
+    bool saved_cursor_valid;
     uint32_t disp_position;  // 像素偏移（对应显存中的位置）
     uint16_t csi_param[2];
     uint8_t csi_state;       // 0: text, 1: ESC, 2: CSI, 3: discard CSI
@@ -33,6 +36,7 @@ void color_print(const char* str, uint32_t color_back, uint32_t color_fore);
 uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore, ...);
 uint32_t wb_printf(const char *fmt,...);
 uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...);
+void panic(const char *fmt, ...) __attribute__((noreturn));
 void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t color_fore);
 void screen_switch(int idx);
 void sync_screen(void);

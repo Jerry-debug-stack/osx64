@@ -1,0 +1,6 @@
+current_unit=osx64-8570p.service
+current_source=host/8570p/osx64-8570p.service
+historical_units=history/osx64-8570p-pxe.service,history/osx64-8570p-router.service,history/osx64-8570p-publish@.service
+historical_captured=2026-11-22T05:29:00-08:00
+controller_control=host/8570p/control.sh
+controller_requests=osx64/.pxe-control/requests

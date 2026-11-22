@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include "lib/io.h"
 #include "lib/atomic.h"
+#include "lib/timer.h"
 #include "lib/safelist.h"
 #include "machine/cmos.h"
 #include "machine/acpi.h"
@@ -54,10 +55,8 @@ typedef struct rtc_time {
 } rtc_time_t;
 
 static spinlock_t cmos_lock;
-/* One counter keeps the whole wall-clock time in timer ticks. */
-atomic_64_t wall_clock_ticks;
-/* Network adjustment affects displayed/file times, never hardware deadlines. */
-atomic_64_t wall_clock_adjustment_ticks;
+/* Realtime = HPET monotonic time + this signed nanosecond offset. */
+atomic_64_t wall_clock_offset_ns;
 
 static void cmos_decode_rtc(rtc_time_t *time, uint8_t second, uint8_t minute,
                             uint8_t hour, uint8_t day, uint8_t month,
@@ -216,7 +215,7 @@ int cmos_write_epoch_seconds(uint64_t seconds)
     if (rtc_timestamp_to_time(seconds, &tm)) return -2;
     uint8_t century_index = cmos_century_register();
     uint8_t intr = io_cli();
-    spin_lock(&cmos_lock);
+    spin_lock_preempt(&cmos_lock);
     if (cmos_wait_ready()) goto fail;
     uint8_t control = cmos_read_register(0x0b);
     if (control & 0x80) goto fail;
@@ -253,13 +252,13 @@ int cmos_write_epoch_seconds(uint64_t seconds)
     cmos_write_register(0x0b, control);
     rtc_time_t observed;
     int result = cmos_read_rtc(&observed);
-    spin_unlock(&cmos_lock);
+    spin_unlock_preempt(&cmos_lock);
     io_set_intr(intr);
     if (result) return -1;
     uint64_t actual = rtc_time_to_timestamp(&observed);
     return actual >= seconds && actual - seconds <= 2 ? 0 : -1;
 fail:
-    spin_unlock(&cmos_lock);
+    spin_unlock_preempt(&cmos_lock);
     io_set_intr(intr);
     return -1;
 }
@@ -269,9 +268,9 @@ int cmos_read_epoch_seconds(uint64_t *seconds)
     if (!seconds) return -1;
     rtc_time_t snapshot;
     uint8_t intr = io_cli();
-    spin_lock(&cmos_lock);
+    spin_lock_preempt(&cmos_lock);
     int result = cmos_read_rtc(&snapshot);
-    spin_unlock(&cmos_lock);
+    spin_unlock_preempt(&cmos_lock);
     io_set_intr(intr);
     if (!result) *seconds = rtc_time_to_timestamp(&snapshot);
     return result;
@@ -286,7 +285,9 @@ void real_time_init(void){
         seconds = 946684800ULL; /* 2000-01-01 until network time sync. */
         wb_printf("[ WARN  ] CMOS time unavailable; using 2000-01-01 UTC\n");
     }
-    atomic_64_set(&wall_clock_ticks, seconds * CLOCK_FREQ);
-    atomic_64_set(&wall_clock_adjustment_ticks, 0);
+    uint64_t epoch_ns = seconds * 1000000000ULL;
+    uint64_t mono_ns = hpet_time_ns();
+    atomic_64_set(&wall_clock_offset_ns,
+                  (uint64_t)((int64_t)(epoch_ns - mono_ns)));
     io_set_intr(intr);
 }

@@ -8,6 +8,8 @@ wan=Mihomo
 client=192.168.77.103
 profile=osx64-8570p-lab
 table=osx64_8570p_router
+route_table=2022
+route_priority=1000
 outbound=( -i "$lan" -o "$wan" -s "$client" -j ACCEPT )
 returning=( -i "$wan" -o "$lan" -d "$client"
             -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT )
@@ -43,7 +45,13 @@ router_check() {
     nft -c -f "$base/router.nft"
 }
 
+route_off() {
+    ip rule del from "$client" lookup "$route_table" priority "$route_priority" \
+        2>/dev/null || true
+}
+
 router_off() {
+    route_off
     if iptables -C FORWARD "${returning[@]}" 2>/dev/null; then
         iptables -D FORWARD "${returning[@]}"
     fi
@@ -60,7 +68,15 @@ router_on() {
         echo "Existing $table table is not owned by this service; stop the old router first." >&2
         return 1
     fi
-    router_check
+    # Mihomo exposes its routes in table 2022, but its default rules do not
+    # select that table for the lab source address.
+    ip rule del from "$client" lookup "$route_table" priority "$route_priority" \
+        2>/dev/null || true
+    ip rule add from "$client" lookup "$route_table" priority "$route_priority"
+    if ! router_check; then
+        route_off
+        return 1
+    fi
     if [[ $(< /proc/sys/net/ipv4/ip_forward) != 1 ]]; then
         sysctl -q -w net.ipv4.ip_forward=1
     fi

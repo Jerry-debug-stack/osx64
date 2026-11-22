@@ -23,6 +23,7 @@ struct line_discipline {
     char line_buf[LINE_MAX];         // 当前编辑行
     int line_pos;                    // 当前行长度
     bool line_overflow;              // 超长行丢弃至下一个换行
+    bool literal_next;               // VLNEXT: quote the next byte
     char *completed_lines[LINE_QUEUE_SIZE]; // 已完成行队列（指针）
     bool completed_eof[LINE_QUEUE_SIZE]; // EOF is a one-shot read event
     size_t completed_lengths[LINE_QUEUE_SIZE];
@@ -41,6 +42,8 @@ typedef struct pty_pair {
     int slave_ref;                   // 从设备打开计数
     uint64_t mode_version;
     int foreground_pgid;
+    uint16_t rows;
+    uint16_t columns;
     // master -> slave 缓冲区
     char m2s_buf[PTY_BUFSIZE];
     uint32_t m2s_head;
@@ -61,6 +64,7 @@ int pty_getindex(struct file *file);
 int pty_getattr(struct file *file, termios_t *settings);
 int pty_setattr(struct file *file, const termios_t *settings);
 int pty_getsize(struct file *file, tty_size_t *size);
+int pty_setsize(struct file *file, const tty_size_t *size);
 int pty_get_foreground(struct file *file);
 int pty_set_foreground(struct file *file, int pgid);
 void pty_restore_task_mode(struct pcb *task);

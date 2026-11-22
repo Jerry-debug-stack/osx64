@@ -2,6 +2,7 @@
 #include "uconst.h"
 #include "mem.h"
 #include "uprintf.h"
+#include "dirent_iter.h"
 #include "ustring.h"
 
 /* Paths passed to syscalls are bounded by USER_PATH_MAX_BYTES. Normalize
@@ -221,19 +222,11 @@ static int copy_entry(const char *src, const char *dst)
         return -1;
     }
 
-    _Alignas(dirent_t) char record[4096];
-    dirent_t *dir = (dirent_t *)record;
-    for (;;) {
-        int bytes = getdent(src_fd, dir, sizeof(record));
-        if (bytes <= 0) {
-            if (bytes < 0) {
-                dprintf(2, "cp: cannot read directory '%s' (%d)\n", src, bytes);
-                close(src_fd);
-                return -1;
-            }
-            break;
-        }
-        if (dir->d_reclen != bytes || !valid_entry_name(dir, bytes)) {
+    dirent_iter_t dir_iter;
+    dirent_iter_init(&dir_iter, src_fd);
+    dirent_t *dir;
+    while ((dir = dirent_iter_next(&dir_iter)) != NULL) {
+        if (!valid_entry_name(dir, dir->d_reclen)) {
             dprintf(2, "cp: invalid directory entry\n");
             close(src_fd);
             return -1;
@@ -257,6 +250,12 @@ static int copy_entry(const char *src, const char *dst)
             close(src_fd);
             return -1;
         }
+    }
+    if (dir_iter.error < 0) {
+        dprintf(2, "cp: cannot read directory '%s' (%d)\n",
+                src, dir_iter.error);
+        close(src_fd);
+        return -1;
     }
     close(src_fd);
     printf("cp: copied directory '%s' to '%s'\n", src, dst);

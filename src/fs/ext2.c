@@ -16,6 +16,11 @@ static int ext2_mkdir(struct inode *dir, struct dentry *dentry, int mode);
 static int ext2_rmdir(struct inode *dir, struct dentry *dentry);
 static int ext2_setattr(struct inode *inode, struct iattr *attr);
 static int ext2_unlink(struct inode *dir, struct dentry *dentry);
+static int ext2_link(struct inode *dir, struct inode *target, const char *name);
+static int ext2_symlink(struct inode *dir, struct dentry *dentry, const char *target);
+static int ext2_mknod(struct inode *dir, struct dentry *dentry, int mode,
+                      uint32_t rdev);
+static ssize_t ext2_readlink(struct inode *inode, char *buf, size_t size);
 static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct inode *new_dir, const char *new_name);
 
 static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t *ppos);
@@ -61,10 +66,14 @@ static struct inode_operations ext2_inode_ops = {
     .delete = ext2_delete,
     .lookup = ext2_lookup,
     .mkdir = ext2_mkdir,
+    .mknod = ext2_mknod,
     .rename = ext2_rename,
     .rmdir = ext2_rmdir,
     .setattr = ext2_setattr,
-    .unlink = ext2_unlink
+    .unlink = ext2_unlink,
+    .link = ext2_link,
+    .symlink = ext2_symlink,
+    .readlink = ext2_readlink
 };
 
 static struct file_operations ext2_file_ops = {
@@ -571,6 +580,162 @@ out_inode:
     return ret;
 }
 
+static int ext2_mknod(struct inode *dir, struct dentry *dentry, int mode,
+                      UNUSED uint32_t rdev)
+{
+    if (!dir || !dentry || (mode & S_IFMT) != S_IFIFO)
+        return OS_ERR_UNSUPPORTED;
+
+    struct super_block *sb = dir->sb;
+    int allocated_ino = ext2_alloc_inode(sb);
+    if (allocated_ino < 0)
+        return allocated_ino;
+    uint32_t ino = (uint32_t)allocated_ino;
+
+    struct ext2_inode ei;
+    memset(&ei, 0, sizeof(ei));
+    ei.i_mode = S_IFIFO | (mode & 07777);
+    ei.i_uid = 0;
+    ei.i_gid = 0;
+    ei.i_size = 0;
+    ei.i_atime = ei.i_ctime = ei.i_mtime = (uint32_t)get_time();
+    ei.i_links_count = 1;
+    ei.i_blocks = 0;
+    if (ext2_write_inode(sb, ino, &ei) < 0) {
+        ext2_free_inode(sb, ino);
+        return OS_ERR_IO;
+    }
+
+    inode_t *inode = ext2_create_VFS_inode(sb, &ei, ino);
+    if (!inode) {
+        ext2_free_inode(sb, ino);
+        return OS_ERR_NO_MEMORY;
+    }
+
+    int added = ext2_dir_add_entry(dir, dentry->name, ino, EXT2_FT_FIFO);
+    if (added < 0) {
+        inode_put(inode);
+        ext2_free_inode(sb, ino);
+        return added;
+    }
+    dentry->inode = inode;
+
+    struct ext2_inode *dir_ei = dir->private_data;
+    dir_ei->i_mtime = dir_ei->i_ctime = (uint32_t)get_time();
+    (void)ext2_write_inode(sb, dir->ino, dir_ei);
+    return 0;
+}
+
+static int ext2_symlink(struct inode *dir, struct dentry *dentry,
+                        const char *target)
+{
+    if (!dir || !dentry || !target || !target[0])
+        return OS_ERR_INVALID;
+    size_t length = strlen(target);
+    if (length > 60)
+        return OS_ERR_TOO_LARGE;
+    if (strlen(dentry->name) > MAX_NAME)
+        return OS_ERR_TOO_LARGE;
+
+    struct super_block *sb = dir->sb;
+    int allocated_ino = ext2_alloc_inode(sb);
+    if (allocated_ino < 0)
+        return allocated_ino;
+    uint32_t ino = (uint32_t)allocated_ino;
+
+    struct ext2_inode ei;
+    memset(&ei, 0, sizeof(ei));
+    ei.i_mode = S_IFLNK | 0777;
+    ei.i_uid = 0;
+    ei.i_gid = 0;
+    ei.i_size = (uint32_t)length;
+    ei.i_atime = ei.i_ctime = ei.i_mtime = (uint32_t)get_time();
+    ei.i_links_count = 1;
+    ei.i_blocks = 0;
+    memcpy(ei.i_block, target, length);
+
+    int written = ext2_write_inode(sb, ino, &ei);
+    if (written < 0) {
+        ext2_free_inode(sb, ino);
+        return written;
+    }
+
+    inode_t *inode = ext2_create_VFS_inode(sb, &ei, ino);
+    if (!inode) {
+        ext2_free_inode(sb, ino);
+        return OS_ERR_NO_MEMORY;
+    }
+
+    int added = ext2_dir_add_entry(dir, dentry->name, ino, EXT2_FT_SYMLINK);
+    if (added < 0) {
+        ext2_free_inode(sb, ino);
+        inode_put(inode);
+        return added;
+    }
+    dentry->inode = inode;
+
+    struct ext2_inode *dir_ei = dir->private_data;
+    dir_ei->i_mtime = (uint32_t)get_time();
+    (void)ext2_write_inode(sb, dir->ino, dir_ei);
+    return 0;
+}
+
+static ssize_t ext2_readlink(struct inode *inode, char *buf, size_t size)
+{
+    if (!inode || !buf || (inode->mode & S_IFMT) != S_IFLNK)
+        return OS_ERR_INVALID;
+    struct ext2_inode *ei = inode->private_data;
+    if (!ei || ei->i_blocks != 0)
+        return OS_ERR_UNSUPPORTED;
+    size_t length = ei->i_size;
+    if (length > 60)
+        return OS_ERR_BAD_FORMAT;
+    if (length > size)
+        length = size;
+    memcpy(buf, ei->i_block, length);
+    return (ssize_t)length;
+}
+
+static int ext2_link(struct inode *dir, struct inode *target, const char *name)
+{
+    if (!dir || !target || !name || !name[0])
+        return OS_ERR_INVALID;
+    if (dir->sb != target->sb)
+        return OS_ERR_CROSS_DEVICE;
+    if (S_ISDIR(target->mode))
+        return OS_ERR_NOT_PERMITTED;
+
+    struct ext2_inode *ei = target->private_data;
+    struct ext2_inode *dir_ei = dir->private_data;
+    if (!ei || !dir_ei)
+        return OS_ERR_BAD_FORMAT;
+    if (ei->i_links_count >= UINT16_MAX)
+        return OS_ERR_TOO_MANY_LINKS;
+
+    uint8_t file_type = S_ISLNK(target->mode) ? EXT2_FT_SYMLINK :
+                        EXT2_FT_REG_FILE;
+    int ret = ext2_dir_add_entry(dir, name, target->ino, file_type);
+    if (ret < 0)
+        return ret;
+
+    write_lock(&target->i_meta_lock);
+    ei->i_links_count++;
+    ei->i_ctime = (uint32_t)get_time();
+    int written = ext2_write_inode(target->sb, target->ino, ei);
+    if (written < 0) {
+        ei->i_links_count--;
+        write_unlock(&target->i_meta_lock);
+        uint8_t removed_type;
+        (void)ext2_dir_remove_entry(dir, name, target->ino, &removed_type);
+        return written;
+    }
+    write_unlock(&target->i_meta_lock);
+
+    dir_ei->i_mtime = (uint32_t)get_time();
+    (void)ext2_write_inode(dir->sb, dir->ino, dir_ei);
+    return 0;
+}
+
 static int ext2_unlink(struct inode *dir, struct dentry *dentry)
 {
     struct super_block *sb = dir->sb;
@@ -931,6 +1096,50 @@ out:
 
 static int ext2_setattr(struct inode *inode, struct iattr *attr)
 {
+    if (!(attr->ia_valid & (ATTR_SIZE | ATTR_MODE)))
+        return 0;
+
+    ext2_inode_t *ei = inode->private_data;
+    if (attr->ia_valid & ATTR_MODE) {
+        uint32_t old_mode = inode->mode;
+        uint32_t old_disk_mode = ei->i_mode;
+        uint32_t old_ctime = ei->i_ctime;
+        inode->mode = (inode->mode & S_IFMT) | (attr->ia_mode & 07777);
+        ei->i_mode = inode->mode;
+        ei->i_ctime = get_time();
+        int mode_ret = ext2_write_inode(inode->sb, inode->ino, ei);
+        if (mode_ret < 0) {
+            inode->mode = old_mode;
+            ei->i_mode = old_disk_mode;
+            ei->i_ctime = old_ctime;
+            return mode_ret;
+        }
+    }
+    if (attr->ia_valid & (ATTR_ATIME | ATTR_MTIME)) {
+        uint32_t old_atime = ei->i_atime;
+        uint32_t old_mtime = ei->i_mtime;
+        uint32_t old_ctime = ei->i_ctime;
+        if (attr->ia_valid & ATTR_ATIME) {
+            if (attr->ia_atime_sec < 0 ||
+                (uint64_t)attr->ia_atime_sec > UINT32_MAX)
+                return OS_ERR_INVALID;
+            ei->i_atime = (uint32_t)attr->ia_atime_sec;
+        }
+        if (attr->ia_valid & ATTR_MTIME) {
+            if (attr->ia_mtime_sec < 0 ||
+                (uint64_t)attr->ia_mtime_sec > UINT32_MAX)
+                return OS_ERR_INVALID;
+            ei->i_mtime = (uint32_t)attr->ia_mtime_sec;
+        }
+        ei->i_ctime = (uint32_t)get_time();
+        int time_ret = ext2_write_inode(inode->sb, inode->ino, ei);
+        if (time_ret < 0) {
+            ei->i_atime = old_atime;
+            ei->i_mtime = old_mtime;
+            ei->i_ctime = old_ctime;
+            return time_ret;
+        }
+    }
     if (!(attr->ia_valid & ATTR_SIZE))
         return 0;
 
@@ -948,7 +1157,6 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
     if ((uint64_t)new_size == old_size)
         return 0;
 
-    ext2_inode_t *ei = inode->private_data;
     if ((uint64_t)new_size < old_size &&
         ((uint64_t)new_size <= EXT2_NDIR_BLOCKS * fsi->block_size ||
          (!ei->i_block[EXT2_IND_BLOCK] &&

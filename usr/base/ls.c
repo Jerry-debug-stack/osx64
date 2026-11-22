@@ -2,6 +2,7 @@
 #include "uconst.h"
 #include "mem.h"
 #include "uprintf.h"
+#include "dirent_iter.h"
 #include "ustring.h"
 
 static int entry_name_valid(const dirent_t *entry, size_t capacity)
@@ -97,7 +98,6 @@ int main(char *argv[])
     }
 
     char *full = malloc(USER_PATH_MAX_BYTES);
-    _Alignas(dirent_t) char record[4096];
     if (!full) {
         close(fd);
         free(current);
@@ -105,17 +105,11 @@ int main(char *argv[])
     }
     size_t prefix = strlen(path);
     int status = 0;
-    for (;;) {
-        int bytes = getdent(fd, (dirent_t *)record, sizeof(record));
-        if (bytes <= 0) {
-            if (bytes < 0) {
-                dprintf(2, "ls: cannot read %s (%d)\n", path, bytes);
-                status = 1;
-            }
-            break;
-        }
-        dirent_t *entry = (dirent_t *)record;
-        if (entry->d_reclen != bytes || !entry_name_valid(entry, bytes)) {
+    dirent_iter_t dir_iter;
+    dirent_iter_init(&dir_iter, fd);
+    dirent_t *entry;
+    while ((entry = dirent_iter_next(&dir_iter)) != NULL) {
+        if (!entry_name_valid(entry, entry->d_reclen)) {
             status = 1;
             break;
         }
@@ -132,6 +126,10 @@ int main(char *argv[])
         memcpy(full + prefix + slash, name, length + 1);
         if (print_entry(full, name, detailed, entry->d_type == DT_DIR))
             status = 1;
+    }
+    if (dir_iter.error < 0) {
+        dprintf(2, "ls: cannot read %s (%d)\n", path, dir_iter.error);
+        status = 1;
     }
     if (!detailed) printf("\n");
     free(full);

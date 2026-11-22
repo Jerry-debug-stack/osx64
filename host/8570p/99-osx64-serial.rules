@@ -1,0 +1,2 @@
+# ATEN/Prolific USB serial bridge used for the 8570p console.
+ACTION=="add|change", SUBSYSTEM=="tty", ATTRS{idVendor}=="067b", ATTRS{idProduct}=="23a3", MODE="0666", SYMLINK+="osx64-serial"

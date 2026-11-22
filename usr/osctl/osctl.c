@@ -2,6 +2,7 @@
 #include "uconst.h"
 #include "uenv.h"
 #include "uprintf.h"
+#include "dirent_iter.h"
 #include "ustring.h"
 #include "release_select.h"
 #include "archive.h"
@@ -214,13 +215,12 @@ static int copy_tree(const char *source, const char *target, unsigned depth)
         close(fd);
         return -1;
     }
-    _Alignas(dirent_t) char record[4096];
-    dirent_t *de = (dirent_t *)record;
+    dirent_iter_t iterator;
+    dirent_iter_init(&iterator, fd);
     int result = 0;
-    for (;;) {
-        int bytes = getdent(fd, de, sizeof(record));
-        if (bytes <= 0) { if (bytes < 0) result = -1; break; }
-        if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+    dirent_t *de;
+    while ((de = dirent_iter_next(&iterator)) != NULL) {
+        if (!valid_entry(de, de->d_reclen)) {
             result = -1; break;
         }
         if (strcmp(de->d_name, ".") == 0 ||
@@ -235,6 +235,7 @@ static int copy_tree(const char *source, const char *target, unsigned depth)
             break;
         }
     }
+    if (iterator.error < 0) result = -1;
     close(fd);
     return result;
 }
@@ -257,17 +258,17 @@ static int next_id_from_store(const char *path, uint32_t *candidate)
 {
     int store = open(path, O_RDONLY | O_DIRECTORY, 0);
     if (store < 0) return 0;
-    _Alignas(dirent_t) char entry[4096];
-    dirent_t *de = (dirent_t *)entry;
-    for (;;) {
-        int bytes = getdent(store, de, sizeof(entry));
-        if (bytes <= 0) { if (bytes < 0) { close(store); return -1; } break; }
-        if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+    dirent_iter_t iterator;
+    dirent_iter_init(&iterator, store);
+    dirent_t *de;
+    while ((de = dirent_iter_next(&iterator)) != NULL) {
+        if (!valid_entry(de, de->d_reclen)) {
             close(store); return -1;
         }
         uint32_t number = id_number(de->d_name);
         if (number >= *candidate) *candidate = number + 1;
     }
+    if (iterator.error < 0) { close(store); return -1; }
     close(store);
     return 0;
 }
@@ -413,12 +414,11 @@ static int status_store(const char *store, const char *label)
 {
     int fd = open(store, O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) return 0;
-    _Alignas(dirent_t) char buffer[4096];
-    dirent_t *de = (dirent_t *)buffer;
-    for (;;) {
-        int bytes = getdent(fd, de, sizeof(buffer));
-        if (bytes <= 0) { if (bytes < 0) { close(fd); return -1; } break; }
-        if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+    dirent_iter_t iterator;
+    dirent_iter_init(&iterator, fd);
+    dirent_t *de;
+    while ((de = dirent_iter_next(&iterator)) != NULL) {
+        if (!valid_entry(de, de->d_reclen)) {
             close(fd); return -1;
         }
         if (release_id_valid(de->d_name) && de->d_name[0] == 'v') {
@@ -428,6 +428,7 @@ static int status_store(const char *store, const char *label)
                    "ready" : "incomplete");
         }
     }
+    if (iterator.error < 0) { close(fd); return -1; }
     close(fd);
     return 0;
 }
@@ -460,17 +461,17 @@ static int list_store(const char *store, const char *selected,
 {
     int fd = open(store, O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) return 0;
-    _Alignas(dirent_t) char buffer[4096];
-    dirent_t *de = (dirent_t *)buffer;
-    for (;;) {
-        int bytes = getdent(fd, de, sizeof(buffer));
-        if (bytes <= 0) { if (bytes < 0) { close(fd); return -1; } break; }
-        if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+    dirent_iter_t iterator;
+    dirent_iter_init(&iterator, fd);
+    dirent_t *de;
+    while ((de = dirent_iter_next(&iterator)) != NULL) {
+        if (!valid_entry(de, de->d_reclen)) {
             close(fd); return -1;
         }
         if (de->d_name[0] == 'v' && release_id_valid(de->d_name))
             list_entry(de->d_name, selected, running);
     }
+    if (iterator.error < 0) { close(fd); return -1; }
     close(fd);
     return 0;
 }
@@ -515,14 +516,13 @@ static int remove_tree(const char *path, unsigned depth)
     for (;;) {
         fd = open(path, O_RDONLY | O_DIRECTORY, 0);
         if (fd < 0) return -1;
-        _Alignas(dirent_t) char record[4096];
-        dirent_t *de = (dirent_t *)record;
+        dirent_iter_t iterator;
+        dirent_iter_init(&iterator, fd);
+        dirent_t *de;
         char child[256] = {0};
         int result = 0;
-        for (;;) {
-            int bytes = getdent(fd, de, sizeof(record));
-            if (bytes <= 0) { if (bytes < 0) result = -1; break; }
-            if (de->d_reclen != bytes || !valid_entry(de, bytes)) {
+        while ((de = dirent_iter_next(&iterator)) != NULL) {
+            if (!valid_entry(de, de->d_reclen)) {
                 result = -1; break;
             }
             if (strcmp(de->d_name, ".") == 0 ||
@@ -530,6 +530,7 @@ static int remove_tree(const char *path, unsigned depth)
             result = path_join(child, sizeof(child), path, de->d_name);
             break;
         }
+        if (iterator.error < 0) result = -1;
         close(fd);
         if (result != 0) return -1;
         if (!child[0]) return rmdir(path);

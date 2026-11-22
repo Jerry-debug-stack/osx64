@@ -11,7 +11,8 @@ _user_start:
     mov r12, rdi
     mov rdi, rsi
     call uenv_init
-    mov rdi, r12
+    ; Native main receives arguments after the executable name.
+    lea rdi, [r12 + 8]
     call main
     mov edi, eax
     call exit
