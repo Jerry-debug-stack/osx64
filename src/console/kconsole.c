@@ -9,6 +9,8 @@
 #include "user_boot.h"
 #include "lib/timer.h"
 #include "lib/string.h"
+#include "lib/wait_queue.h"
+#include "console/display.h"
 
 extern bool tty_ready;
 extern bool boot_log_copy;
@@ -26,9 +28,40 @@ _Static_assert(PTY_LOCAL_COUNT == LOCAL_PTY_COUNT,
 #include "console/keymap.h"
 
 static void sh_runner(void *arg);
+static wait_queue_t display_wq;
+static bool display_event;
+
+void display_notify(void)
+{
+    spin_lock(&display_wq.lock);
+    display_event = true;
+    spin_unlock(&display_wq.lock);
+    wake_up_all(&display_wq);
+}
+
+/* Wait for input/output or the serial/fallback deadline.  The cursor blink
+ * still runs from this loop; no delayed timer can target a stale TTY. */
+static void display_wait(void)
+{
+    uint64_t deadline = hpet_time_ns() + 50000000ULL;
+    for (;;) {
+        spin_lock(&display_wq.lock);
+        if (display_event) {
+            display_event = false;
+            spin_unlock(&display_wq.lock);
+            return;
+        }
+        if (hpet_time_ns() >= deadline) {
+            spin_unlock(&display_wq.lock);
+            return;
+        }
+        (void)wait_on_timeout_locked(&display_wq, deadline, false);
+    }
+}
 
 void display_server(UNUSED void *arg)
 {
+    init_wait_queue(&display_wq);
     int master_fds[LOCAL_PTY_COUNT];
     char name[32];
 
@@ -128,8 +161,7 @@ void display_server(UNUSED void *arg)
         /* Blink from the display loop, not from a queued timer: a TTY
          * switch can never deliver a late cursor update to the new screen. */
         screen_cursor_tick();
-        /* Keyboard and PTY output are sampled; sleep between scans. */
-        (void)sys_sleep_ms(5);
+        display_wait();
     }
 }
 

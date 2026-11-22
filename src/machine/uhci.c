@@ -1394,7 +1394,7 @@ void uhci_topology_thread(void)
             scanned = requested;
             usb_scan_finished(USB_SCAN_UHCI, scanned);
         }
-        (void)sys_sleep_ms(10);
+        (void)sys_sleep_ms(allow_attach ? 10 : 250);
     }
 }
 
@@ -2166,7 +2166,8 @@ void uhci_kernel_thread(void) {
             if (report_failure)
                 wb_printf("[ UHCI  ] controller failed; waiting for HCHalted before DMA reclaim\n");
         }
-        /* Poll frame completions without keeping a CPU runnable at idle. */
-        (void)sys_sleep_ms(1);
+        /* Poll an active transfer promptly, but do not wake an idle CPU
+         * every millisecond while no request is outstanding. */
+        (void)sys_sleep_ms(hc->active_req ? 5 : 20);
     }
 }

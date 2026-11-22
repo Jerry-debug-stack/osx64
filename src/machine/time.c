@@ -115,6 +115,12 @@ void arm_tsc_timer(CPU_ITEM *cpu)
     }
 
     uint64_t now_ns = hpet_time_ns();
+    /* Some platforms deliver TSC-deadline interrupts slightly before the
+     * programmed value.  Arming a deadline already in the past (or within
+     * 100us) would then produce a tight interrupt/rearm loop.  Delay such a
+     * wake by at most 100us; timer expiry remains otherwise unchanged. */
+    if (deadline_ns < now_ns + 100000ULL)
+        deadline_ns = now_ns + 100000ULL;
     uint64_t delta_ns = deadline_ns > now_ns ? deadline_ns - now_ns : 1;
     /* Do not multiply delta_ns * tsc_hz directly: a multi-second deadline
      * at ~3 GHz overflows before the division and can arm in the past. */
@@ -239,6 +245,8 @@ void timer_intr_soft(void){
     if (cpu->debug_core)
         return;
     bool lazy_wake = false;
+    if (cpu->armed_deadline_ns && now_ns < cpu->armed_deadline_ns)
+        __atomic_fetch_add(&cpu->timer_early_count, 1, __ATOMIC_RELAXED);
     spin_lock(&cpu->timer_list.lock);
     if (cpu->armed_deadline_ns && now_ns >= cpu->armed_deadline_ns) {
         lazy_wake = list_empty(&cpu->timer_list.list);
@@ -358,6 +366,9 @@ static inline uint32_t local_timer_timeout(CPU_ITEM *cpu, uint64_t now_ns,
             break;
         }
         list_del_init(next_list_item);
+        if ((unsigned)timer->timer_type < 8)
+            __atomic_fetch_add(&cpu->timer_type_count[timer->timer_type], 1,
+                               __ATOMIC_RELAXED);
         if (timer->timer_type == TIMER_TASK_PERIODIC ||
             timer->timer_type == TIMER_TASK_SING)
             list_del_init(&timer->in_task_item);
@@ -709,7 +720,8 @@ int sys_sleep_ns(uint64_t nanoseconds)
     item->timer.deadline_ns = now_ns + nanoseconds;
     item->timer.period_ns = 0;
     item->timer.timer_type = TIMER_SLEEP;
-    item->timer.task = NULL;
+    /* Diagnostic ownership only; TIMER_SLEEP expiry ignores task. */
+    item->timer.task = get_current();
     item->timer.signal = 0;
     INIT_LIST_HEAD(&item->timer.list_item);
     INIT_LIST_HEAD(&item->timer.in_task_item);

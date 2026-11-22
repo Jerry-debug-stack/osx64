@@ -52,6 +52,8 @@ typedef struct
     spin_list_head_t ready_list;
     uint64_t last_load_balance_ns;
     uint64_t armed_deadline_ns;
+    uint64_t timer_type_count[8];
+    uint64_t timer_early_count;
     spin_list_head_t timer_list;
     uint8_t need_yield;
     uint8_t debug_core;

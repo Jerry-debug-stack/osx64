@@ -6,6 +6,7 @@
 #include "machine/cpu.h"
 #include "lib/io.h"
 #include "view/view.h"
+#include "console/display.h"
 #include <stdint.h>
 
 kbd_status_t *kbd_status;
@@ -261,6 +262,7 @@ static void keyboard_handler_soft(void)
                        1, __ATOMIC_RELAXED);
     uint8_t scancode = io_inbyte(0x60);          // 读取键盘数据端口
     handle_scancode(scancode);
+    display_notify();
     set_EOI();
 }
 

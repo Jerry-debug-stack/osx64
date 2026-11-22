@@ -1,6 +1,7 @@
 #include "const.h"
 #include "fs/fs.h"
 #include "fs/pty.h"
+#include "console/display.h"
 #include "fs/devfs.h"
 #include "fs/fcntl.h"
 #include "mm/mm.h"
@@ -126,6 +127,7 @@ static bool pty_output_put_locked(pty_pair_t *pair, char c)
         pair->s2m_head = next;
     }
     pair->s2m_previous_cr = c == '\r';
+    display_notify();
     return true;
 }
 

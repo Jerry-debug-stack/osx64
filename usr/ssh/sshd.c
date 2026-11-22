@@ -134,7 +134,7 @@ static int handle_connection(int fd)
                 break;
             }
         }
-        if (sleep_ms(5) < 0) return -1;
+        if (sleep_ms(20) < 0) return -1;
     }
 }
 

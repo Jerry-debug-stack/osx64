@@ -130,7 +130,7 @@ int ssh_poll(struct pollfd *fds, unsigned long count, int timeout_ms)
         if (ready || timeout_ms == 0) return ready;
         if (timeout_ms > 0 && elapsed >= (uint32_t)timeout_ms) return 0;
         uint32_t pause = timeout_ms < 0 ? 10 : (uint32_t)timeout_ms - elapsed;
-        if (pause > 10) pause = 10;
+        if (pause > 50) pause = 50;
         if (sleep_ms(pause) < 0) { errno = EINTR; return -1; }
         elapsed += pause;
     }

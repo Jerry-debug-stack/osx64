@@ -17,6 +17,7 @@ typedef struct sysfs_attr {
     char text[64];
     block_device_t *state_device;
     uint8_t cpu_irq_stats;
+    uint8_t cpu_timer_stats;
     uint8_t cpu_id;
     uint8_t memory_free;
     uint8_t clock_kind; /* 1: software wall clock, 2: hardware RTC, 3: RTC sync trigger */
@@ -92,6 +93,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     uint64_t pos = (uint64_t)*ppos;
     char state_text[2];
     char irq_text[768];
+    char timer_text[512];
     char memory_text[32];
     char clock_text[32];
     const char *text = attr->text;
@@ -119,6 +121,60 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
         }
         text_size = sprintf(clock_text, "%lu\n", sizeof(clock_text), seconds);
         text = clock_text;
+    } else if (attr->cpu_timer_stats) {
+        if (attr->cpu_id >= cpus->total_num)
+            return OS_ERR_BAD_FORMAT;
+        CPU_ITEM *cpu = &cpus->items[attr->cpu_id];
+        uint64_t now = hpet_time_ns();
+        uint64_t armed = __atomic_load_n(&cpu->armed_deadline_ns,
+                                          __ATOMIC_ACQUIRE);
+        int head_type = -1;
+        uint64_t head_deadline = 0, head_period = 0;
+        int head_pid = 0;
+        const char *head_name = "-";
+        spin_lock(&cpu->timer_list.lock);
+        if (cpu->timer_list.list.next != &cpu->timer_list.list) {
+            timer_t *head = container_of(cpu->timer_list.list.next,
+                                         timer_t, list_item);
+            head_type = (int)head->timer_type;
+            head_deadline = head->deadline_ns;
+            head_period = head->period_ns;
+            if (head->task) {
+                head_pid = head->task->pid;
+                head_name = head->task->name ? head->task->name : "?";
+            }
+        }
+        spin_unlock(&cpu->timer_list.lock);
+        pcb_t *current = __atomic_load_n(&cpu->now_running, __ATOMIC_ACQUIRE);
+        int current_pid = current ? current->pid : 0;
+        const char *current_name = current && current->name ?
+                                   current->name : "?";
+        int current_state = current ? (int)current->state : -1;
+        text_size = sprintf(timer_text,
+            "now_ns %lu\narmed_deadline_ns %lu\narmed_remaining_ns %ld\n"
+            "head_type %d\nhead_deadline_ns %lu\nhead_remaining_ns %ld\n"
+            "head_period_ns %lu\nhead_task_pid %d\nhead_task_name %s\n"
+            "current_pid %d\ncurrent_state %d\ncurrent_name %s\n"
+            "type0 %lu\ntype1 %lu\ntype2 %lu\ntype3 %lu\n"
+            "type4 %lu\ntype5 %lu\ntype6 %lu\ntype7 %lu\n"
+            "early %lu\ntsc_hz %lu\n",
+            sizeof(timer_text), now, armed,
+            (long)(armed >= now ? armed - now : 0),
+            head_type, head_deadline,
+            (long)(head_deadline >= now ? head_deadline - now : 0),
+            head_period, head_pid, head_name,
+            current_pid, current_state, current_name,
+            __atomic_load_n(&cpu->timer_type_count[0], __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->timer_type_count[1], __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->timer_type_count[2], __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->timer_type_count[3], __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->timer_type_count[4], __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->timer_type_count[5], __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->timer_type_count[6], __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->timer_type_count[7], __ATOMIC_RELAXED),
+            __atomic_load_n(&cpu->timer_early_count, __ATOMIC_RELAXED),
+            cpu->tsc_hz);
+        text = timer_text;
     } else if (attr->cpu_irq_stats) {
         if (attr->cpu_id >= cpus->total_num)
             return OS_ERR_BAD_FORMAT;
@@ -313,6 +369,17 @@ static dentry_t *sysfs_add_state_locked(dentry_t *parent, block_device_t *dev)
     block_get(dev);
     attr->state_device = dev;
     return sysfs_add_locked(parent, "state", S_IFREG | 0444, attr, 2);
+}
+
+static dentry_t *sysfs_add_cpu_timer_locked(dentry_t *parent, uint8_t cpu_id)
+{
+    sysfs_attr_t *attr = kmalloc(sizeof(*attr));
+    if (!attr)
+        return NULL;
+    memset(attr, 0, sizeof(*attr));
+    attr->cpu_timer_stats = 1;
+    attr->cpu_id = cpu_id;
+    return sysfs_add_locked(parent, "timer", S_IFREG | 0444, attr, 512);
 }
 
 static dentry_t *sysfs_add_cpu_irq_locked(dentry_t *parent, uint8_t cpu_id)
@@ -515,7 +582,8 @@ int sysfs_populate_boot_info(void)
         sysfs_decimal(number, i);
         number[strlen(number) - 1] = '\0';
         dentry_t *cpu_dir = sysfs_add_dir_locked(cpu, number);
-        if (!cpu_dir || !sysfs_add_cpu_irq_locked(cpu_dir, i))
+        if (!cpu_dir || !sysfs_add_cpu_irq_locked(cpu_dir, i) ||
+            !sysfs_add_cpu_timer_locked(cpu_dir, i))
             goto out;
         sysfs_decimal(number, cpus->physic_apic_id[i]);
         if (!sysfs_add_text_locked(cpu_dir, "apic_id", number)) goto out;

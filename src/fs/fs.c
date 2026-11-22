@@ -1584,7 +1584,9 @@ static void dentry_cache_task(void)
                           DENTRY_CACHE_SIZE;
         spin_unlock(&vfs_mgr.dentry_cache_list.lock);
         if (!over_limit) {
-            sys_yield();
+            /* The cache is only a bound on retained dentries.  Do not
+             * spin-yield when there is nothing to evict. */
+            (void)sys_sleep_ms(1000);
             continue;
         }
 
@@ -1595,7 +1597,7 @@ static void dentry_cache_task(void)
         if (atomic_read(&vfs_mgr.dentry_cache_num) <= DENTRY_CACHE_SIZE) {
             spin_unlock(&vfs_mgr.dentry_cache_list.lock);
             write_unlock(&vfs_mgr.namespace_lock);
-            sys_yield();
+            (void)sys_sleep_ms(1000);
             continue;
         }
         dentry = list_first_entry(&vfs_mgr.dentry_cache_list.list, dentry_t, cache_list_item);
