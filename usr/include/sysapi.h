@@ -96,6 +96,7 @@ int pipe(int pipe[2]);
 int fstat(int fd, stat_t *stat);
 int brk(void *addr);
 int uuid_config(char *path, char uuid[37], bool read);
+int flock(int fd, int operation);
 int usb_scan(void);
 int usb_unplug(const char *path);
 int tty_getattr(int fd, termios_t *settings);

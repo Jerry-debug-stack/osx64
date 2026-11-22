@@ -60,6 +60,7 @@ global __os_sys_pipe
 global __os_sys_fstat
 global __os_sys_brk
 global __os_sys_fcntl
+global __os_sys_flock
 global __os_sys_sigprocmask
 global __os_sys_uuid_config
 global __os_sys_usb_scan
@@ -462,6 +463,11 @@ section .text
 
     __os_sys_fcntl:
         mov rax,OS_SYS_FCNTL
+        int 0x80
+        ret
+
+    __os_sys_flock:
+        mov rax,OS_SYS_FLOCK
         int 0x80
         ret
 

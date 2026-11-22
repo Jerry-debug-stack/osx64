@@ -68,6 +68,7 @@ extern int __os_sys_pipe(int[2]);
 extern int __os_sys_fstat(int, void *);
 extern int __os_sys_getrandom(void *, size_t);
 extern int __os_sys_fcntl(int, int, uintptr_t);
+extern int __os_sys_flock(int, int);
 extern int __os_sys_brk(uint64_t);
 extern int __os_sys_fork(void);
 extern int __os_sys_execve(const char *, char *const[], char *const[]);
@@ -1730,6 +1731,14 @@ int link(const char *old_path, const char *new_path)
 {
     int result = __os_sys_link(old_path, new_path);
     return result < 0 ? failed(result) : result;
+}
+
+int flock(int fd, int operation)
+{
+    int result = __os_sys_flock(fd, operation);
+    if (result < 0)
+        return failed(result);
+    return result;
 }
 
 int fcntl(int fd, int command, ...)

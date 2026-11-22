@@ -166,6 +166,11 @@ extern __os_sys_getrandom
 getrandom:
     jmp __os_sys_getrandom
 
+global flock
+extern __os_sys_flock
+flock:
+    jmp __os_sys_flock
+
 global pipe
 extern __os_sys_pipe
 pipe:

@@ -19,3 +19,4 @@ $(STAGE_SYSTEM)/os/etc/base-version: usr/base/Makefile $(PRESET_FILE) $(STAGE_RE
 	@printf '%s\n' '$(BASE_VERSION)' > $@
 
 PACKAGE_INSTALLED += $(STAGE_SYSTEM)/os/etc/base-version
+$(eval $(call user_program,locktest,usr/base/locktest.c,os/bin/locktest,base))

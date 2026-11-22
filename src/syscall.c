@@ -80,6 +80,7 @@ int sys_pipe(int pipe[2]);
 int sys_fstat(int fd, stat_t *stat);
 int sys_brk(uint64_t new_break);
 int sys_fcntl(int fd, int command, uintptr_t argument);
+int sys_flock(int fd, int operation);
 int sys_sigprocmask(int how, uint32_t set, uint32_t *oldset);
 int sys_uuid_config(char *path, char uuid[37], bool read);
 int sys_tty_getattr(int fd, termios_t *settings);
@@ -744,5 +745,6 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_WAITPID_POSIX] = sys_waitpid_posix,
     [OS_SYS_BRK] = sys_brk,
     [OS_SYS_FCNTL] = sys_fcntl,
+    [OS_SYS_FLOCK] = sys_flock,
     [OS_SYS_SIGPROCMASK] = sys_sigprocmask,
 };

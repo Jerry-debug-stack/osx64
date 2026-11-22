@@ -17,6 +17,27 @@
 #define F_DUPFD_CLOEXEC 14
 #define FD_CLOEXEC     1
 
+/* flock(2) operations. */
+#define LOCK_SH        0x01
+#define LOCK_EX        0x02
+#define LOCK_NB        0x04
+#define LOCK_UN        0x08
+
+/* POSIX record-lock l_type values. */
+#define F_RDLCK        1
+#define F_WRLCK        2
+#define F_UNLCK        3
+
+/* Newlib-compatible struct flock layout (x86_64). */
+struct flock {
+    short l_type;
+    short l_whence;
+    long  l_start;
+    long  l_len;
+    short l_pid;
+    short l_xxx;
+};
+
 /* POSIX *at flags; values match the newlib target headers. */
 #define F_OK                0
 #define X_OK                1

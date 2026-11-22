@@ -1,5 +1,6 @@
 #include "mm/mm.h"
 #include "fs/fs.h"
+#include "fs/locks.h"
 #include "uconst.h"
 #include "fs/block.h"
 #include "fs/fsmod.h"
@@ -71,6 +72,7 @@ static dentry_t *task_root(void)
 
 void init_fs_mem(void){
     init_block();
+    (void)locks_init();
     init_vfs_mgr();
     kernel_thread_link_init("fs_cache",dentry_cache_task,NULL);
 }
@@ -997,6 +999,9 @@ int fd_close(pcb_t *proc, int fd)
     struct file *file = fd_get(proc, fd);
     if (!file)
         return OS_ERR_BAD_FD;
+    /* POSIX record locks are released by any close of this file, even if
+     * another descriptor still references the open file description. */
+    posix_lock_close(proc, file);
     proc->fds[fd].file = NULL;
     proc->fds[fd].flags = 0;
     return vfs_close(file);  // 假设 vfs_close 释放 file 结构并返回 0 成功
@@ -1543,6 +1548,10 @@ int vfs_close(struct file *file)
         return OS_ERR_BAD_FD;
     if (!atomic_dec_and_test(&file->refcount))
         return 0;  // 还有其他引用
+
+    /* flock locks belong to the open file description, so they survive
+     * dup() and are released only here. */
+    flock_release_file(file);
 
     super_block_t *sb = NULL;
     if (file->dentry)
@@ -3378,6 +3387,19 @@ int sys_renameat(int olddirfd, const char *oldpath,
     return ret;
 }
 
+int sys_flock(int fd, int operation)
+{
+    pcb_t *current = get_current();
+    struct file *file = fd_get(current, fd);
+    if (!file)
+        return OS_ERR_BAD_FD;
+    /* Keep the file alive while a blocking flock sleeps. */
+    atomic_inc(&file->refcount);
+    int result = flock_do(file, operation);
+    (void)vfs_close(file);
+    return result;
+}
+
 int sys_fcntl(int fd, int command, uintptr_t argument)
 {
     pcb_t *current = get_current();
@@ -3397,6 +3419,20 @@ int sys_fcntl(int fd, int command, uintptr_t argument)
         file->flags = (file->flags & ~FCNTL_SETFL_MASK) |
                       ((int)argument & FCNTL_SETFL_MASK);
         return 0;
+    case F_GETLK:
+    case F_SETLK:
+    case F_SETLKW: {
+        if (!argument)
+            return OS_ERR_BAD_ADDRESS;
+        if (!user_buffer_accessible(current->cr3, (const void *)argument,
+                                    sizeof(struct flock), true))
+            return OS_ERR_BAD_ADDRESS;
+        /* Pin the file across a potentially blocking F_SETLKW. */
+        atomic_inc(&file->refcount);
+        int lock_result = fcntl_lock_do(file, command, argument, current);
+        (void)vfs_close(file);
+        return lock_result;
+    }
     case F_DUPFD:
     case F_DUPFD_CLOEXEC: {
         int minimum = (int)argument;
