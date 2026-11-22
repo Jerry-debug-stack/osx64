@@ -344,6 +344,8 @@ typedef struct ehci_device {
     uint8_t parent_port; /* 1-based downstream port, or 0 for root */
     uint8_t address;
     uint8_t speed;
+    uint16_t vendor_id;
+    uint16_t product_id;
     bool is_mass_storage;
     bool is_hub;
     uint8_t hub_protocol; /* 1 = single TT, 2 = multiple TTs */

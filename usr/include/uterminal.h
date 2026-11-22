@@ -6,13 +6,15 @@
 #define ICANON (1U << 0)
 #define ECHO   (1U << 1)
 #define ISIG   (1U << 2)
+#define TTY_CANONICAL_LINE_MAX 1024
 
 #define VINTR  0
 #define VERASE 1
+#define VEOF   2
 
 typedef struct termios {
     uint32_t c_lflag;
-    unsigned char c_cc[2];
+    unsigned char c_cc[3];
 } termios_t;
 
 typedef struct tty_size {

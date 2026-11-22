@@ -10,11 +10,13 @@
 struct file;
 struct pcb;
 
-// 0-7 为图形终端，8 为独立的 COM1 终端。
-#define PTY_COUNT       9
+/* 0-7: display, 8: COM1. 9-31: dynamically claimed remote PTYs.
+ * The cap bounds memory use even if every PTY slot has been used once. */
+#define PTY_LOCAL_COUNT 9
+#define PTY_COUNT       32
 #define PTY_BUFSIZE     4096
 
-#define LINE_MAX        1024
+#define LINE_MAX        TTY_CANONICAL_LINE_MAX
 #define LINE_QUEUE_SIZE 16
 
 struct line_discipline {
@@ -22,6 +24,7 @@ struct line_discipline {
     int line_pos;                    // 当前行长度
     bool line_overflow;              // 超长行丢弃至下一个换行
     char *completed_lines[LINE_QUEUE_SIZE]; // 已完成行队列（指针）
+    bool completed_eof[LINE_QUEUE_SIZE]; // EOF is a one-shot read event
     size_t completed_lengths[LINE_QUEUE_SIZE];
     size_t completed_offsets[LINE_QUEUE_SIZE];
     int completed_head;
@@ -32,10 +35,12 @@ struct line_discipline {
 };
 
 typedef struct pty_pair {
+    int index;
     bool allocated;                 // 是否已分配（主设备至少打开过一次）
     int master_ref;                  // 主设备打开计数
     int slave_ref;                   // 从设备打开计数
     uint64_t mode_version;
+    int foreground_pgid;
     // master -> slave 缓冲区
     char m2s_buf[PTY_BUFSIZE];
     uint32_t m2s_head;
@@ -50,12 +55,13 @@ typedef struct pty_pair {
     wait_queue_t wq_s_w;
 } pty_pair_t;
 
-extern pty_pair_t *pty_pairs;
-
 int pty_init(void);
+int pty_getindex(struct file *file);
 int pty_getattr(struct file *file, termios_t *settings);
 int pty_setattr(struct file *file, const termios_t *settings);
 int pty_getsize(struct file *file, tty_size_t *size);
+int pty_get_foreground(struct file *file);
+int pty_set_foreground(struct file *file, int pgid);
 void pty_restore_task_mode(struct pcb *task);
 
 #endif

@@ -6,8 +6,8 @@ $(eval $(call user_program,gzip,usr/gzip/gzip.c $(MINIZ_DIR)/miniz_tdef.c $(MINI
 # osctl installs the shared license when both packages are selected.
 ifeq ($(filter osctl,$(PACKAGES)),)
 $(USER_OBJ_DIR)/osctl/vendor/miniz/miniz_tinfl.o: u_cflags += $(GZIP_MINIZ_FLAGS) -DMINIZ_NO_DEFLATE_APIS
-$(STAGE_P1)/os/licenses/miniz-LICENSE: $(MINIZ_DIR)/LICENSE usr/gzip/Makefile $(STAGE_READY)
+$(STAGE_SYSTEM)/os/licenses/miniz-LICENSE: $(MINIZ_DIR)/LICENSE usr/gzip/Makefile $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
-PACKAGE_INSTALLED += $(STAGE_P1)/os/licenses/miniz-LICENSE
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/os/licenses/miniz-LICENSE
 endif

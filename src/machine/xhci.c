@@ -42,6 +42,8 @@ struct xhci_port_attachment {
     uint8_t downstream_port;
     uint8_t failed;
     uint8_t hub_active; /* A retained Hub has no block node. */
+    uint16_t vendor_id;
+    uint16_t product_id;
     usb_bot_interface_t bot;
     usb_hub_interface_t hub_interface;
     usb_hub_descriptor_t hub;
@@ -1776,6 +1778,17 @@ static int xhci_register_disk(xhci_port_attachment_t *attached)
     memset(disk, 0, sizeof(real_device_t));
     disk->type = BLOCK_DISK;
     disk->removable_usb = 1;
+    disk->bus = BLOCK_BUS_USB;
+    disk->pci_address = attached->controller->pci_address;
+    disk->controller_port = attached->port;
+    disk->vendor_id = attached->vendor_id;
+    disk->product_id = attached->product_id;
+    switch (attached->device.speed_id) {
+    case 1: disk->usb_speed_kbps = 1500; break;
+    case 2: disk->usb_speed_kbps = 12000; break;
+    case 3: disk->usb_speed_kbps = 480000; break;
+    case 4: disk->usb_speed_kbps = 5000000; break;
+    }
     disk->private_data = attached;
     disk->block_size = attached->block_size;
     disk->total_blocks = attached->block_count;
@@ -2236,6 +2249,8 @@ static int xhci_probe_hub_child(xhci_controller_state_t *state,
         }
     }
     if (ready) {
+        child->vendor_id = vendor;
+        child->product_id = product;
         child->bot = bot;
         child->next_tag = 0x10000;
         child->cache_policy = usb_scsi_probe_cache(xhci_cache_command, child);
@@ -2311,6 +2326,8 @@ static void xhci_probe_new_device(xhci_controller_state_t *state,
             result = 1;
         } else {
             attached->slot = probe.slot;
+            attached->vendor_id = probe.vendor;
+            attached->product_id = probe.product;
             if (result == 2) {
                 attached->hub_active = 1;
                 attached->hub_interface = probe.hub_interface;
@@ -2862,6 +2879,9 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
             }
             goto stop_slot_probe;
         }
+        /* USB 2.0 reset recovery precedes the first address-zero transfer.
+         * PRC only says the reset finished, not that the device is ready. */
+        hpet_udelay(10000);
     }
 
     xhci_trb_t enable = {
@@ -2873,6 +2893,7 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
         !slot_id || slot_id > caps->max_slots)
         goto stop_slot_probe;
     int addressed = 0;
+    int recoverable_address_error = 0;
     int described = 0;
     int configured = 0;
     int hub_ready = 0;
@@ -2896,6 +2917,9 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
         phase = "Address Device";
         int address_ret = xhci_execute_command_completion(base, caps, dma,
                                   &address, &returned_slot, &address_code);
+        recoverable_address_error = address_ret == 0 &&
+            returned_slot == slot_id &&
+            address_code == XHCI_COMPLETION_USB_TRANSACTION_ERROR;
         if (address_ret == 0 && address_code == XHCI_COMPLETION_SUCCESS &&
             returned_slot == slot_id) {
             clflush_range(device->output, caps->context_bytes);
@@ -3076,10 +3100,13 @@ static int xhci_scan_slot(volatile void *mmio, size_t mapped_bytes,
                                      slot_id) == 0) &&
         xhci_execute_command(base, caps, dma, &disable,
                               &returned_slot) == 0 &&
-        returned_slot == slot_id && addressed && described &&
-        (!found.bot.configuration || ready) && (!hub_seen || hub_ready)) {
+        returned_slot == slot_id &&
+        (recoverable_address_error ||
+         (addressed && described &&
+          (!found.bot.configuration || ready) &&
+          (!hub_seen || hub_ready)))) {
         *probe = found;
-        result = keep_slot ? 1 : 0;
+        result = (recoverable_address_error || keep_slot) ? 1 : 0;
     }
 
     if (keep_slot && result == 1) {
@@ -3308,6 +3335,25 @@ int init_xhci_controller(uint8_t bus, uint8_t dev, uint8_t func)
                     unsafe_dma = 1;
                 break;
             }
+        }
+    }
+    /* The command-ring probe and an unsuccessful port probe leave RUN clear.
+     * Keep an otherwise healthy controller running even with no initial
+     * device: a halted xHC need not report later port connect changes. */
+    if (ret == 0 &&
+        (xhci_read32(mmio, caps.cap_length + XHCI_OP_USBSTS) &
+         XHCI_STS_HALTED)) {
+        stage = "idle controller start";
+        uint32_t op = caps.cap_length;
+        uint32_t cmd = xhci_read32(mmio, op + XHCI_OP_USBCMD);
+        xhci_write32(mmio, op + XHCI_OP_USBCMD, cmd | XHCI_CMD_RUN);
+        if (xhci_wait_halted(mmio, op, 0) != 0) {
+            ret = -1;
+            xhci_write32(mmio, op + XHCI_OP_USBCMD,
+                         xhci_read32(mmio, op + XHCI_OP_USBCMD) &
+                         ~XHCI_CMD_RUN);
+            if (xhci_wait_halted(mmio, op, 1) != 0)
+                unsafe_dma = 1;
         }
     }
     if (bus_master_added && !unsafe_dma && ret != 0) {

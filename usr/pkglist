@@ -13,3 +13,5 @@ osctl
 gzip
 lua
 net
+service
+ssh

@@ -72,7 +72,7 @@ static void unknown_tid(int fd, const udp_peer_t *peer)
 static int uptime_ms(uint64_t *value)
 {
     utimespec_t now;
-    if (clock_gettime(&now)) return -1;
+    if (clock_getmonotonic(&now)) return -1;
     *value = now.tv_sec * 1000 + now.tv_nsec / 1000000;
     return 0;
 }

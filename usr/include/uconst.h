@@ -7,6 +7,8 @@
 
 /* A canonical PTY read reports a discarded overlong input line. */
 #define TTY_READ_LINE_TOO_LONG (-2)
+/* A blocking user call returned because an unmasked signal is pending. */
+#define USER_ERR_INTERRUPTED (-4)
 
 #define SEEK_SET 0
 #define SEEK_CUR 1

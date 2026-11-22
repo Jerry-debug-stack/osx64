@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-if (( $# < 4 || $# > 6 )); then
-    echo "Usage: $0 KERNEL_ELF USER_BUNDLE GRUB_CFG TFTP_ROOT [module|disk] [ROOT_UUID]" >&2
+if (( $# != 6 )); then
+    echo "Usage: $0 KERNEL_ELF USER_BUNDLE GRUB_CFG TFTP_ROOT module|disk ROOT_UUID" >&2
     exit 2
 fi
 kernel=$1
@@ -19,10 +19,7 @@ if [[ ! -f "$kernel" || ! -f "$bundle" || ! -f "$source_config" ||
     echo "Missing PXE input or TFTP GRUB directory" >&2
     exit 1
 fi
-root_uuid=${6:-}
-if [[ -z "$root_uuid" ]]; then
-    root_uuid=$(sed -nE 's/.*root=UUID=([0-9a-fA-F-]{36}).*/\1/p' "$source_config" | head -n 1)
-fi
+root_uuid=$6
 net_option=$(sed -nE 's/.*(net\.ip=[0-9.]+).*/\1/p' "$source_config" | head -n 1)
 net_mask_option=$(sed -nE 's/.*(net\.mask=[0-9.]+).*/\1/p' "$source_config" | head -n 1)
 net_gateway_option=$(sed -nE 's/.*(net\.gateway=[0-9.]+).*/\1/p' "$source_config" | head -n 1)

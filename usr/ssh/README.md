@@ -1,0 +1,29 @@
+# TinySSH port
+
+The code in `vendor/tinyssh` comes from TinySSH release `20261101`
+(commit `6a60c2aac18da9035a7401316789d6f4df7e295f`),
+<https://github.com/janmojzis/tinyssh/tree/20261101>. Its license is copied to
+`vendor/tinyssh/LICENSE.md`. The imported C files are the server core from
+upstream's `OBJLIB`, excluding the makekey and printkey command implementations.
+The headers are the upstream top-level and `cryptoint` headers. The `has*.h`
+files are explicit osx64 build configuration, rather than host-generated
+feature probes. Upstream files remain unmodified so that port changes are
+visible in this directory.
+
+The default image includes `ssh-keygen`, which generates a host key on the
+target's persistent disk, and `sshd` as an opt-in service. It is not in the
+boot service list. After networking is configured, run `ssh-keygen` once,
+place the client's OpenSSH-format Ed25519 public key in
+`/root/etc/ssh/authorized_keys`, then run `svc start system:sshd`. From the
+client, connect with `ssh -tt root@<target-ip>`. The host key is retained on
+the target disk; do not regenerate it during an ordinary update.
+
+The server supports one root account, Ed25519 public-key authentication and
+up to eight simultaneous PTY-backed interactive shells. Each session opens
+`/dev/ptmx` to claim a separate numbered PTY; excess connections are closed.
+It does not offer
+passwords, remote commands, SFTP, forwarding or rekey. The PTY reports a
+fixed 80x25 size. A session is closed after one hour; the initial handshake
+has a one-minute deadline.
+Local processes all run with the OS's privilege model; this port does not
+pretend to provide Unix UID isolation.

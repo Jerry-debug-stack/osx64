@@ -5,6 +5,7 @@
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "task.h"
+#include "uconst.h"
 
 /* A user page may fault during a copy. Stage it outside the pipe spinlock;
  * the pipe ring lock serializes readers and VFS serializes writers. */
@@ -47,9 +48,14 @@ ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_
             spin_unlock(&pipe->lock);
             break;
         }
+        if (signal_pending_unblocked(get_current())) {
+            spin_unlock(&pipe->lock);
+            return count ? (ssize_t)count : USER_ERR_INTERRUPTED;
+        }
         spin_lock(&pipe->read_wq.lock);
         spin_unlock(&pipe->lock);
-        sleep_on_locked(&pipe->read_wq);
+        if (sleep_on_interruptible_locked(&pipe->read_wq))
+            return count ? (ssize_t)count : USER_ERR_INTERRUPTED;
     }
     return count;
 }
@@ -77,7 +83,9 @@ ssize_t pipe_write(struct file *file, const char __user *buf,size_t len, UNUSED 
                 newly_written = 0;
                 spin_lock(&pipe->write_wq.lock);
                 spin_unlock(&pipe->lock);
-                sleep_on_locked(&pipe->write_wq);
+                if (sleep_on_interruptible_locked(&pipe->write_wq))
+                    return count + copied ? (ssize_t)(count + copied) :
+                                           USER_ERR_INTERRUPTED;
                 spin_lock(&pipe->lock);
                 continue;
             }

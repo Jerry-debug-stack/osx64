@@ -204,7 +204,7 @@ static int tcp_read_exact(int fd, uint8_t *data, size_t length,
     size_t used = 0;
     while (used < length) {
         utimespec_t clock;
-        if (clock_gettime(&clock)) return DNS_ERR_TRANSPORT;
+        if (clock_getmonotonic(&clock)) return DNS_ERR_TRANSPORT;
         uint64_t now = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
         if (now < started || now - started >= DNS_TCP_TIMEOUT_MS)
             return DNS_ERR_TRANSPORT;
@@ -232,7 +232,7 @@ static int query_tcp(const uint8_t *query, size_t query_bytes,
     if (tcp_send(fd, framed, query_bytes + 2, DNS_TCP_TIMEOUT_MS) !=
         (int)query_bytes + 2) goto out;
     utimespec_t clock;
-    if (clock_gettime(&clock)) goto out;
+    if (clock_getmonotonic(&clock)) goto out;
     uint64_t started = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
     uint8_t prefix[2];
     if (tcp_read_exact(fd, prefix, sizeof(prefix), started)) goto out;
@@ -266,11 +266,11 @@ static int query_one(int socket_fd, const char *name, uint32_t server,
         if (udp_sendto(socket_fd, &destination, query, bytes) != bytes)
             return DNS_ERR_TRANSPORT;
         utimespec_t clock;
-        if (clock_gettime(&clock)) return DNS_ERR_TRANSPORT;
+        if (clock_getmonotonic(&clock)) return DNS_ERR_TRANSPORT;
         uint64_t started = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
         uint32_t timeout = 1000U << attempt;
         for (;;) {
-            if (clock_gettime(&clock)) return DNS_ERR_TRANSPORT;
+            if (clock_getmonotonic(&clock)) return DNS_ERR_TRANSPORT;
             uint64_t now = clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
             if (now - started >= timeout) break;
             udp_peer_t source;
@@ -305,7 +305,7 @@ int dns_resolve_ipv4_at(const char *name, uint32_t server, uint32_t *address)
     int socket_fd = udp_open(0);
     if (socket_fd < 0) return DNS_ERR_TRANSPORT;
     utimespec_t clock;
-    if (clock_gettime(&clock)) { close(socket_fd); return DNS_ERR_TRANSPORT; }
+    if (clock_getmonotonic(&clock)) { close(socket_fd); return DNS_ERR_TRANSPORT; }
     uint16_t id = (uint16_t)(clock.tv_nsec ^ clock.tv_sec ^ server);
     int result = DNS_ERR_UNRESOLVED;
     for (unsigned chain = 0; chain <= DNS_CNAME_LIMIT; chain++) {

@@ -1405,6 +1405,21 @@ int sys_tty_getsize(int fd, tty_size_t *size)
     return pty_getsize(fd_get(get_current(), fd), size);
 }
 
+int sys_pty_getindex(int fd)
+{
+    return pty_getindex(fd_get(get_current(), fd));
+}
+
+int sys_tty_getpgrp(int fd)
+{
+    return pty_get_foreground(fd_get(get_current(), fd));
+}
+
+int sys_tty_setpgrp(int fd, int pgid)
+{
+    return pty_set_foreground(fd_get(get_current(), fd), pgid);
+}
+
 off_t sys_lseek(int fd, off_t offset, int whence)
 {
     pcb_t *current = get_current();

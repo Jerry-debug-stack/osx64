@@ -15,6 +15,10 @@ u_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmo
 # Flags and tools that affect shared build artifacts determine their cache key.
 BUILD_CONFIG := o2-$(shell printf '%s\n' '$(k_cflags)' '$(u_cflags)' '$(nasm)' '$(ld)' '$(gcc)' '$(objcopy)' | sha256sum | cut -c1-12)
 PRESET ?= default
+# PXE target settings are versioned with the build that consumes them.
+PXE_CONFIG ?= pxe/8570p.env
+include $(PXE_CONFIG)
+PXE_DIR ?=
 PXE_USER_MODE ?= module
 PXE_ROOT_UUID ?=
 PXE_SOURCE_CONFIG ?= grub.cfg
@@ -54,8 +58,8 @@ KERNEL_DIR := target/build/$(BUILD_CONFIG)/kernel
 USER_OBJ_DIR := target/build/$(BUILD_CONFIG)/usr/obj
 USER_PKG_DIR := target/build/$(BUILD_CONFIG)/usr/pkg
 STAGE_DIR := target/stage/$(BUILD_CONFIG)/$(PRESET)
-STAGE_P1 := $(STAGE_DIR)/p1
-STAGE_P2 := $(STAGE_DIR)/p2
+STAGE_BOOT := $(STAGE_DIR)/boot
+STAGE_SYSTEM := $(STAGE_DIR)/system
 STAGE_READY := $(STAGE_DIR)/.prepared
 IMAGE := target/images/$(BUILD_CONFIG)/$(PRESET)/hdd.img
 target_elf := $(KERNEL_DIR)/kernel.elf
@@ -74,8 +78,8 @@ PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
 
 $(STAGE_READY): usr/pkglist $(PRESET_FILE) $(PACKAGE_MAKEFILES) makefile
 	@rm -f -- $@
-	@rm -rf -- $(STAGE_P1) $(STAGE_P2)
-	@mkdir -p $(STAGE_P1) $(STAGE_P2)
+	@rm -rf -- $(STAGE_BOOT) $(STAGE_SYSTEM)
+	@mkdir -p $(STAGE_BOOT) $(STAGE_SYSTEM)
 	@touch $@
 
 $(KERNEL_OBJ_DIR)/boot.o: src/boot.asm include/pm.inc makefile
@@ -105,16 +109,25 @@ $(target_elf): $(KERNEL_OBJS) linker.ld $(KERNEL_SOURCES_MARKER)
 $(target_bin): $(target_elf)
 	$(objcopy) -O binary -S $< $@
 
-# Called from each selected package Makefile: name, C sources, p1 path, owner.
+# Called from each selected package Makefile: name, C sources, system path, owner.
 define user_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
 $(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(PUB_OBJS)
 	@mkdir -p $$(dir $$@)
 	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ $$^
-$(STAGE_P1)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
+$(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $$(dir $$@)
 	cp -- $$< $$@
-PACKAGE_INSTALLED += $(STAGE_P1)/$(3)
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(3)
+endef
+
+# Called by a package for versioned data, such as a system service unit.
+# Arguments: source file, path relative to STAGE_SYSTEM, owner package.
+define package_file
+$(STAGE_SYSTEM)/$(2): $(1) usr/$(3)/Makefile $(PRESET_FILE) $(STAGE_READY)
+	@mkdir -p $$(dir $$@)
+	cp -- $$< $$@
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/$(2)
 endef
 
 include $(PACKAGE_MAKEFILES)
@@ -122,40 +135,64 @@ include $(PACKAGE_MAKEFILES)
 ifneq ($(words $(PACKAGE_INSTALLED)),$(words $(sort $(PACKAGE_INSTALLED))))
 $(error Two packages install to the same path)
 endif
-ifneq ($(filter-out $(STAGE_P1)/% $(STAGE_P2)/%,$(PACKAGE_INSTALLED)),)
+ifneq ($(filter-out $(STAGE_SYSTEM)/%,$(PACKAGE_INSTALLED)),)
 $(error Package installation escapes the staged partitions)
+endif
+ifneq ($(words $(SERVICE_UNITS)),$(words $(sort $(SERVICE_UNITS))))
+$(error Duplicate system service unit)
+endif
+ifneq ($(filter-out $(SERVICE_UNITS),$(BOOT_SERVICES)),)
+$(error Boot service has no selected package unit: $(filter-out $(SERVICE_UNITS),$(BOOT_SERVICES)))
 endif
 -include $(KERNEL_C_OBJS:.o=.d) $(PUB_OBJS:.o=.d) $(USER_OBJS:.o=.d)
 
-$(STAGE_P1)/boot/kernel.elf: $(target_elf) $(STAGE_READY)
+$(STAGE_BOOT)/kernel.elf: $(target_elf) $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 
-$(STAGE_P1)/boot/grub/grub.cfg: grub.cfg $(STAGE_READY)
+$(STAGE_BOOT)/grub/grub.cfg: grub.cfg $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 
-STAGED_FILES := $(STAGE_P1)/boot/kernel.elf $(STAGE_P1)/boot/grub/grub.cfg $(PACKAGE_INSTALLED)
+$(STAGE_BOOT)/osx64-boot.marker: $(STAGE_READY)
+	@printf 'osx64 boot partition\n' > $@
+
+SYSTEM_SERVICE_FILES := $(addprefix $(STAGE_SYSTEM)/os/etc/services/system/,$(addsuffix .service,$(SERVICE_UNITS)))
+BOOT_SERVICE_LIST := $(STAGE_SYSTEM)/os/etc/services/boot.list
+$(BOOT_SERVICE_LIST): $(SYSTEM_SERVICE_FILES) $(PRESET_FILE) $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	@: > $@.tmp
+	@set -eu; for unit in $(sort $(BOOT_SERVICES)); do \
+	  case "$$unit" in *[!a-z0-9._-]*|'') echo "Invalid boot service: $$unit" >&2; exit 1;; esac; \
+	  test -f "$(STAGE_SYSTEM)/os/etc/services/system/$$unit.service" || \
+	    { echo "Missing boot service unit: $$unit" >&2; exit 1; }; \
+	  printf '%s\n' "$$unit" >> $@.tmp; \
+	done
+	@mv -- $@.tmp $@
+
+STAGED_FILES := $(STAGE_BOOT)/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
+    $(STAGE_BOOT)/osx64-boot.marker $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST)
 
 # The PXE module overlays /root/os in RAM during development boots.
 USER_BOOT_BUNDLE := $(USER_PKG_DIR)/boot-bundle-$(PRESET).tar
-$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(PRESET_FILE) $(STAGE_READY)
-	@test -z "$(filter-out $(STAGE_P1)/os/%,$(PACKAGE_INSTALLED))" || { \
-	  echo 'PXE user bundle currently supports only p1/os package files' >&2; exit 1; }
+$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST) $(PRESET_FILE) $(STAGE_READY)
+	@test -z "$(filter-out $(STAGE_SYSTEM)/os/%,$(PACKAGE_INSTALLED))" || { \
+  echo 'PXE user bundle currently supports only system/os package files' >&2; exit 1; }
 	@mkdir -p $(dir $@)
-	tar --format=ustar -cf $@.tmp -C $(STAGE_P1) os
+	tar --format=ustar -cf $@.tmp -C $(STAGE_SYSTEM) os
 	mv -- $@.tmp $@
 
 .PHONY: user-bundle pxe-stage
 user-bundle: $(USER_BOOT_BUNDLE)
 
 pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) $(PXE_SOURCE_CONFIG) pxe_stage.sh
-	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR to the TFTP root' >&2; exit 2; }
+	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR in $(PXE_CONFIG)' >&2; exit 2; }
+	@test -n "$(PXE_ROOT_UUID)" || { echo 'Set PXE_ROOT_UUID in $(PXE_CONFIG); refusing to use the install-image UUID' >&2; exit 2; }
 	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) "$(PXE_SOURCE_CONFIG)" "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
 
 $(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
 	@mkdir -p $(dir $@)
-	bash ./makeiso.sh $(STAGE_P1) $(STAGE_P2) $@
+	bash ./makeiso.sh $(STAGE_BOOT) $(STAGE_SYSTEM) $@
 
 all: $(target_bin) $(img)
 

@@ -8,6 +8,7 @@
 #include "lib/wait_queue.h"
 #include "uterminal.h"
 #include "unet.h"
+#include "usignal.h"
 
 struct pty_pair;
 
@@ -20,6 +21,22 @@ typedef struct task_manager{
     spinlock_t parent_lock;  // 保护 parent 指针及子进程链表的改挂
     uint64_t next_free_id;
 } task_manager_t;
+
+/* Saved by the assembly return paths, including the user iret frame. */
+typedef struct registers {
+    uint64_t    ds,es,r15,r14,r13,r12,r11,r10,r9,r8,
+                rsi,rdi,rbp,rdx,rcx,rbx,rax,
+                rip,cs,rflags,rsp,ss;
+} registers_t;
+
+#define SIGNAL_NEST_MAX 4
+typedef struct signal_context {
+    registers_t regs;
+    uint8_t fpu_save_area[512] __attribute__((aligned(16)));
+    uint64_t user_frame;
+    uint32_t old_blocked;
+    bool used_fpu;
+} signal_context_t;
 
 enum task_state{
     TASK_STATE_READY,
@@ -59,6 +76,16 @@ typedef struct pcb
     spin_list_head_t timers;
     uint32_t signal;
     bool terminate_requested;
+    /* Signal actions and pending bits are independent of the timer signal
+     * field above, which is an older kernel-internal event mask. */
+    uint32_t sig_pending;
+    uint32_t sig_blocked;
+    signal_handler_t sig_handlers[32];
+    uintptr_t sig_restorer;
+    int pgid;
+    int signal_depth;
+    signal_context_t signal_contexts[SIGNAL_NEST_MAX];
+    wait_queue_t *interrupt_wait_queue;
     /* 文件系统 */
     struct file *files[NR_OPEN_DEFAULT];
     struct dentry *cwd;
@@ -84,12 +111,6 @@ typedef struct pcb
 } pcb_t;
 
 /// @brief 保存上下文信息
-typedef struct registers {
-    uint64_t    ds,es,r15,r14,r13,r12,r11,r10,r9,r8,
-                rsi,rdi,rbp,rdx,rcx,rbx,rax,
-                rip,cs,rflags,rsp,ss;
-} registers_t;
-
 /// @brief task启动时的栈（或者是schedule时的栈）
 typedef struct task_start {
     uint64_t rbx,rbp,r12,r13,r14,r15,ret;
@@ -115,6 +136,15 @@ int sys_waitpid(int pid, int *status);
 int sys_waitpid_nonblock(int pid, int *status);
 int sys_terminate_child(int pid);
 void task_check_termination(void);
+uintptr_t sys_signal_action(int signum, uintptr_t handler, uintptr_t restorer);
+int sys_kill(int pid, int signum);
+int sys_getpid(void);
+int sys_getpgrp(void);
+int sys_setpgid(int pid, int pgid);
+void signal_dispatch_on_return(registers_t *regs);
+int sys_signal_return(registers_t *regs);
+bool signal_pending_unblocked(pcb_t *task);
+void signal_wake_sleepers(void);
 _Noreturn void sys_exit(int exit_status);
 
 void schedule(void);

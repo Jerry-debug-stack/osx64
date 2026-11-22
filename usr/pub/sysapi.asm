@@ -28,6 +28,9 @@ global fork
 global execve
 global reboot
 global clock_gettime
+global clock_getmonotonic
+global clock_settime
+global getrandom
 global pipe
 global fstat
 global uuid_config
@@ -36,10 +39,12 @@ global usb_unplug
 global tty_getattr
 global tty_setattr
 global tty_getsize
+global pty_getindex
 global net_ping
 global udp_open
 global udp_open_ex
 global udp_sendto
+global udp_path_mtu
 global udp_recvfrom
 global net_get_info
 global net_set_config
@@ -57,9 +62,62 @@ global tcp_send_urgent
 global tcp_listen
 global tcp_accept
 global net_get_error
+global signal
+global kill
+global getpid
+global getppid
+global getpgrp
+global setpgid
+global tcgetpgrp
+global tcsetpgrp
 
 section .text
     bits 64
+    signal:
+        lea rdx,[rel .signal_trampoline]
+        mov eax,61
+        int 0x80
+        ret
+    .signal_trampoline:
+        mov eax,63
+        int 0x80
+        ud2
+
+    kill:
+        mov eax,62
+        int 0x80
+        ret
+
+    getpid:
+        mov eax,64
+        int 0x80
+        ret
+
+    getppid:
+        mov eax,73
+        int 0x80
+        ret
+
+    getpgrp:
+        mov eax,65
+        int 0x80
+        ret
+
+    setpgid:
+        mov eax,66
+        int 0x80
+        ret
+
+    tcgetpgrp:
+        mov eax,67
+        int 0x80
+        ret
+
+    tcsetpgrp:
+        mov eax,68
+        int 0x80
+        ret
+
     time:
         mov rax,0
         int 0x80
@@ -219,6 +277,21 @@ section .text
         mov rax,27
         int 0x80
         ret
+
+    clock_getmonotonic:
+        mov rax,69
+        int 0x80
+        ret
+
+    clock_settime:
+        mov rax,70
+        int 0x80
+        ret
+
+    getrandom:
+        mov rax,71
+        int 0x80
+        ret
     
     pipe:
         mov rax,28
@@ -260,6 +333,11 @@ section .text
         int 0x80
         ret
 
+    pty_getindex:
+        mov rax,72
+        int 0x80
+        ret
+
     net_ping:
         mov rax,37
         int 0x80
@@ -277,6 +355,11 @@ section .text
 
     udp_sendto:
         mov rax,39
+        int 0x80
+        ret
+
+    udp_path_mtu:
+        mov rax,60
         int 0x80
         ret
 

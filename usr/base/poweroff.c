@@ -2,6 +2,7 @@
 #include "uconst.h"
 #include "uprintf.h"
 #include "ustring.h"
+#include "../service/service.h"
 
 int main(char *argv[])
 {
@@ -14,6 +15,14 @@ int main(char *argv[])
     }
     if (force)
         printf("poweroff: forcing shutdown without sync\n");
+    else {
+        char reply[256];
+        int result = svc_request("shutdown", "", reply, sizeof(reply));
+        if (result > 0) {
+            printf("poweroff: service shutdown failed: %s", reply);
+            exit(1);
+        }
+    }
     reboot(force ? REBOOT_CMD_FORCE_POWER_OFF : REBOOT_CMD_POWER_OFF);
     printf("poweroff failed\n");
     exit(1);

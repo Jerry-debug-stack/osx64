@@ -149,6 +149,13 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->magic = TASK_MAGIC;
     new_task->signal = 0;
     new_task->terminate_requested = false;
+    new_task->sig_pending = 0;
+    new_task->sig_blocked = 0;
+    memset(new_task->sig_handlers, 0, sizeof(new_task->sig_handlers));
+    new_task->sig_restorer = 0;
+    new_task->pgid = 0;
+    new_task->signal_depth = 0;
+    new_task->interrupt_wait_queue = NULL;
     new_task->state = TASK_STATE_READY;
     new_task->exit_complete = false;
     new_task->ticks = DEFUALT_TICKS;
@@ -183,6 +190,11 @@ static void publish_task(pcb_t *new_task)
     spin_lock(&task_manager.id_lock);
     new_task->pid = task_manager.next_free_id;
     task_manager.next_free_id++;
+    if (!new_task->pgid)
+        new_task->pgid = new_task->parent ?
+                         __atomic_load_n(&new_task->parent->pgid,
+                                         __ATOMIC_ACQUIRE) :
+                         new_task->pid;
     if (task_manager.next_free_id == (uint64_t)-1L){
         halt();
     }
@@ -470,8 +482,9 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
         // child cannot mark itself zombie between the scan and the enqueue.
         spin_lock(&now_pcb->wait_queue.lock);
         spin_unlock(&now_pcb->childs.lock);
-        sleep_on_locked(&now_pcb->wait_queue);
+        bool interrupted = sleep_on_interruptible_locked(&now_pcb->wait_queue);
         io_set_intr(intr);
+        if (interrupted) return USER_ERR_INTERRUPTED;
     }
 }
 
@@ -831,6 +844,12 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     (void)io_cli();
     current->is_ker = false;
     current->last_connect_error_valid = 0;
+    for (int i = 0; i < 32; i++)
+        if (current->sig_handlers[i] != SIG_IGN)
+            current->sig_handlers[i] = SIG_DFL;
+    current->sig_restorer = 0;
+    current->signal_depth = 0;
+    __atomic_store_n(&current->sig_blocked, 0, __ATOMIC_RELEASE);
 
     current->fpu.used_fpu = false;
     current->fpu.fpu_dirty = false;
@@ -872,6 +891,14 @@ int fork_enter(unsigned long rsp)
         return -1;
     }
     child->cr3 = (uint64_t)cr3;
+    child->pgid = current->pgid;
+    memcpy(child->sig_handlers, current->sig_handlers,
+           sizeof(child->sig_handlers));
+    child->sig_restorer = current->sig_restorer;
+    child->sig_blocked = current->sig_blocked;
+    child->signal_depth = current->signal_depth;
+    memcpy(child->signal_contexts, current->signal_contexts,
+           sizeof(child->signal_contexts));
 
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
     {

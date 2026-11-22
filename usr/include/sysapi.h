@@ -62,6 +62,12 @@ int execv(const char* path, char* const argv[]);
 int execve(const char* path, char* const argv[], char* const envp[]);
 int reboot(int cmd);
 int clock_gettime(utimespec_t *u);
+/* Elapsed-time deadlines use this clock; wall-time corrections do not move it. */
+int clock_getmonotonic(utimespec_t *u);
+int clock_settime(const utimespec_t *u);
+/* Returns 1..256 bytes, 0 for an empty request, or -1 if unavailable.
+ * Call again to fill larger buffers; no weak fallback is used. */
+int getrandom(void *buffer, size_t length);
 int sleep_ms(uint32_t milliseconds);
 int pipe(int pipe[2]);
 int fstat(int fd, stat_t *stat);
@@ -71,12 +77,15 @@ int usb_unplug(const char *path);
 int tty_getattr(int fd, termios_t *settings);
 int tty_setattr(int fd, const termios_t *settings);
 int tty_getsize(int fd, tty_size_t *size);
+/* /dev/ptmx claims a free master; this returns its numbered slave slot. */
+int pty_getindex(int master_fd);
 int net_ping(uint32_t destination, uint32_t timeout_ms);
 int udp_open(uint16_t local_port);
 /* UDP_OPEN_REUSE permits a duplicate explicit port only if every existing
  * socket on that port was also opened with UDP_OPEN_REUSE. */
 int udp_open_ex(uint16_t local_port, uint32_t flags);
 int udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
+int udp_path_mtu(uint32_t destination);
 int udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
                  uint32_t timeout_ms);
 int net_get_error(int fd, net_icmp_error_t *error);
