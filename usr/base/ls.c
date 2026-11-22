@@ -66,7 +66,7 @@ int main(char *argv[])
         if (strcmp(argv[i], "-l") == 0 && !detailed) detailed = 1;
         else if (!path && argv[i][0] != '-') path = argv[i];
         else {
-            printf("usage: ls [-l] [path]\n");
+            dprintf(2, "usage: ls [-l] [path]\n");
             exit(2);
         }
     }
@@ -75,7 +75,7 @@ int main(char *argv[])
         current = malloc(USER_PATH_MAX_BYTES);
         if (!current || getcwd(current, USER_PATH_MAX_BYTES) != 0) {
             free(current);
-            printf("ls: cannot get current directory\n");
+            dprintf(2, "ls: cannot get current directory\n");
             exit(1);
         }
         path = current;
@@ -84,7 +84,7 @@ int main(char *argv[])
     stat_t st;
     if (fd < 0 || fstat(fd, &st) != 0) {
         if (fd >= 0) close(fd);
-        printf("ls: cannot open %s\n", path);
+        dprintf(2, "ls: cannot open %s\n", path);
         free(current);
         exit(1);
     }
@@ -105,9 +105,17 @@ int main(char *argv[])
     }
     size_t prefix = strlen(path);
     int status = 0;
-    while (getdent(fd, (dirent_t *)record, sizeof(record)) == 0) {
+    for (;;) {
+        int bytes = getdent(fd, (dirent_t *)record, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) {
+                dprintf(2, "ls: cannot read %s (%d)\n", path, bytes);
+                status = 1;
+            }
+            break;
+        }
         dirent_t *entry = (dirent_t *)record;
-        if (!entry_name_valid(entry, sizeof(record))) {
+        if (entry->d_reclen != bytes || !entry_name_valid(entry, bytes)) {
             status = 1;
             break;
         }

@@ -478,17 +478,17 @@ int main(char *argv[])
         managed_parent = getppid();
         if (managed_parent <= 1) exit(1);
     } else if (argv && argv[0]) {
-        printf("usage: dhcp [--foreground|--managed [DNS]]\n");
-        exit(1);
+        dprintf(2, "usage: dhcp [--foreground|--managed [DNS]]\n");
+        exit(2);
     }
     net_interface_info_t info;
     if (net_get_info(&info) || !info.link_up) {
-        printf("dhcp: Ethernet interface unavailable\n");
+        dprintf(2, "dhcp: Ethernet interface unavailable\n");
         exit(1);
     }
     int socket_fd = udp_open(DHCP_CLIENT_PORT);
     if (socket_fd < 0) {
-        printf("dhcp: client port busy\n");
+        dprintf(2, "dhcp: client port busy\n");
         exit(1);
     }
     utimespec_t now;

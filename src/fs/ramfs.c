@@ -80,7 +80,8 @@ static inode_t *ramfs_new_inode(super_block_t *sb, int mode)
 }
 
 /* -------------------- 超级块操作 -------------------- */
-static inode_t *ramfs_read_root_inode(super_block_t *sb) {
+static inode_t *ramfs_read_root_inode(super_block_t *sb, int *error) {
+    *error = OS_ERR_NO_MEMORY;
     ramfs_sb_info_t *sbi = kmalloc(sizeof(ramfs_sb_info_t));
     if (!sbi) return NULL;
     INIT_LIST_HEAD(&sbi->node_list);
@@ -136,11 +137,11 @@ static int ramfs_lookup(inode_t *dir, dentry_t *dentry) {
         if (strcmp(de->name, dentry->name) == 0) {
             child_node = ramfs_find_node(dir->sb, de->ino);
             spin_unlock(&dir_node->lock);
-            if (!child_node) return -1; // 异常
+            if (!child_node) return OS_ERR_IO; // 异常
 
             // 创建新 VFS inode
             inode_t *inode = ramfs_new_inode(dir->sb, child_node->mode);
-            if (!inode) return -1;
+            if (!inode) return OS_ERR_NO_MEMORY;
             ramfs_attach_inode(inode, child_node);
             // 新 inode 的初始引用交给 dentry；不再额外持有创建者引用。
             dentry->inode = inode;
@@ -154,10 +155,10 @@ static int ramfs_lookup(inode_t *dir, dentry_t *dentry) {
 
 static int ramfs_create(inode_t *dir, dentry_t *dentry, int mode) {
     if (strlen(dentry->name) > MAX_NAME)
-        return -1;
+        return OS_ERR_TOO_LARGE;
     ramfs_node_t *dir_node = (ramfs_node_t *)dir->private_data;
     ramfs_node_t *child_node = ramfs_alloc_node(dir->sb, S_IFREG | mode);
-    if (!child_node) return -1;
+    if (!child_node) return OS_ERR_NO_MEMORY;
 
     // 分配 VFS inode
     inode_t *inode = ramfs_new_inode(dir->sb, child_node->mode);
@@ -188,13 +189,13 @@ fail_free_inode:
     kfree(inode);
 fail_free_node:
     ramfs_discard_node(dir->sb, child_node);
-    return -1;
+    return OS_ERR_NO_MEMORY;
 }
 
 static int ramfs_mkdir(inode_t *dir, dentry_t *dentry, int mode)
 {
     if (strlen(dentry->name) > MAX_NAME)
-        return -1;
+        return OS_ERR_TOO_LARGE;
     ramfs_node_t *dir_node = (ramfs_node_t *)dir->private_data;
     ramfs_node_t *child_node;
     inode_t *inode;
@@ -203,7 +204,7 @@ static int ramfs_mkdir(inode_t *dir, dentry_t *dentry, int mode)
     // 1. 分配内部节点
     child_node = ramfs_alloc_node(dir->sb, S_IFDIR | (mode & 0777));
     if (!child_node)
-        return -1;
+        return OS_ERR_NO_MEMORY;
 
     // 2. 分配 VFS inode
     inode = ramfs_new_inode(dir->sb, S_IFDIR | (mode & 0777));
@@ -239,7 +240,7 @@ fail_free_inode:
     kfree(inode);
 fail_free_node:
     ramfs_discard_node(dir->sb, child_node);
-    return -1;
+    return OS_ERR_NO_MEMORY;
 }
 
 static int ramfs_unlink(inode_t *dir, dentry_t *dentry) {
@@ -261,7 +262,7 @@ static int ramfs_unlink(inode_t *dir, dentry_t *dentry) {
     spin_unlock(&dir_node->lock);
 
     if (!removed)
-        return -1;
+        return OS_ERR_IO;
 
     /* The namespace writer has detached this entry; release memory unlocked. */
     kfree(removed->name);
@@ -281,7 +282,7 @@ static int ramfs_rmdir(inode_t *dir, dentry_t *dentry)
     spin_lock(&child_node->lock);
     if (!list_empty(&child_node->dir_entries)) {
         spin_unlock(&child_node->lock);
-        return -1;
+        return OS_ERR_NOT_EMPTY;
     }
     spin_unlock(&child_node->lock);
 
@@ -299,7 +300,7 @@ static int ramfs_rmdir(inode_t *dir, dentry_t *dentry)
     spin_unlock(&dir_node->lock);
 
     if (!removed)
-        return -1;  // 理论上不应发生
+        return OS_ERR_IO;  // 理论上不应发生
 
     kfree(removed->name);
     kfree(removed);
@@ -312,8 +313,10 @@ static int ramfs_rmdir(inode_t *dir, dentry_t *dentry)
 static int ramfs_reserve(ramfs_node_t *ri, size_t needed)
 {
     if (ri->file_size > ri->data_size || ri->data_size > UINT32_MAX ||
-        (ri->data_size && !ri->data) || needed > UINT32_MAX)
-        return -1;
+        (ri->data_size && !ri->data))
+        return OS_ERR_BAD_FORMAT;
+    if (needed > UINT32_MAX)
+        return OS_ERR_TOO_LARGE;
     if (needed <= ri->data_size)
         return 0;
 
@@ -327,7 +330,7 @@ static int ramfs_reserve(ramfs_node_t *ri, size_t needed)
     }
     char *data = kmalloc(capacity);
     if (!data)
-        return -1;
+        return OS_ERR_NO_MEMORY;
     if (ri->file_size)
         memcpy(data, ri->data, ri->file_size);
     memset(data + ri->file_size, 0, capacity - ri->file_size);
@@ -343,19 +346,22 @@ static int ramfs_setattr(inode_t *inode, struct iattr *attr)
     ramfs_node_t *ri = inode->private_data;
     if (attr->ia_valid & ATTR_SIZE) {
         loff_t new_size = attr->ia_size;
-        if (new_size < 0 || (uint64_t)new_size > UINT32_MAX)
-            return -1;
+        if (new_size < 0)
+            return OS_ERR_INVALID;
+        if ((uint64_t)new_size > UINT32_MAX)
+            return OS_ERR_TOO_LARGE;
         if (ri->file_size > ri->data_size || ri->data_size > UINT32_MAX ||
             (ri->data_size && !ri->data))
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         if (new_size == 0) {
             if (ri->data)
                 kfree(ri->data);
             ri->data = NULL;
             ri->data_size = 0;
         } else if ((uint64_t)new_size > ri->file_size) {
-            if (ramfs_reserve(ri, new_size) < 0)
-                return -1;
+            int result = ramfs_reserve(ri, new_size);
+            if (result < 0)
+                return result;
             memset((char *)ri->data + ri->file_size, 0,
                    new_size - ri->file_size);
         } else if ((uint64_t)new_size < ri->file_size) {
@@ -406,16 +412,16 @@ static int ramfs_rename(inode_t *old_dir, dentry_t *old_dentry,
                         inode_t *new_dir, const char *new_name)
 {
     if (strlen(new_name) > MAX_NAME)
-        return -1;
+        return OS_ERR_TOO_LARGE;
     if (!old_dentry->inode || !old_dentry->inode->private_data)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
     ramfs_node_t *old_dir_node = (ramfs_node_t *)old_dir->private_data;
     ramfs_node_t *new_dir_node = (ramfs_node_t *)new_dir->private_data;
     ramfs_node_t *source_node = (ramfs_node_t *)old_dentry->inode->private_data;
     int same_name = old_dir == new_dir && strcmp(old_dentry->name, new_name) == 0;
     char *replacement = same_name ? NULL : kstrdup(new_name);
     if (!same_name && !replacement)
-        return -1;
+        return OS_ERR_NO_MEMORY;
 
     ramfs_node_t *first = old_dir_node;
     ramfs_node_t *second = new_dir_node;
@@ -451,7 +457,7 @@ static int ramfs_rename(inode_t *old_dir, dentry_t *old_dentry,
     spin_unlock(&first->lock);
     if (replacement)
         kfree(replacement);
-    return -1;
+    return OS_ERR_NOT_FOUND;
 }
 
 struct inode_operations ramfs_inode_ops = {
@@ -475,21 +481,22 @@ static int ramfs_release(UNUSED inode_t *inode,UNUSED file_t *file) {
 
 static ssize_t ramfs_read(file_t *file, char __user *buf, size_t len, loff_t *ppos) {
     inode_t *inode = file->inode;
-    if (!S_ISREG(inode->mode)) return -1;
+    if (!S_ISREG(inode->mode))
+        return S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_INVALID;
 
     ramfs_node_t *ri = inode->private_data;
     loff_t pos = *ppos;
     if (pos < 0)
-        return -1;
+        return OS_ERR_INVALID;
     if (inode->size != ri->file_size || ri->file_size > ri->data_size)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
     if (pos >= (loff_t)inode->size) return 0;
     if (!ri->data || (uint64_t)pos >= ri->data_size)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
     if (len > inode->size - pos)
         len = inode->size - pos;
     if (len > ri->data_size - pos)
-        return -1;
+        return OS_ERR_BAD_FORMAT;
 
     memcpy(buf, (char *)ri->data + pos, len);
     *ppos = pos + len;
@@ -498,18 +505,21 @@ static ssize_t ramfs_read(file_t *file, char __user *buf, size_t len, loff_t *pp
 
 static ssize_t ramfs_write(file_t *file, const char __user *buf, size_t len, loff_t *ppos) {
     inode_t *inode = file->inode;
-    if (!S_ISREG(inode->mode)) return -1;
+    if (!S_ISREG(inode->mode))
+        return S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_INVALID;
 
     ramfs_node_t *ri = inode->private_data;
     if (len == 0)
         return 0;
     loff_t pos = *ppos;
-    if (pos < 0 || (uint64_t)pos > UINT32_MAX ||
-        len > UINT32_MAX - (uint64_t)pos)
-        return -1;
+    if (pos < 0)
+        return OS_ERR_INVALID;
+    if ((uint64_t)pos > UINT32_MAX || len > UINT32_MAX - (uint64_t)pos)
+        return OS_ERR_TOO_LARGE;
     size_t new_size = (size_t)pos + len;
-    if (ramfs_reserve(ri, new_size) < 0)
-        return -1;
+    int result = ramfs_reserve(ri, new_size);
+    if (result < 0)
+        return result;
 
     if ((uint64_t)pos > ri->file_size)
         memset((char *)ri->data + ri->file_size, 0, pos - ri->file_size);
@@ -546,12 +556,12 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
             size_t name_len = strlen(de->name);
             if (name_len > MAX_NAME) {
                 spin_unlock(&dir_node->lock);
-                return -1;
+                return OS_ERR_BAD_FORMAT;
             }
             reclen = sizeof(struct dirent) + name_len + 1;
             if (reclen > count) {
                 spin_unlock(&dir_node->lock);
-                return -1;
+                return OS_ERR_INVALID;
             }
             child_ino = de->ino;
             strcpy(ud->d_name, de->name);
@@ -562,12 +572,12 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
     }
     spin_unlock(&dir_node->lock);
     if (!found)
-        return -1;
+        return 0;
 
     // 根据子节点 inode 号获取节点，以确定文件类型
     ramfs_node_t *child_node = ramfs_find_node(sb, child_ino);
     if (!child_node) {
-        return -1;
+        return OS_ERR_IO;
     }
 
     ud->d_ino = child_ino;
@@ -582,7 +592,7 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
     memcpy(dirp, ud, reclen);
 
     file->pos++;
-    return 0;
+    return reclen;
 }
 
 struct file_operations ramfs_file_ops = {

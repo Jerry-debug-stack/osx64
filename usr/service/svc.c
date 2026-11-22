@@ -1,4 +1,5 @@
 #include "service.h"
+#include "uerror.h"
 #include "uprintf.h"
 #include "ustring.h"
 
@@ -15,12 +16,22 @@ static int command_valid(const char *verb, const char *arg)
     return 0;
 }
 
+static void request_error(int result, const char *reply)
+{
+    if (result == OS_ERR_UNAVAILABLE)
+        dprintf(2, "svc: manager is not running\n");
+    else if (reply[0])
+        dprintf(2, "svc: %s", reply);
+    else
+        dprintf(2, "svc: request failed (%d)\n", result);
+}
+
 int main(char *argv[])
 {
     const char *verb = argv && argv[0] ? argv[0] : "";
     const char *arg = argv && argv[1] ? argv[1] : "";
     if ((argv && argv[1] && argv[2]) || !command_valid(verb, arg)) {
-        printf("usage: svc list|status [ID]|start|stop|restart ID|reload|enable|disable user:ID|shutdown\n");
+        dprintf(2, "usage: svc list|status [ID]|start|stop|restart ID|reload|enable|disable user:ID|shutdown\n");
         return 2;
     }
     char reply[8193];
@@ -28,8 +39,8 @@ int main(char *argv[])
         char cursor[24] = "";
         for (;;) {
             int result = svc_request("list", cursor, reply, sizeof(reply));
-            if (result) {
-                printf("svc: %s", result < 0 ? "manager is not running\n" : reply);
+            if (result < 0) {
+                request_error(result, reply);
                 return 1;
             }
             char *newline = strchr(reply, '\n');
@@ -42,7 +53,10 @@ int main(char *argv[])
         }
     }
     int result = svc_request(verb, arg, reply, sizeof(reply));
-    if (result < 0) printf("svc: manager is not running\n");
-    else printf(result ? "svc: %s" : "%s", reply);
-    return result ? 1 : 0;
+    if (result < 0) {
+        request_error(result, reply);
+        return 1;
+    }
+    printf("%s", reply);
+    return 0;
 }

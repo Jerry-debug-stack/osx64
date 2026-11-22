@@ -12,7 +12,9 @@ import sys
 import time
 
 
-PROMPT = re.compile(rb"\[root[^\r\n]*\]\$")
+# The line editor redraws an incomplete prompt after each typed character.
+# Match only a fresh line so the next command waits for the previous one.
+PROMPT = re.compile(rb"(?:^|\n)\[root[^\r\n]*\]\$ ")
 
 
 def digest(path):

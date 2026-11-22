@@ -4,11 +4,12 @@
 int main(char *argv[])
 {
     if (!argv || !argv[0] || argv[1]) {
-        printf("umount [target]\n");
-        exit(1);
+        dprintf(2, "usage: umount mount-point\n");
+        exit(2);
     }
-    if (umount(argv[0]) != 0) {
-        printf("umount: failed\n");
+    int result = umount(argv[0]);
+    if (result < 0) {
+        dprintf(2, "umount: %s failed (%d)\n", argv[0], result);
         exit(1);
     }
     exit(0);

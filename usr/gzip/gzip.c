@@ -224,14 +224,14 @@ int main(char *argv[])
     if (!source || (test ? output != NULL :
                    !output || argv[2] != NULL) ||
         (!test && !strcmp(source, output))) {
-        printf("usage: gzip [-1|-6|-d] INPUT OUTPUT | gzip -t INPUT\n");
+        dprintf(2, "usage: gzip [-1|-6|-d] INPUT OUTPUT | gzip -t INPUT\n");
         return 2;
     }
     int from = open(source, O_RDONLY | O_NOFOLLOW, 0);
     stat_t stat;
     if (from < 0 || fstat(from, &stat) || !S_ISREG(stat.mode)) {
         if (from >= 0) close(from);
-        printf("gzip: cannot read regular input file\n");
+        dprintf(2, "gzip: cannot read regular input file\n");
         return 1;
     }
     int to = -1;
@@ -239,7 +239,7 @@ int main(char *argv[])
         to = open(output, O_WRONLY | O_CREAT | O_EXCL, 0644);
         if (to < 0) {
             close(from);
-            printf("gzip: output already exists or cannot be created\n");
+            dprintf(2, "gzip: output already exists or cannot be created\n");
             return 1;
         }
     }
@@ -248,7 +248,7 @@ int main(char *argv[])
     if (close(from)) result = -1;
     if (to >= 0 && close(to)) result = -1;
     if (result && to >= 0) unlink(output);
-    if (result) printf("gzip: invalid input or I/O error\n");
+    if (result) dprintf(2, "gzip: invalid input or I/O error\n");
     else if (test) printf("gzip: verified %s\n", source);
     else printf("gzip: wrote %s\n", output);
     return result ? 1 : 0;

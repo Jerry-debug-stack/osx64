@@ -21,12 +21,12 @@ int main(char *argv[])
     for (int i = 0; argv[i]; i++) {
         int fd = open(argv[i], O_RDONLY, 0);
         if (fd < 0) {
-            printf("cat: cannot open %s\n", argv[i]);
+            dprintf(2, "cat: cannot open %s\n", argv[i]);
             status = 1;
             continue;
         }
         if (copy_fd(fd)) {
-            printf("cat: read or write failed: %s\n", argv[i]);
+            dprintf(2, "cat: read or write failed: %s\n", argv[i]);
             status = 1;
         }
         close(fd);

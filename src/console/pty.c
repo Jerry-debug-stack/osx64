@@ -94,16 +94,35 @@ static size_t pty_release_if_unused(pty_pair_t *pair,
     return count;
 }
 
+/* Remote PTYs feed terminal emulators, which need CR before a bare LF to
+ * begin the next line at column zero. Local display/COM1 masters already
+ * handle their own rendering. Both echo and slave output use this queue. */
+static bool pty_output_put_locked(pty_pair_t *pair, char c)
+{
+    uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
+    if (next == pair->s2m_tail) return false;
+    bool add_cr = pair->index >= PTY_LOCAL_COUNT && c == '\n' &&
+                  !pair->s2m_previous_cr;
+    if (add_cr) {
+        uint32_t after = (next + 1) % PTY_BUFSIZE;
+        if (after == pair->s2m_tail) return false;
+        pair->s2m_buf[pair->s2m_head] = '\r';
+        pair->s2m_buf[next] = '\n';
+        pair->s2m_head = after;
+    } else {
+        pair->s2m_buf[pair->s2m_head] = c;
+        pair->s2m_head = next;
+    }
+    pair->s2m_previous_cr = c == '\r';
+    return true;
+}
+
 static void ldisc_echo(struct pty_pair *pair, const char *data, size_t len)
 {
     // 将数据写入 s2m 缓冲区（回显）
     spin_lock(&pair->lock);
-    for (size_t i = 0; i < len; i++) {
-        uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
-        if (next == pair->s2m_tail) break; // 缓冲区满，丢弃
-        pair->s2m_buf[pair->s2m_head] = data[i];
-        pair->s2m_head = next;
-    }
+    for (size_t i = 0; i < len; i++)
+        if (!pty_output_put_locked(pair, data[i])) break;
     spin_unlock(&pair->lock);
 }
 
@@ -263,6 +282,7 @@ static int pty_master_acquire(pty_pair_t *pair, struct file *file)
         pair->allocated = true;
         pair->m2s_head = pair->m2s_tail = 0;
         pair->s2m_head = pair->s2m_tail = 0;
+        pair->s2m_previous_cr = false;
         ldisc_init(&pair->ldisc);
         wait_queue_init(&pair->wq_s_r);
         wait_queue_init(&pair->wq_s_w);
@@ -424,7 +444,7 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
         spin_lock(&ld->lock);
         if (signal_pending_unblocked(get_current())) {
             spin_unlock(&ld->lock);
-            return USER_ERR_INTERRUPTED;
+            return OS_ERR_INTERRUPTED;
         }
         if (!(ld->termios.c_lflag & ICANON) &&
             pair->m2s_head != pair->m2s_tail) {
@@ -448,7 +468,7 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
             spin_lock(&pair->wq_s_r.lock);
             spin_unlock(&ld->lock);
             bool interrupted = sleep_on_interruptible_locked(&pair->wq_s_r);
-            if (interrupted) return USER_ERR_INTERRUPTED;
+            if (interrupted) return OS_ERR_INTERRUPTED;
             continue;
         }
         break;
@@ -468,7 +488,7 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
     if (!line) {
         ld->completed_tail = (tail + 1) % LINE_QUEUE_SIZE;
         spin_unlock(&ld->lock);
-        return TTY_READ_LINE_TOO_LONG;
+        return OS_ERR_TRUNCATED;
     }
     size_t remaining = ld->completed_lengths[tail] - ld->completed_offsets[tail];
     char *retired = NULL;
@@ -508,8 +528,7 @@ static ssize_t pty_slave_write(struct file *file, const char *buf, size_t len, U
         size_t copied = 0;
         spin_lock(&pair->lock);
         while (copied < chunk) {
-            uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
-            if (next == pair->s2m_tail) {
+            if (!pty_output_put_locked(pair, staged[copied])) {
                 if (pair->master_ref == 0)
                     break;
                 spin_lock(&pair->wq_s_w.lock);
@@ -518,8 +537,7 @@ static ssize_t pty_slave_write(struct file *file, const char *buf, size_t len, U
                 spin_lock(&pair->lock);
                 continue;
             }
-            pair->s2m_buf[pair->s2m_head] = staged[copied++];
-            pair->s2m_head = next;
+            copied++;
         }
         spin_unlock(&pair->lock);
         count += copied;

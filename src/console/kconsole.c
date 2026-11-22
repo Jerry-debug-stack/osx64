@@ -169,7 +169,7 @@ static void sh_start(char *std_name){
     char path[64];
     char os_root_env[64];
     char *envp[] = {os_root_env, NULL};
-    sprintf(path, "%s/bash", sizeof(path), root);
+    sprintf(path, "%s/bin/bash", sizeof(path), root);
     sprintf(os_root_env, "OS_ROOT=%s", sizeof(os_root_env), root);
     int ret = sys_execve(path, argv, envp);
     wb_printf("sys_execve %s failed: %d\n", path, ret);

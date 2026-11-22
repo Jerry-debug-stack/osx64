@@ -443,7 +443,7 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
     pcb_t *now_pcb = this_cpu->now_running;
     if (status && !user_buffer_accessible(now_pcb->cr3, status,
                                           sizeof(*status), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     while (1) {
         uint8_t intr = io_cli();
         spin_lock(&now_pcb->childs.lock);
@@ -471,7 +471,7 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
         if (!has_match) {
             spin_unlock(&now_pcb->childs.lock);
             io_set_intr(intr);
-            return -1;
+            return OS_ERR_NO_CHILD;
         }
         if (nonblock) {
             spin_unlock(&now_pcb->childs.lock);
@@ -484,7 +484,7 @@ static int waitpid_impl(int pid, int *status, bool nonblock)
         spin_unlock(&now_pcb->childs.lock);
         bool interrupted = sleep_on_interruptible_locked(&now_pcb->wait_queue);
         io_set_intr(intr);
-        if (interrupted) return USER_ERR_INTERRUPTED;
+        if (interrupted) return OS_ERR_INTERRUPTED;
     }
 }
 
@@ -503,7 +503,7 @@ int sys_waitpid_nonblock(int pid, int *status)
 int sys_terminate_child(int pid)
 {
     if (pid <= 0)
-        return -1;
+        return OS_ERR_INVALID;
     pcb_t *parent = get_current();
     spin_lock(&parent->childs.lock);
     list_head_t *entry;
@@ -516,7 +516,7 @@ int sys_terminate_child(int pid)
         }
     }
     spin_unlock(&parent->childs.lock);
-    return -1;
+    return OS_ERR_NO_CHILD;
 }
 
 void task_check_termination(void)
@@ -756,18 +756,18 @@ static int exec_open_path(const char *path)
     while (length < USER_PATH_MAX_BYTES && path[length])
         length++;
     if (length == USER_PATH_MAX_BYTES)
-        return -4;
+        return OS_ERR_TOO_LARGE;
     char *snapshot = kmalloc(length + 1);
     if (!snapshot)
-        return -2;
+        return OS_ERR_NO_MEMORY;
     memcpy(snapshot, path, length + 1);
     if (snapshot[length] != '\0') {
         kfree(snapshot);
-        return -4;
+        return OS_ERR_INVALID;
     }
     int fd = sys_open(snapshot, O_RDONLY, 0);
     kfree(snapshot);
-    return fd < 0 ? -4 : fd;
+    return fd;
 }
 
 int sys_execv(const char* path, char* const argv[])
@@ -778,14 +778,14 @@ int sys_execv(const char* path, char* const argv[])
 int sys_execve(const char* path, char* const argv[], char* const envp[])
 {
     if (!path || !argv)
-        return -1;
+        return OS_ERR_INVALID;
     char *temp = kmalloc(EXEC_ARG_PAGE_SIZE);
     if (!temp)
-        return -2;
+        return OS_ERR_NO_MEMORY;
     char **new_argv, **new_envp;
     if (prepare_exec_args(temp, argv, envp, &new_argv, &new_envp) < 0) {
         kfree(temp);
-        return -5;
+        return OS_ERR_TOO_LARGE;
     }
     pcb_t *current = get_current();
     int fd = exec_open_path(path);
@@ -793,11 +793,12 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         kfree(temp);
         return fd;
     }
-    elf_image_t* image = elf_file_executable(fd);
+    int image_error = OS_ERR_UNCLASSIFIED;
+    elf_image_t* image = elf_file_executable(fd, &image_error);
     if (!image) {
         sys_close(fd);
         kfree(temp);
-        return -3;
+        return image_error;
     }
 
     uint64_t cr3 = (uint64_t)kmalloc(4096);
@@ -805,7 +806,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         kfree(image);
         sys_close(fd);
         kfree(temp);
-        return -2;
+        return OS_ERR_NO_MEMORY;
     }
     memset((void *)cr3, 0, 2048);
     memcpy((void *)(cr3 + 2048), (void *)((uint64_t)vir_ptable4 + 2048), 2048);
@@ -873,22 +874,22 @@ int fork_enter(unsigned long rsp)
 {
     pcb_t* current = get_current();
     if (current->is_ker)
-        return -1;
+        return OS_ERR_INVALID;
     uint64_t* cr3 = kmalloc(4096);
     if (!cr3)
-        return -1;
+        return OS_ERR_NO_MEMORY;
     memset(cr3, 0, 2048);
     memcpy(cr3 + 256, vir_ptable4 + 256, 2048);
 
     if (copy_pagetable_and_mem((uint64_t)cr3, current->cr3) < 0) {
         free_ptable_and_mem((uint64_t)cr3);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
 
     pcb_t *child = put_thread(current->name,NULL,current,false,NULL);
     if (!child) {
         free_ptable_and_mem((uint64_t)cr3);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     child->cr3 = (uint64_t)cr3;
     child->pgid = current->pgid;

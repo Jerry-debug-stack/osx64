@@ -30,17 +30,17 @@ int main(char *argv[])
 {
     uint16_t port;
     if (!argv || !argv[0] || argv[1] || parse_port(argv[0], &port)) {
-        printf("usage: udpecho port\n");
+        dprintf(2, "usage: udpecho port\n");
         return 2;
     }
     int socket = udp_open(port);
     if (socket < 0) {
-        printf("udpecho: cannot bind port %u\n", port);
+        dprintf(2, "udpecho: cannot bind port %u\n", port);
         return 1;
     }
     char *bytes = malloc(UDP_RECV_MAX);
     if (!bytes) {
-        printf("udpecho: cannot allocate receive buffer\n");
+        dprintf(2, "udpecho: cannot allocate receive buffer\n");
         close(socket);
         return 1;
     }
@@ -53,14 +53,14 @@ int main(char *argv[])
         if (size == NET_ERR_ICMP) {
             net_icmp_error_t error;
             if (net_get_error(socket, &error) == 1)
-                printf("udpecho: ICMP error type %u code %u for port %u\n",
+                dprintf(2, "udpecho: ICMP error type %u code %u for port %u\n",
                        error.type, error.code, error.peer.port);
             continue;
         }
         if (size < 0) break;
         if (direct_peer(&peer) &&
             udp_sendto(socket, &peer, bytes, (size_t)size) != size)
-            printf("udpecho: reply failed\n");
+            dprintf(2, "udpecho: reply failed\n");
     }
     free(bytes);
     close(socket);

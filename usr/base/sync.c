@@ -8,7 +8,7 @@ int main(char *argv[])
         exit(1);
     }
     if (sync() < 0) {
-        printf("sync: writeback failed\n");
+        dprintf(2, "sync: writeback failed\n");
         exit(1);
     }
     exit(0);

@@ -51,12 +51,12 @@
 #define TCP_OPT_SACK 5
 #define TCP_SACK_MAX_BLOCKS 4
 #define TCP_CWND_MAX TCP_TX_BUFFER_BYTES
-#define TCP_RTO_MIN_MS 1000
+#define TCP_RTO_MIN_MS NET_TCP_FAILURE_TIMEOUT_MIN_MS
 #define TCP_RTO_MAX_MS 60000
 #define TCP_SWS_OVERRIDE_MS 200
 #define TCP_RX_UPDATE_THRESHOLD TCP_MSS_MAX
-#define TCP_DATA_FAILURE_MS 120000
-#define TCP_SYN_FAILURE_MS 180000
+#define TCP_DATA_FAILURE_MS NET_TCP_FAILURE_TIMEOUT_DEFAULT_MS
+#define TCP_SYN_FAILURE_MS NET_TCP_SYN_RETRY_CEILING_MS
 #define TCP_FIN_WAIT2_ORPHAN_MS 60000
 #define TCP_TIME_WAIT_MS 240000
 
@@ -620,10 +620,10 @@ int net_is_configured(void)
 
 int net_get_info(net_interface_info_t *user_info)
 {
-    if (!active_device ||
-        !user_buffer_accessible(get_current()->cr3, user_info,
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!user_buffer_accessible(get_current()->cr3, user_info,
                                 sizeof(*user_info), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     net_interface_info_t info = {0};
     uint32_t generation;
     for (;;) {
@@ -653,15 +653,15 @@ int net_get_info(net_interface_info_t *user_info)
 
 int net_set_config(const net_ipv4_config_t *user_config)
 {
-    if (!active_device ||
-        !user_buffer_accessible(get_current()->cr3, user_config,
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!user_buffer_accessible(get_current()->cr3, user_config,
                                 sizeof(*user_config), false))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     net_ipv4_config_t config = *user_config;
     if ((config.lease_seconds && !config.address) ||
         (config.dns && (!config.address || !unicast_ip(config.dns))) ||
         valid_config(config.address, config.netmask, config.gateway))
-        return -1;
+        return OS_ERR_INVALID;
     spin_lock(&state_lock);
     bool route_changed = ipv4.address != config.address ||
                          ipv4.netmask != config.netmask ||
@@ -971,8 +971,9 @@ static int wait_probe(uint32_t wait_ms, uint32_t generation)
         bool changed = config_generation != generation;
         spin_unlock(&state_lock);
         if (conflict) return 1;
-        if (changed) return -1;
-        if (!active_device->link_up(active_device->context)) return -1;
+        if (changed) return OS_ERR_AGAIN;
+        if (!active_device->link_up(active_device->context))
+            return OS_ERR_NET_UNREACH;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= wait_ms)
             return 0;
         sys_yield();
@@ -981,9 +982,11 @@ static int wait_probe(uint32_t wait_ms, uint32_t generation)
 
 int net_probe_address(uint32_t address, uint32_t netmask)
 {
-    if (!address || !active_device ||
-        !active_device->link_up(active_device->context) ||
-        valid_config(address, netmask, 0)) return -1;
+    if (!address || valid_config(address, netmask, 0))
+        return OS_ERR_INVALID;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!active_device->link_up(active_device->context))
+        return OS_ERR_NET_UNREACH;
     uint32_t generation;
     (void)config_snapshot(&generation);
     spin_lock(&state_lock);
@@ -1002,7 +1005,7 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     for (unsigned n = 0; n < 3 && result == 0; n++) {
         if (send_arp(1, broadcast, address, NULL, &zero, generation,
                      false)) {
-            result = -1;
+            result = OS_ERR_IO;
             break;
         }
         unsigned wait_ms = n == 2 ? 2000 :
@@ -2672,19 +2675,20 @@ static udp_socket_t *udp_fd_socket(int fd)
 
 int net_udp_open_ex(uint16_t port, uint32_t flags)
 {
-    if (!active_device || (flags & ~UDP_OPEN_REUSE) ||
-        (!port && flags)) return NET_ERR_FAILURE;
+    if ((flags & ~UDP_OPEN_REUSE) || (!port && flags))
+        return OS_ERR_INVALID;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
-    if (fd < 0) return -1;
+    if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     file_t *file = kmalloc(sizeof(*file));
     udp_socket_t *sock = kmalloc(sizeof(*sock));
     if (!file || !sock) {
         if (file) kfree(file);
         if (sock) kfree(sock);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     memset(file, 0, sizeof(*file));
     memset(sock, 0, sizeof(*sock));
@@ -2711,7 +2715,7 @@ int net_udp_open_ex(uint16_t port, uint32_t flags)
         spin_unlock(&udp_lock);
         kfree(sock);
         kfree(file);
-        return -1;
+        return slot < 0 ? OS_ERR_TOO_MANY_FILES : OS_ERR_ADDR_IN_USE;
     }
     sock->port = port;
     sock->reuse = (flags & UDP_OPEN_REUSE) != 0;
@@ -2736,8 +2740,9 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
                        uint32_t generation, uint64_t call_started,
                        uint32_t timeout_ms)
 {
-    if (!active_device || !active_device->link_up(active_device->context) ||
-        !on_link(config, destination)) return -1;
+    if (!active_device || !active_device->link_up(active_device->context))
+        return OS_ERR_UNAVAILABLE;
+    if (!on_link(config, destination)) return OS_ERR_NET_UNREACH;
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         uint64_t now = hpet_counter_now();
@@ -2751,11 +2756,11 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
         bool request = !found && !changed &&
                        arp_request_due(destination, now);
         spin_unlock(&state_lock);
-        if (changed) return -1;
+        if (changed) return OS_ERR_UNAVAILABLE;
         if (found) return 0;
         if (request && send_arp(1, broadcast, destination, NULL, config,
                                 generation, false))
-            return -1;
+            return OS_ERR_IO;
         uint64_t started = hpet_counter_now();
         while (hpet_elapsed_ms(started, hpet_counter_now()) <
                ARP_REQUEST_INTERVAL_MS) {
@@ -2769,7 +2774,7 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
             changed = config_generation != generation;
             spin_unlock(&state_lock);
             if (changed || !active_device->link_up(active_device->context))
-                return -1;
+                return OS_ERR_UNAVAILABLE;
             if (found) return 0;
             sys_yield();
         }
@@ -2781,7 +2786,7 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
     bool found = config_generation == generation &&
                  arp_lookup(destination, mac, hpet_counter_now());
     spin_unlock(&state_lock);
-    return found ? 0 : -1;
+    return found ? 0 : OS_ERR_TIMEOUT;
 }
 
 int net_udp_sendto(int fd, const udp_peer_t *user_peer,
@@ -2789,11 +2794,12 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
 {
     udp_socket_t *sock = udp_fd_socket(fd);
     pcb_t *task = get_current();
-    if (!sock || !user_buffer_accessible(task->cr3, user_peer,
-                                        sizeof(*user_peer), false) ||
-        length > UDP_SEND_MAX ||
+    if (!sock) return OS_ERR_BAD_FD;
+    if (length > UDP_SEND_MAX) return OS_ERR_TOO_LARGE;
+    if (!user_buffer_accessible(task->cr3, user_peer,
+                                sizeof(*user_peer), false) ||
         !user_buffer_accessible(task->cr3, user_data, length, false))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     udp_peer_t peer = *user_peer;
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
@@ -2802,16 +2808,18 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     bool broadcast = local_broadcast(&config, peer.ip);
     if (peer.reserved &&
         (!dhcp_broadcast || peer.reserved != UDP_SEND_SOURCE_ZERO))
-        return -1;
+        return OS_ERR_INVALID;
+    if (!peer.port) return OS_ERR_INVALID;
+    if (broadcast && !config.address && !dhcp_broadcast)
+        return OS_ERR_UNAVAILABLE;
     uint32_t hop;
-    if (!peer.port || (broadcast && !config.address && !dhcp_broadcast) ||
-        (!broadcast && next_hop(&config, generation, peer.ip, &hop)))
-        return -1;
+    if (!broadcast && next_hop(&config, generation, peer.ip, &hop))
+        return OS_ERR_NET_UNREACH;
     /* INIT uses 0.0.0.0, but REBINDING broadcasts from the leased address. */
     uint32_t source_ip = dhcp_broadcast && peer.reserved ? 0 : config.address;
     size_t udp_length = 8 + length;
     uint8_t *udp = kmalloc(udp_length);
-    if (!udp) return -1;
+    if (!udp) return OS_ERR_NO_MEMORY;
     spin_lock(&state_lock);
     uint16_t ip_id = next_identifier++;
     spin_unlock(&state_lock);
@@ -2825,16 +2833,19 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
     uint8_t mac[6];
     if (broadcast)
         memset(mac, 0xff, sizeof(mac));
-    else if (resolve_mac(hop, mac, &config, generation,
-                         hpet_counter_now(), NET_TIMEOUT_INFINITE)) {
-        kfree(udp);
-        return -1;
+    else {
+        int result = resolve_mac(hop, mac, &config, generation,
+                                 hpet_counter_now(), NET_TIMEOUT_INFINITE);
+        if (result) {
+            kfree(udp);
+            return result;
+        }
     }
     uint32_t now_generation;
     (void)config_snapshot(&now_generation);
     if (now_generation != generation) {
         kfree(udp);
-        return -1;
+        return OS_ERR_UNAVAILABLE;
     }
     spin_lock(&udp_lock);
     uint16_t path_mtu = broadcast ? IPV4_INTERFACE_MTU :
@@ -2888,19 +2899,20 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
             sock->sent[sent_slot].generation == generation)
             sock->sent[sent_slot].valid = 0;
         spin_unlock(&udp_lock);
-        return -1;
+        return OS_ERR_IO;
     }
     return (int)length;
 }
 
 int net_udp_path_mtu(uint32_t destination)
 {
-    if (!active_device || !unicast_ip(destination)) return -1;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!unicast_ip(destination)) return OS_ERR_INVALID;
     uint32_t generation, hop;
     net_ipv4_config_t config = config_snapshot(&generation);
-    if (!config.address ||
-        next_hop(&config, generation, destination, &hop))
-        return -1;
+    if (!config.address) return OS_ERR_UNAVAILABLE;
+    if (next_hop(&config, generation, destination, &hop))
+        return OS_ERR_NET_UNREACH;
     spin_lock(&udp_lock);
     uint16_t mtu = udp_path_mtu_locked(destination, generation,
                                        hpet_counter_now());
@@ -2913,11 +2925,12 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
 {
     udp_socket_t *sock = udp_fd_socket(fd);
     pcb_t *task = get_current();
-    if (!sock || capacity > UDP_RECV_MAX ||
-        !user_buffer_accessible(task->cr3, user_peer,
+    if (!sock) return OS_ERR_BAD_FD;
+    if (capacity > UDP_RECV_MAX) return OS_ERR_TOO_LARGE;
+    if (!user_buffer_accessible(task->cr3, user_peer,
                                 sizeof(*user_peer), true) ||
         !user_buffer_accessible(task->cr3, user_data, capacity, true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     uint64_t started = hpet_counter_now();
     /* Sample before checking the queue: a packet arriving before sleep
      * changes the sequence and prevents a lost wakeup. */
@@ -3061,18 +3074,31 @@ static int tcp_release(inode_t *inode, file_t *file)
 
 static file_operations_t tcp_file_ops = {.release = tcp_release};
 
+/* Only classify a closed socket when the receive or transmit path recorded
+ * a cause. An ordinary local close has no failure reason to invent. */
+static int tcp_closed_error(const tcp_socket_t *sock)
+{
+    if (sock->icmp_hard) return OS_ERR_ICMP;
+    if (sock->reset) return OS_ERR_CONN_RESET;
+    if (sock->failure_reason == NET_TCP_FAIL_TIMEOUT) return OS_ERR_TIMEOUT;
+    if (sock->failure_reason == NET_TCP_FAIL_LOCAL) return OS_ERR_IO;
+    return OS_ERR_UNCLASSIFIED;
+}
+
 int net_tcp_listen(uint16_t port)
 {
-    if (!active_device || !port ||
-        !active_device->link_up(active_device->context)) return -1;
+    if (!port) return OS_ERR_INVALID;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!active_device->link_up(active_device->context))
+        return OS_ERR_NET_UNREACH;
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
-    if (!config.address) return -1;
+    if (!config.address) return OS_ERR_NET_UNREACH;
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
-    if (fd < 0) return -1;
+    if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     /* A listener reserves sixteen full receive buffers. Reject the common
      * duplicate-port/full-table cases before allocating about 2.4 MiB.
      * The registration check below still resolves concurrent listeners. */
@@ -3083,13 +3109,14 @@ int net_tcp_listen(uint16_t port)
         else if (tcp_sockets[i]->local_port == port) already_bound = true;
     }
     spin_unlock(&tcp_lock);
-    if (!available || already_bound) return -1;
+    if (!available || already_bound)
+        return already_bound ? OS_ERR_ADDR_IN_USE : OS_ERR_TOO_MANY_FILES;
     file_t *file = kmalloc(sizeof(*file));
     tcp_socket_t *listener = kmalloc(sizeof(*listener));
     if (!file || !listener) {
         if (file) kfree(file);
         if (listener) kfree(listener);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     memset(file, 0, sizeof(*file));
     memset(listener, 0, sizeof(*listener));
@@ -3099,7 +3126,7 @@ int net_tcp_listen(uint16_t port)
             for (unsigned j = 0; j < i; j++) kfree(listener->pending[j]);
             kfree(listener);
             kfree(file);
-            return -1;
+            return OS_ERR_NO_MEMORY;
         }
         memset(listener->pending[i], 0, sizeof(tcp_socket_t));
         listener->pending[i]->state = TCP_CLOSED;
@@ -3122,7 +3149,7 @@ int net_tcp_listen(uint16_t port)
             kfree(listener->pending[i]);
         kfree(listener);
         kfree(file);
-        return -1;
+        return occupied ? OS_ERR_ADDR_IN_USE : OS_ERR_TOO_MANY_FILES;
     }
     tcp_sockets[slot] = listener;
     spin_unlock(&tcp_lock);
@@ -3139,20 +3166,23 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
     tcp_socket_t *listener = tcp_fd_socket(listen_fd);
-    if (!listener || !user_peer || !timeout_ms ||
-        !user_buffer_accessible(task->cr3, user_peer,
-                                sizeof(*user_peer), true)) return -1;
+    if (!listener) return OS_ERR_BAD_FD;
+    if (!timeout_ms) return OS_ERR_INVALID;
+    if (!user_buffer_accessible(task->cr3, user_peer,
+                                sizeof(*user_peer), true))
+        return OS_ERR_BAD_ADDRESS;
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
-    if (fd < 0) return -1;
+    if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     for (;;) {
         uint32_t generation;
         (void)config_snapshot(&generation);
         if (generation != listener->generation ||
-            !active_device->link_up(active_device->context)) return -1;
+            !active_device->link_up(active_device->context))
+            return OS_ERR_NET_UNREACH;
         spin_lock(&tcp_lock);
         bool listening = listener->state == TCP_LISTEN;
         bool ready = false, free_slot = false;
@@ -3165,7 +3195,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
             if (!tcp_sockets[i]) free_slot = true;
         spin_unlock(&tcp_lock);
-        if (!listening) return -1;
+        if (!listening) return OS_ERR_INVALID;
         if (ready && free_slot) break;
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
@@ -3179,7 +3209,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
     if (!file || !replacement) {
         if (file) kfree(file);
         if (replacement) kfree(replacement);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     memset(file, 0, sizeof(*file));
     memset(replacement, 0, sizeof(*replacement));
@@ -3204,7 +3234,7 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
         spin_unlock(&tcp_lock);
         kfree(file);
         kfree(replacement);
-        return -1;
+        return OS_ERR_INVALID;
     }
     if (!accepted) {
         spin_unlock(&tcp_lock);
@@ -3236,11 +3266,12 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
 int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
-    if (!sock || (timeout_ms && timeout_ms < TCP_RTO_MIN_MS)) return -1;
+    if (!sock) return OS_ERR_BAD_FD;
+    if (timeout_ms && timeout_ms < TCP_RTO_MIN_MS) return OS_ERR_INVALID;
     spin_lock(&tcp_lock);
     if (sock->state != TCP_ESTABLISHED && sock->state != TCP_CLOSE_WAIT) {
         spin_unlock(&tcp_lock);
-        return -1;
+        return OS_ERR_INVALID;
     }
     sock->data_failure_ms = timeout_ms;
     spin_unlock(&tcp_lock);
@@ -3251,11 +3282,12 @@ int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms)
 int net_tcp_set_nodelay(int fd, int enabled)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
-    if (!sock || (enabled != 0 && enabled != 1)) return -1;
+    if (!sock) return OS_ERR_BAD_FD;
+    if (enabled != 0 && enabled != 1) return OS_ERR_INVALID;
     spin_lock(&tcp_lock);
     if (sock->state != TCP_ESTABLISHED && sock->state != TCP_CLOSE_WAIT) {
         spin_unlock(&tcp_lock);
-        return -1;
+        return OS_ERR_INVALID;
     }
     sock->no_delay = enabled;
     spin_unlock(&tcp_lock);
@@ -3266,12 +3298,14 @@ int net_tcp_set_nodelay(int fd, int enabled)
 int net_tcp_get_status(int fd, net_tcp_status_t *user_status)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
-    if (!sock || !user_buffer_accessible(get_current()->cr3, user_status,
-                                         sizeof(*user_status), true)) return -1;
+    if (!sock) return OS_ERR_BAD_FD;
+    if (!user_buffer_accessible(get_current()->cr3, user_status,
+                                sizeof(*user_status), true))
+        return OS_ERR_BAD_ADDRESS;
     spin_lock(&tcp_lock);
     if (sock->state == TCP_LISTEN || sock->state == TCP_SYN_SENT) {
         spin_unlock(&tcp_lock);
-        return -1;
+        return OS_ERR_INVALID;
     }
     net_tcp_status_t status = {
         .failure_timeout_ms = sock->data_failure_ms,
@@ -3302,15 +3336,18 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
     task->last_connect_error_valid = 0;
-    if (!active_device || !user_buffer_accessible(task->cr3, user_peer,
-                              sizeof(*user_peer), false) ||
-        !timeout_ms) return -1;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!timeout_ms) return OS_ERR_INVALID;
+    if (!user_buffer_accessible(task->cr3, user_peer,
+                                sizeof(*user_peer), false))
+        return OS_ERR_BAD_ADDRESS;
     udp_peer_t peer = *user_peer;
     uint64_t started = hpet_counter_now();
-    if (!peer.port || peer.reserved) return -1;
+    if (!peer.port || peer.reserved) return OS_ERR_INVALID;
     uint32_t generation, hop;
     net_ipv4_config_t config = config_snapshot(&generation);
-    if (next_hop(&config, generation, peer.ip, &hop)) return -1;
+    if (next_hop(&config, generation, peer.ip, &hop))
+        return OS_ERR_NET_UNREACH;
     uint8_t mac[6];
     int arp_result = resolve_mac(hop, mac, &config, generation,
                                  started, timeout_ms);
@@ -3318,13 +3355,13 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
         if (!task->files[i]) { fd = i; break; }
-    if (fd < 0) return -1;
+    if (fd < 0) return OS_ERR_TOO_MANY_FILES;
     file_t *file = kmalloc(sizeof(*file));
     tcp_socket_t *sock = kmalloc(sizeof(*sock));
     if (!file || !sock) {
         if (file) kfree(file);
         if (sock) kfree(sock);
-        return -1;
+        return OS_ERR_NO_MEMORY;
     }
     memset(file, 0, sizeof(*file));
     memset(sock, 0, sizeof(*sock));
@@ -3369,7 +3406,8 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         spin_unlock(&tcp_lock);
         kfree(sock);
         kfree(file);
-        return -1;
+        if (current_generation != generation) return OS_ERR_UNAVAILABLE;
+        return slot < 0 ? OS_ERR_TOO_MANY_FILES : OS_ERR_ADDR_IN_USE;
     }
     tcp_sockets[slot] = sock;
     spin_unlock(&tcp_lock);
@@ -3398,7 +3436,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         spin_unlock(&tcp_lock);
         if (before_send == TCP_ESTABLISHED) return fd;
         if (before_send == TCP_CLOSED) {
-            if (icmp_failed) failure = NET_ERR_ICMP;
+            failure = icmp_failed ? NET_ERR_ICMP : OS_ERR_CONN_RESET;
             goto failed;
         }
         if (signal_pending_unblocked(task)) {
@@ -3409,9 +3447,14 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         if ((timeout_ms != NET_TIMEOUT_INFINITE && elapsed >= timeout_ms) ||
             elapsed >= TCP_SYN_FAILURE_MS)
             break;
-        if (current_generation != generation ||
-            send_data_frame(frame, bytes, generation))
+        if (current_generation != generation) {
+            failure = OS_ERR_UNAVAILABLE;
             break;
+        }
+        if (send_data_frame(frame, bytes, generation)) {
+            failure = OS_ERR_IO;
+            break;
+        }
         uint64_t sent = hpet_counter_now();
         for (;;) {
             spin_lock(&tcp_lock);
@@ -3427,7 +3470,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
                 return fd;
             }
             if (state == TCP_CLOSED) {
-                if (icmp_failed) failure = NET_ERR_ICMP;
+                failure = icmp_failed ? NET_ERR_ICMP : OS_ERR_CONN_RESET;
                 goto failed;
             }
             if (signal_pending_unblocked(task)) {
@@ -3793,17 +3836,21 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
                              uint32_t timeout_ms, bool urgent)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
-    if (!sock || !length || length > TCP_SEND_MAX ||
-        !timeout_ms ||
-        !user_buffer_accessible(get_current()->cr3, user_data,
-                                length, false)) return -1;
+    if (!sock) return OS_ERR_BAD_FD;
+    if (!length || !timeout_ms) return OS_ERR_INVALID;
+    if (length > TCP_SEND_MAX) return OS_ERR_TOO_LARGE;
+    if (!user_buffer_accessible(get_current()->cr3, user_data,
+                                length, false)) return OS_ERR_BAD_ADDRESS;
     uint8_t *data = kmalloc(length);
-    if (!data) return -1;
+    if (!data) return OS_ERR_NO_MEMORY;
     memcpy(data, user_data, length);
     uint8_t *buffer = NULL;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     bool interrupted = false;
+    bool no_memory = false;
+    bool connection_dead = false;
+    int closed_error = OS_ERR_UNCLASSIFIED;
     for (;;) {
         spin_lock(&tcp_lock);
         bool dead = sock->state != TCP_ESTABLISHED &&
@@ -3855,12 +3902,19 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
             return (int)length;
         }
         bool need_buffer = !dead && !sock->sending && !buffer;
+        if (dead) {
+            connection_dead = true;
+            closed_error = sock->state == TCP_CLOSED ?
+                           tcp_closed_error(sock) :
+                           sock->state == TCP_FIN_WAIT ?
+                           OS_ERR_BROKEN_PIPE : OS_ERR_INVALID;
+        }
         spin_unlock(&tcp_lock);
         if (dead) break;
         if (need_buffer) {
             buffer = kmalloc(TCP_TX_BUFFER_BYTES +
                              2U * TCP_TX_BITMAP_BYTES);
-            if (!buffer) break;
+            if (!buffer) { no_memory = true; break; }
             memset(buffer + TCP_TX_BUFFER_BYTES, 0,
                    2U * TCP_TX_BITMAP_BYTES);
             continue;
@@ -3876,6 +3930,8 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
     kfree(data);
     if (buffer) kfree(buffer);
     if (interrupted) return NET_ERR_INTERRUPTED;
+    if (no_memory) return OS_ERR_NO_MEMORY;
+    if (connection_dead) return closed_error;
     return timeout_ms != NET_TIMEOUT_INFINITE &&
            hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms ?
            NET_ERR_TIMEOUT : NET_ERR_FAILURE;
@@ -3897,15 +3953,22 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
                  uint32_t timeout_ms)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
-    if (!sock || !capacity || capacity > TCP_RECV_MAX ||
-        !user_buffer_accessible(get_current()->cr3, user_data,
-                                capacity, true)) return -1;
+    if (!sock) return OS_ERR_BAD_FD;
+    if (!capacity) return OS_ERR_INVALID;
+    if (capacity > TCP_RECV_MAX) return OS_ERR_TOO_LARGE;
+    if (!user_buffer_accessible(get_current()->cr3, user_data,
+                                capacity, true)) return OS_ERR_BAD_ADDRESS;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     uint8_t data[TCP_RECV_MAX], ack[14 + 20 + 60];
     for (;;) {
         size_t count = 0, ack_bytes = 0;
         spin_lock(&tcp_lock);
+        if (sock->state == TCP_LISTEN || sock->state == TCP_SYN_SENT ||
+            sock->state == TCP_SYN_RECEIVED) {
+            spin_unlock(&tcp_lock);
+            return OS_ERR_INVALID;
+        }
         if (sock->rx_count) {
             uint32_t advertised = tcp_receive_window(sock);
             count = sock->rx_count < capacity ? sock->rx_count : capacity;
@@ -3929,16 +3992,18 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
             }
         }
         bool eof = sock->peer_fin, dead = sock->state == TCP_CLOSED;
+        int closed_error = dead ? tcp_closed_error(sock) : 0;
         spin_unlock(&tcp_lock);
         if (ack_bytes)
             send_control_frame(ack, ack_bytes, sock->generation);
         if (count) { memcpy(user_data, data, count); return count; }
         if (eof) return 0;
-        if (dead) return -1;
+        if (dead) return closed_error;
         uint32_t generation;
         (void)config_snapshot(&generation);
         if (generation != sock->generation ||
-            !active_device->link_up(active_device->context)) return -1;
+            !active_device->link_up(active_device->context))
+            return OS_ERR_UNAVAILABLE;
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
@@ -3951,16 +4016,18 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
 int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
-    if (!sock) return -1;
+    if (!sock) return OS_ERR_BAD_FD;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     for (;;) {
         spin_lock(&tcp_lock);
         uint8_t sending = sock->sending;
         bool dead = sock->state == TCP_CLOSED;
+        int closed_error = dead ? tcp_closed_error(sock) : 0;
         spin_unlock(&tcp_lock);
         if (!sending) break;
-        if (dead || sending == 1) return -1;
+        if (dead) return closed_error;
+        if (sending == 1) return OS_ERR_BUSY;
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
             return NET_ERR_TIMEOUT;
@@ -3973,7 +4040,7 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
     spin_lock(&tcp_lock);
     if (sock->sending) {
         spin_unlock(&tcp_lock);
-        return -1;
+        return OS_ERR_BUSY;
     }
     if (sock->state == TCP_ESTABLISHED || sock->state == TCP_CLOSE_WAIT) {
         sock->active_closer = sock->state == TCP_ESTABLISHED;
@@ -3992,22 +4059,25 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
     } else if (sock->state == TCP_FIN_WAIT && sock->fin_acked) {
         sock->graceful_close = 1;
     } else {
+        int error = sock->state == TCP_CLOSED ?
+                    tcp_closed_error(sock) : OS_ERR_INVALID;
         spin_unlock(&tcp_lock);
-        return -1;
+        return error;
     }
     spin_unlock(&tcp_lock);
     if (bytes) {
-        if (send_data_frame(frame, bytes, sock->generation)) return -1;
+        if (send_data_frame(frame, bytes, sock->generation)) return OS_ERR_IO;
         uint64_t timer_started = hpet_counter_now();
         for (;;) {
             spin_lock(&tcp_lock);
             bool acked = sock->fin_acked;
             bool dead = sock->state == TCP_CLOSED;
+            int closed_error = dead ? tcp_closed_error(sock) : 0;
             if (acked && !dead) sock->graceful_close = 1;
             uint32_t rto = sock->rto_ms ? sock->rto_ms : TCP_RTO_MIN_MS;
             spin_unlock(&tcp_lock);
             if (acked && !dead) return 0;
-            if (dead) return -1;
+            if (dead) return closed_error;
             uint64_t now = hpet_counter_now();
             if (timeout_ms != NET_TIMEOUT_INFINITE &&
                 hpet_elapsed_ms(started, now) >= timeout_ms)
@@ -4027,7 +4097,7 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
                 spin_unlock(&tcp_lock);
                 if (retry_bytes && send_data_frame(frame, retry_bytes,
                                                    generation))
-                    return -1;
+                    return OS_ERR_IO;
                 timer_started = hpet_counter_now();
                 continue;
             }
@@ -4041,9 +4111,10 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms)
 
 int net_tcp_close(int fd, uint32_t timeout_ms)
 {
-    if (!tcp_fd_socket(fd)) return -1;
+    if (!tcp_fd_socket(fd)) return OS_ERR_BAD_FD;
     int result = net_tcp_shutdown_write(fd, timeout_ms);
-    if (sys_close(fd)) return -1;
+    int closed = sys_close(fd);
+    if (closed < 0) return closed;
     return result;
 }
 
@@ -4232,19 +4303,22 @@ void net_irq_notify(void)
 
 int net_ping(uint32_t destination, uint32_t timeout_ms)
 {
+    if (!timeout_ms) return OS_ERR_INVALID;
+    if (!active_device) return OS_ERR_UNAVAILABLE;
+    if (!active_device->link_up(active_device->context))
+        return OS_ERR_NET_UNREACH;
     uint32_t generation;
     net_ipv4_config_t config = config_snapshot(&generation);
     uint32_t hop;
-    if (!active_device || !active_device->link_up(active_device->context) ||
-        next_hop(&config, generation, destination, &hop) ||
-        !timeout_ms)
-        return -1;
+    if (next_hop(&config, generation, destination, &hop))
+        return OS_ERR_NET_UNREACH;
     uint8_t mac[6];
     uint8_t have_mac = 0;
     spin_lock(&state_lock);
     if (echo.active || config_generation != generation) {
+        int error = echo.active ? OS_ERR_BUSY : OS_ERR_AGAIN;
         spin_unlock(&state_lock);
-        return NET_PING_ERR_UNAVAILABLE;
+        return error;
     }
     echo.active = 1;
     echo.answered = 0;
@@ -4309,7 +4383,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
                 sys_yield();
                 spin_lock(&state_lock);
                 if (config_generation != generation) {
-                    result = -1;
+                    result = OS_ERR_AGAIN;
                     spin_unlock(&state_lock);
                     break;
                 }
@@ -4335,13 +4409,14 @@ int net_get_error(int fd, net_icmp_error_t *user_error)
     pcb_t *task = get_current();
     if (!user_buffer_accessible(task->cr3, user_error,
                                 sizeof(*user_error), true))
-        return -1;
+        return OS_ERR_BAD_ADDRESS;
     if (fd == -1) {
         if (!task->last_connect_error_valid) return 0;
         *user_error = task->last_connect_error;
         return 1;
     }
-    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->files[fd]) return -1;
+    if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->files[fd])
+        return OS_ERR_BAD_FD;
     file_t *file = task->files[fd];
     net_icmp_error_t error;
     bool valid = false;
@@ -4358,7 +4433,7 @@ int net_get_error(int fd, net_icmp_error_t *user_error)
         if (valid) error = sock->last_error;
         spin_unlock(&tcp_lock);
     } else {
-        return -1;
+        return OS_ERR_INVALID;
     }
     if (!valid) return 0;
     *user_error = error;

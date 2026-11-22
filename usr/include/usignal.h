@@ -11,6 +11,7 @@
 #define SIG_IGN ((void (*)(int))1)
 
 typedef void (*signal_handler_t)(int);
+#define SIG_ERR ((signal_handler_t)(uintptr_t)-1)
 
 signal_handler_t signal(int signum, signal_handler_t handler);
 int kill(int pid, int signum);

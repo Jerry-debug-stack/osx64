@@ -29,7 +29,7 @@ typedef struct stat {
     uint32_t mode;
 } stat_t;
 
-uint32_t time(void);
+uint64_t time(void);
 int open(const char *path, int flags, int mode);
 ssize_t read(int fd, char *buf, size_t count);
 ssize_t write(int fd, const char *buf, size_t count);
@@ -48,16 +48,19 @@ int getcwd(char *buf, size_t size);
 int mount(const char *dev_path,const char *to_path);
 int umount(const char *target_path);
 int reload_partition(char *target);
+/* One directory entry per call: record bytes > 0, 0 at EOF, OS_ERR_* on failure. */
 int getdent(int fd, struct dirent *dirp, unsigned int count);
 _Noreturn void exit(int exit_status);
 void yield(void);
 int waitpid(int pid, int *status);
-/* 0: child still running; positive: reaped PID; -1: no matching child/error. */
+/* 0: child still running; positive: reaped PID; negative OS_ERR_* on failure. */
 int waitpid_nonblock(int pid, int *status);
 /* Request that a direct user child exit at its next syscall boundary. */
 int terminate_child(int pid);
 int sync(void);
 int fork(void);
+/* On failure execv/execve return a negative OS_ERR_* value.
+ * On success they replace the caller and do not return. */
 int execv(const char* path, char* const argv[]);
 int execve(const char* path, char* const argv[], char* const envp[]);
 int reboot(int cmd);
@@ -65,7 +68,7 @@ int clock_gettime(utimespec_t *u);
 /* Elapsed-time deadlines use this clock; wall-time corrections do not move it. */
 int clock_getmonotonic(utimespec_t *u);
 int clock_settime(const utimespec_t *u);
-/* Returns 1..256 bytes, 0 for an empty request, or -1 if unavailable.
+/* Returns 1..256 bytes, 0 for an empty request, or negative OS_ERR_*.
  * Call again to fill larger buffers; no weak fallback is used. */
 int getrandom(void *buffer, size_t length);
 int sleep_ms(uint32_t milliseconds);
@@ -93,13 +96,17 @@ int net_get_info(net_interface_info_t *info);
 int net_set_config(const net_ipv4_config_t *config);
 int net_probe_address(uint32_t address, uint32_t netmask);
 /* The timeout includes ARP resolution. NET_TIMEOUT_INFINITE disables the
- * caller deadline; the SYN retry policy still fails after 180000 ms. */
+ * caller deadline; the SYN retry policy still fails after
+ * NET_TCP_SYN_RETRY_CEILING_MS. */
 int tcp_connect(const udp_peer_t *peer, uint32_t timeout_ms);
 int tcp_listen(uint16_t port);
 int tcp_accept(int listen_fd, udp_peer_t *peer, uint32_t timeout_ms);
 /* Set the TCP data retransmission failure deadline for this connection.
- * 0 disables the deadline; nonzero values must be at least 1000 ms.
- * The default is 120000 ms. Returns 0 or -1. */
+ * 0 disables the deadline; nonzero values must be at least
+ * NET_TCP_FAILURE_TIMEOUT_MIN_MS. The default is
+ * NET_TCP_FAILURE_TIMEOUT_DEFAULT_MS. This is distinct from a call's
+ * timeout_ms.
+ * Returns 0 or a negative error. */
 int tcp_set_failure_timeout(int fd, uint32_t timeout_ms);
 /* enabled=1 sends short writes without waiting for earlier data's ACK. */
 int tcp_set_nodelay(int fd, int enabled);
@@ -122,7 +129,7 @@ int tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
 int tcp_shutdown_write(int fd, uint32_t timeout_ms);
 /* Return 0 after our FIN is ACKed. The kernel keeps a bounded FIN-WAIT-2
  * record if the peer has not closed yet. If our FIN is not ACKed by the
- * deadline, -3 closes the fd and aborts the connection. */
+ * caller deadline, NET_ERR_TIMEOUT closes the fd and aborts the connection. */
 int tcp_close(int fd, uint32_t timeout_ms);
 
 #endif

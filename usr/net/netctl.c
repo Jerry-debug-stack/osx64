@@ -99,18 +99,18 @@ int main(char *argv[])
         (argc < 5 || !parse_ip(argv[4], &config.dns))) {
         int conflict = net_probe_address(config.address, config.netmask);
         if (conflict != NET_PROBE_AVAILABLE) {
-            printf(conflict == NET_PROBE_CONFLICT ?
+            dprintf(2, conflict == NET_PROBE_CONFLICT ?
                    "netctl: address already in use\n" :
                                   "netctl: could not verify address\n");
             exit(1);
         }
         if (net_set_config(&config)) {
-            printf("netctl: invalid address, mask, or gateway\n");
+            dprintf(2, "netctl: invalid address, mask, or gateway\n");
             exit(1);
         }
         manual_override();
         exit(show() ? 1 : 0);
     }
-    printf("usage: netctl [show|clear|mtu IP|static IP MASK [GATEWAY [DNS]]]\n");
-    exit(1);
+    dprintf(2, "usage: netctl [show|clear|mtu IP|static IP MASK [GATEWAY [DNS]]]\n");
+    exit(2);
 }

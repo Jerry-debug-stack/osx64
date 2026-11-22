@@ -108,7 +108,8 @@ typedef struct iattr {
 } iattr_t;
 
 typedef struct super_operations {
-    inode_t *(*read_root_inode)(struct super_block *sb);
+    /* A NULL result must set an OS_ERR_* cause through error. */
+    inode_t *(*read_root_inode)(struct super_block *sb, int *error);
     /* 写回整个 superblock */
     int (*write_super)(struct super_block *sb);
     /* 同步所有数据 */
@@ -143,7 +144,7 @@ typedef struct file_operations {
     ssize_t (*write)(struct file *file, const char __user *buf,
                      size_t len, int64_t *ppos);
     int     (*fsync)(struct file *file);
-    /* Write one record into a kernel buffer, at most count bytes. */
+    /* Write at most count bytes: positive d_reclen, zero EOF, negative OS_ERR_*. */
     int     (*readdir)(struct file *file, struct dirent *dirp, unsigned int count);
 } file_operations_t;
 
@@ -227,6 +228,8 @@ int sys_getdent(int fd, struct dirent __user *dirp, unsigned int count);
 int vfs_mount(partition_t *part, const char *target_path, int fstype);
 int sys_umount(const char *target_path);
 dentry_t *vfs_lookup(dentry_t *start,const char *target_path);
+dentry_t *vfs_lookup_status(dentry_t *start, const char *target_path,
+                            int *status);
 dentry_t *__vfs_lookup_locked(dentry_t *start,const char *target_path);
 super_block_t *super_block_create(partition_t *device,int fstype);
 

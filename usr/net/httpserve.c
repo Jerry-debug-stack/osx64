@@ -117,12 +117,12 @@ int main(char *argv[])
     uint16_t port;
     if (!argv || !argv[0] || !argv[1] || argv[2] ||
         port_number(argv[0], &port) || argv[1][0] != '/') {
-        printf("usage: httpserve port /absolute/file\n");
+        dprintf(2, "usage: httpserve port /absolute/file\n");
         return 2;
     }
     int listener = tcp_listen(port);
     if (listener < 0) {
-        printf("httpserve: cannot listen on port %u\n", port);
+        dprintf(2, "httpserve: cannot listen on port %u\n", port);
         return 1;
     }
     printf("httpserve: serving %s on port %u (direct subnet only)\n",

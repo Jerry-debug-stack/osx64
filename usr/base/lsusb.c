@@ -40,7 +40,7 @@ static int list_disks(void)
                               sizeof(product)) ||
             sysinfo_read_attr(dir, "speed_kbps", speed,
                               sizeof(speed))) {
-            printf("disk %s unavailable\n", name);
+            dprintf(2, "lsusb: disk %s unavailable\n", name);
             status = -1;
             continue;
         }
@@ -58,11 +58,11 @@ static int list_disks(void)
 int main(char *argv[])
 {
     if (argv && argv[0]) {
-        printf("usage: lsusb\n");
-        exit(1);
+        dprintf(2, "usage: lsusb\n");
+        exit(2);
     }
     if (list_controllers() || list_disks()) {
-        printf("lsusb: /sys/usb unavailable or incomplete\n");
+        dprintf(2, "lsusb: /sys/usb unavailable or incomplete\n");
         exit(1);
     }
     exit(0);

@@ -71,12 +71,12 @@ static const char *class_name(unsigned code)
 int main(char *argv[])
 {
     if (argv && argv[0]) {
-        printf("usage: lspci\n");
-        exit(1);
+        dprintf(2, "usage: lspci\n");
+        exit(2);
     }
     int fd = open("/sys/pci", O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) {
-        printf("lspci: /sys/pci unavailable\n");
+        dprintf(2, "lspci: /sys/pci unavailable\n");
         exit(1);
     }
     int status = 0;
@@ -90,7 +90,7 @@ int main(char *argv[])
             sysinfo_read_attr(dir, "device", device, sizeof(device)) ||
             sysinfo_read_attr(dir, "class", class_code,
                               sizeof(class_code))) {
-            printf("%s unavailable\n", name);
+            dprintf(2, "lspci: %s unavailable\n", name);
             status = 1;
             continue;
         }

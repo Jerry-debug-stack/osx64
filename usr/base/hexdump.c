@@ -27,13 +27,13 @@ static size_t format_line(char out[96], uint64_t offset,
 int main(char *argv[])
 {
     if (argv && argv[0] && argv[1]) {
-        printf("usage: hexdump [file]\n");
+        dprintf(2, "usage: hexdump [file]\n");
         exit(2);
     }
     const char *path = argv ? argv[0] : NULL;
     int fd = text_open_input(path);
     if (fd < 0) {
-        printf("hexdump: cannot open %s\n", path);
+        dprintf(2, "hexdump: cannot open %s\n", path);
         exit(1);
     }
     uint64_t offset = 0;
@@ -58,6 +58,6 @@ int main(char *argv[])
         if (count < sizeof(bytes)) break;
     }
     if (fd != 0) close(fd);
-    if (status) printf("hexdump: read or write failed\n");
+    if (status) dprintf(2, "hexdump: read or write failed\n");
     exit(status);
 }

@@ -4,6 +4,7 @@
 #include "uenv.h"
 #include "uinput.h"
 #include "uio.h"
+#include "uprintf.h"
 #include "ustring.h"
 #include "vendor/lua.h"
 
@@ -358,11 +359,16 @@ static int os_listdir(lua_State *L)
     lua_newtable(L);
     int index = 1, failed = 0;
     _Alignas(dirent_t) char record[4096];
-    while (getdent(fd, (dirent_t *)record, sizeof(record)) == 0)
+    for (;;)
     {
+        int bytes = getdent(fd, (dirent_t *)record, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) failed = 2;
+            break;
+        }
         dirent_t *entry = (dirent_t *)record;
         size_t header = offsetof(dirent_t, d_name);
-        if (entry->d_reclen <= header || entry->d_reclen > sizeof(record))
+        if (entry->d_reclen <= header || entry->d_reclen != bytes)
         {
             failed = 1;
             break;
@@ -383,7 +389,8 @@ static int os_listdir(lua_State *L)
     if (failed)
     {
         lua_pop(L, 1);
-        return error_pair(L, "listdir: invalid directory entry");
+        return error_pair(L, failed == 2 ? "listdir: read failed" :
+                                   "listdir: invalid directory entry");
     }
     return 1;
 }
@@ -397,8 +404,17 @@ static int resolve_command(const char *command, char path[USER_PATH_MAX_BYTES])
         return 0;
     }
     const char *paths = getenv("PATH");
+    char fallback[128];
     if (!paths || !*paths)
-        paths = "/root/os";
+    {
+        const char *root = getenv("OS_ROOT");
+        if (!root || root[0] != '/' ||
+            u_format(fallback, sizeof(fallback), "%s/bin", root) >=
+            sizeof(fallback))
+            paths = "/root/os/bin";
+        else
+            paths = fallback;
+    }
     while (*paths)
     {
         const char *end = strchr(paths, ':');

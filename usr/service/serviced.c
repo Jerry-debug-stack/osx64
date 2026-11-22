@@ -7,7 +7,6 @@
 #include "usignal.h"
 #include "mem.h"
 
-#define SVC_MAX_UNITS 1024
 #define SVC_CONFIG_BYTES 2049
 #define SVC_MAX_ARGS 16
 #define SVC_MAX_DEPS 8
@@ -42,7 +41,7 @@ typedef struct unit {
 
 static unit_t *units[SVC_MAX_UNITS];
 static unsigned unit_count;
-static unsigned max_units = 256;
+static unsigned max_units = SVC_DEFAULT_UNITS;
 static char os_root[80];
 static char session[40];
 static char shutdown_reply[120];
@@ -72,7 +71,8 @@ static int decimal(const char *text, unsigned *value)
     if (!text || !*text) return -1;
     unsigned n = 0;
     for (; *text; text++) {
-        if (*text < '0' || *text > '9' || n > (1000000U - (*text - '0')) / 10)
+        if (*text < '0' || *text > '9' ||
+            n > (SVC_START_TIMEOUT_MAX_MS - (*text - '0')) / 10)
             return -1;
         n = n * 10 + *text - '0';
     }
@@ -113,7 +113,7 @@ static void log_event(const char *id, const char *event)
         fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd < 0) { log_failed = 1; return; }
     }
-    int n = u_format(line, sizeof(line), "%u %s %s\n", time(), id, event);
+    int n = u_format(line, sizeof(line), "%lu %s %s\n", time(), id, event);
     if (n <= 0 || n >= (int)sizeof(line) || svc_write_all(fd, line, n))
         log_failed = 1;
     if (close(fd)) log_failed = 1;
@@ -137,8 +137,13 @@ static void clear_dir(const char *path)
     if (fd < 0) return;
     _Alignas(dirent_t) char record[512];
     dirent_t *entry = (dirent_t *)record;
-    while (getdent(fd, entry, sizeof(record)) == 0) {
-        if (!valid_entry(entry, sizeof(record)) ||
+    for (;;) {
+        int bytes = getdent(fd, entry, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) log_event("manager", "request cleanup read failed");
+            break;
+        }
+        if (entry->d_reclen != bytes || !valid_entry(entry, bytes) ||
             !strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         char full[256];
         u_format(full, sizeof(full), "%s/%s", path, entry->d_name);
@@ -179,8 +184,8 @@ static int parse_unit(unit_t *unit)
     if (n <= 0) return -1;
     int saw_exec = 0, saw_type = 0, saw_restart = 0;
     int saw_start_timeout = 0, saw_stop_timeout = 0;
-    unit->start_timeout_ms = 12000;
-    unit->stop_timeout_ms = 3000;
+    unit->start_timeout_ms = SVC_START_TIMEOUT_DEFAULT_MS;
+    unit->stop_timeout_ms = SVC_STOP_TIMEOUT_DEFAULT_MS;
     for (char *line = unit->config; *line;) {
         char *next = strchr(line, '\n');
         if (next) *next++ = 0;
@@ -199,8 +204,10 @@ static int parse_unit(unit_t *unit)
                     const char *base = !strncmp(unit->id, "user:", 5)
                         ? "/root" : os_root;
                     if (!safe_relative(equal) ||
-                        u_format(unit->exec, sizeof(unit->exec), "%s/%s", base,
-                                 equal) >= sizeof(unit->exec)) return -1;
+                        u_format(unit->exec, sizeof(unit->exec),
+                                 !strncmp(unit->id, "system:", 7) &&
+                                 !strchr(equal, '/') ? "%s/bin/%s" : "%s/%s",
+                                 base, equal) >= sizeof(unit->exec)) return -1;
                 }
             } else if (!strcmp(line, "Arg")) {
                 if (unit->args_count == SVC_MAX_ARGS || strlen(equal) > 255)
@@ -228,7 +235,8 @@ static int parse_unit(unit_t *unit)
                     !unit->start_timeout_ms) return -1;
             } else if (!strcmp(line, "StopTimeoutMs")) {
                 if (saw_stop_timeout++ || decimal(equal, &unit->stop_timeout_ms) ||
-                    !unit->stop_timeout_ms || unit->stop_timeout_ms > 60000)
+                    !unit->stop_timeout_ms ||
+                    unit->stop_timeout_ms > SVC_STOP_TIMEOUT_MAX_MS)
                     return -1;
             } else return -1;
         }
@@ -274,8 +282,20 @@ static void scan_directory(const char *directory, const char *prefix)
     if (fd < 0) return;
     _Alignas(dirent_t) char record[512];
     dirent_t *entry = (dirent_t *)record;
-    while (getdent(fd, entry, sizeof(record)) == 0) {
-        if (!valid_entry(entry, sizeof(record))) continue;
+    for (;;) {
+        int bytes = getdent(fd, entry, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) {
+                load_errors++;
+                log_event("manager", "unit directory read failed");
+            }
+            break;
+        }
+        if (entry->d_reclen != bytes || !valid_entry(entry, bytes)) {
+            load_errors++;
+            log_event("manager", "invalid unit directory entry");
+            break;
+        }
         size_t length = strlen(entry->d_name);
         if (length < 9 || strcmp(entry->d_name + length - 8, ".service"))
             continue;
@@ -863,8 +883,13 @@ static void poll_requests(void)
     if (fd < 0) return;
     _Alignas(dirent_t) char record[512];
     dirent_t *entry = (dirent_t *)record;
-    while (getdent(fd, entry, sizeof(record)) == 0) {
-        if (!valid_entry(entry, sizeof(record)) ||
+    for (;;) {
+        int bytes = getdent(fd, entry, sizeof(record));
+        if (bytes <= 0) {
+            if (bytes < 0) log_event("manager", "request directory read failed");
+            break;
+        }
+        if (entry->d_reclen != bytes || !valid_entry(entry, bytes) ||
             entry->d_name[0] == '.') continue;
         char request[160], body[257], reply[8192];
         if (u_format(request, sizeof(request), "%s/%s", SVC_REQUESTS,
@@ -891,7 +916,7 @@ int main(char *argv[])
     clear_dir(SVC_RESPONSES);
     clear_dir(SVC_READY);
     unlink(SVC_STOPPED);
-    u_format(session, sizeof(session), "%x%x", time(), (unsigned)getpid());
+    u_format(session, sizeof(session), "%x%x", (uint32_t)time(), (unsigned)getpid());
     char session_text[48];
     int n = u_format(session_text, sizeof(session_text), "%s\n", session);
     int fd = open(SVC_SESSION, O_WRONLY | O_CREAT | O_TRUNC, 0644);

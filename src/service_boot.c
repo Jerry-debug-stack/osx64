@@ -10,7 +10,7 @@ static void service_child(UNUSED void *arg)
 {
     const char *root = boot_user_root();
     char path[80], os_root_env[96];
-    sprintf(path, "%s/serviced", sizeof(path), root);
+    sprintf(path, "%s/bin/serviced", sizeof(path), root);
     sprintf(os_root_env, "OS_ROOT=%s", sizeof(os_root_env), root);
     int fd = sys_open("/dev/null", O_RDWR, 0);
     if (fd < 0) sys_exit(1);
@@ -35,7 +35,7 @@ static int stopped_marker(void)
 void service_runner(UNUSED void *arg)
 {
     char path[80];
-    sprintf(path, "%s/serviced", sizeof(path), boot_user_root());
+    sprintf(path, "%s/bin/serviced", sizeof(path), boot_user_root());
     int fd = sys_open(path, O_RDONLY, 0);
     if (fd < 0) {
         wb_printf("[SERVICE] no manager in selected user version\n");

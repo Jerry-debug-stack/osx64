@@ -110,7 +110,7 @@ static int receive_packet(int fd, udp_peer_t *server, int *tid_known,
         }
         if (number(packet) == TFTP_ERROR) {
             packet[size < (int)capacity ? size : (int)capacity - 1] = 0;
-            printf("tftp: server error %u: %s\n", number(packet + 2),
+            dprintf(2, "tftp: server error %u: %s\n", number(packet + 2),
                    (char *)(packet + 4));
             return TFTP_RECEIVE_SERVER_ERROR;
         }
@@ -153,10 +153,10 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
     char temporary[USER_PATH_MAX_BYTES];
     memcpy(temporary, local, path_len);
     u_format(temporary + path_len, sizeof(temporary) - path_len,
-             ".tftp.%u", time());
+             ".tftp.%u", (uint32_t)time());
     int file = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (file < 0) {
-        printf("tftp: cannot create temporary file\n");
+        dprintf(2, "tftp: cannot create temporary file\n");
         return -1;
     }
     if (send_packet(sock, &server, outgoing, request_size)) {
@@ -209,7 +209,7 @@ static int get_file(int sock, udp_peer_t server, const char *remote,
     if (!status && sync()) status = -1;
     if (!status && rename(temporary, local)) status = -1;
     if (!status && sync()) {
-        printf("tftp: destination renamed, but final sync failed\n");
+        dprintf(2, "tftp: destination renamed, but final sync failed\n");
         status = -1;
     }
     if (status) unlink(temporary);
@@ -222,7 +222,7 @@ static int put_file(int sock, udp_peer_t server, const char *remote,
 {
     int file = open(local, O_RDONLY, 0);
     if (file < 0) {
-        printf("tftp: cannot open source\n");
+        dprintf(2, "tftp: cannot open source\n");
         return -1;
     }
     stat_t source_stat;
@@ -277,21 +277,21 @@ int main(char *argv[])
     if (!argv || !argv[0] || !argv[1] || !argv[2] || !argv[3] ||
         (argv[4] && argv[5]) ||
         (strcmp(argv[0], "get") && strcmp(argv[0], "put"))) {
-        printf("usage: tftp get|put IPv4|hostname remote-path local-path [port]\n");
-        exit(1);
+        dprintf(2, "usage: tftp get|put IPv4|hostname remote-path local-path [port]\n");
+        exit(2);
     }
     udp_peer_t server = {.port = 69};
     unsigned port;
     if ((dns_parse_ipv4(argv[1], &server.ip) &&
          dns_resolve_ipv4(argv[1], &server.ip)) ||
         (argv[4] && (decimal(argv[4], 65535, &port) || !port))) {
-        printf("tftp: invalid address or port\n");
-        exit(1);
+        dprintf(2, "tftp: invalid address or port\n");
+        exit(2);
     }
     if (argv[4]) server.port = port;
     int sock = udp_open(0);
     if (sock < 0) {
-        printf("tftp: cannot open UDP port\n");
+        dprintf(2, "tftp: cannot open UDP port\n");
         exit(1);
     }
     int result = !strcmp(argv[0], "get") ?
@@ -300,17 +300,17 @@ int main(char *argv[])
     if (result) {
         net_icmp_error_t error;
         if (net_get_error(sock, &error) == 1) {
-            printf("tftp: ICMP error type %u code %u for %u.%u.%u.%u:%u",
+            dprintf(2, "tftp: ICMP error type %u code %u for %u.%u.%u.%u:%u",
                    error.type, error.code, error.peer.ip >> 24,
                    (error.peer.ip >> 16) & 255,
                    (error.peer.ip >> 8) & 255, error.peer.ip & 255,
                    error.peer.port);
             if (error.next_hop_mtu)
-                printf(" (next-hop MTU %u)", error.next_hop_mtu);
-            printf("\n");
+                dprintf(2, " (next-hop MTU %u)", error.next_hop_mtu);
+            dprintf(2, "\n");
         }
     }
     close(sock);
-    if (result) printf("tftp: transfer failed (%d)\n", result);
+    if (result) dprintf(2, "tftp: transfer failed (%d)\n", result);
     exit(result ? 1 : 0);
 }

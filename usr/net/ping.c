@@ -6,12 +6,12 @@ int main(char *argv[])
 {
     uint32_t destination;
     if (!argv || !argv[0] || argv[1]) {
-        printf("usage: ping IPv4-address|hostname\n");
-        exit(1);
+        dprintf(2, "usage: ping IPv4-address|hostname\n");
+        exit(2);
     }
     if (dns_parse_ipv4(argv[0], &destination) &&
         dns_resolve_ipv4(argv[0], &destination)) {
-        printf("ping: cannot resolve %s\n", argv[0]);
+        dprintf(2, "ping: cannot resolve %s\n", argv[0]);
         exit(1);
     }
     int failed = 0;
@@ -20,7 +20,7 @@ int main(char *argv[])
         if (result >= 0)
             printf("reply from %s: time=%d ms\n", argv[0], result);
         else {
-            printf("no reply from %s (error %d)\n", argv[0], result);
+            dprintf(2, "ping: no reply from %s (error %d)\n", argv[0], result);
             failed++;
         }
     }

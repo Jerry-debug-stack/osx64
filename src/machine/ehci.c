@@ -2468,7 +2468,7 @@ static enum usb_unplug_result ehci_unplug_device(
         block_get(disk);
         if (block_disk_prepare_unplug(disk) != 0) {
             block_put(disk);
-            return USB_UNPLUG_FAILED;
+            return USB_UNPLUG_BUSY;
         }
         bool flushed = block_disk_flush_quiesced(disk) == 0;
         *parked = 1;

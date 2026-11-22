@@ -28,11 +28,11 @@ static dentry_t *sysfs_usb_disks_dir;
 static uint64_t next_ino = 1;
 
 static int deny_create(UNUSED inode_t *dir, UNUSED dentry_t *dentry,
-                       UNUSED int mode) { return -1; }
-static int deny_unlink(UNUSED inode_t *dir, UNUSED dentry_t *dentry) { return -1; }
+                       UNUSED int mode) { return OS_ERR_READ_ONLY; }
+static int deny_unlink(UNUSED inode_t *dir, UNUSED dentry_t *dentry) { return OS_ERR_READ_ONLY; }
 static int deny_rename(UNUSED inode_t *old_dir, UNUSED dentry_t *old_dentry,
-                       UNUSED inode_t *new_dir, UNUSED const char *name) { return -1; }
-static int deny_setattr(UNUSED inode_t *inode, UNUSED iattr_t *attr) { return -1; }
+                       UNUSED inode_t *new_dir, UNUSED const char *name) { return OS_ERR_READ_ONLY; }
+static int deny_setattr(UNUSED inode_t *inode, UNUSED iattr_t *attr) { return OS_ERR_READ_ONLY; }
 
 static void sysfs_attr_free(sysfs_attr_t *attr)
 {
@@ -63,7 +63,7 @@ static inode_operations_t sysfs_inode_ops = {
 static int sysfs_open(UNUSED inode_t *inode, file_t *file)
 {
     return ((file->flags & O_ACCMODE) == O_RDONLY &&
-            !(file->flags & (O_TRUNC | O_APPEND))) ? 0 : -1;
+            !(file->flags & (O_TRUNC | O_APPEND))) ? 0 : OS_ERR_READ_ONLY;
 }
 
 static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
@@ -72,8 +72,10 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     if (!count)
         return 0;
     sysfs_attr_t *attr = file->inode->private_data;
-    if (!attr || *ppos < 0)
-        return -1;
+    if (!attr)
+        return OS_ERR_BAD_FORMAT;
+    if (*ppos < 0)
+        return OS_ERR_INVALID;
     uint64_t pos = (uint64_t)*ppos;
     char state_text[2];
     char irq_text[768];
@@ -86,7 +88,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
             dev = ((partition_t *)dev)->parent;
         uint32_t state = __atomic_load_n(&dev->state, __ATOMIC_ACQUIRE);
         if (state > BLOCK_OFFLINE)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         state_text[0] = '0' + state;
         state_text[1] = '\n';
         text = state_text;
@@ -96,7 +98,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
         text = memory_text;
     } else if (attr->cpu_irq_stats) {
         if (attr->cpu_id >= cpus->total_num)
-            return -1;
+            return OS_ERR_BAD_FORMAT;
         CPU_ITEM *cpu = &cpus->items[attr->cpu_id];
         text_size = sprintf(irq_text,
             "timer %lu\nidle_timer %lu\nkeyboard %lu\nahci %lu\n"
@@ -148,7 +150,7 @@ static int sysfs_readdir(file_t *file, struct dirent *dirp, unsigned int count)
         size_t length = strlen(child->name) + 1;
         size_t bytes = sizeof(*dirp) + length;
         if (bytes > count || bytes > VFS_DIRENT_MAX_BYTES)
-            return -1;
+            return OS_ERR_INVALID;
         _Alignas(struct dirent) char staged[VFS_DIRENT_MAX_BYTES] = {0};
         struct dirent *entry = (void *)staged;
         entry->d_ino = child->inode->ino;
@@ -157,9 +159,9 @@ static int sysfs_readdir(file_t *file, struct dirent *dirp, unsigned int count)
         memcpy(entry->d_name, child->name, length);
         memcpy(dirp, entry, bytes);
         file->pos++;
-        return 0;
+        return bytes;
     }
-    return -1;
+    return 0;
 }
 
 static file_operations_t sysfs_dir_ops = {
@@ -194,10 +196,13 @@ static inode_t *sysfs_new_inode(super_block_t *sb, uint32_t mode,
     return inode;
 }
 
-static inode_t *sysfs_read_root_inode(super_block_t *sb)
+static inode_t *sysfs_read_root_inode(super_block_t *sb, int *error)
 {
-    if (sysfs_sb)
+    if (sysfs_sb) {
+        *error = OS_ERR_BUSY;
         return NULL;
+    }
+    *error = OS_ERR_NO_MEMORY;
     inode_t *root = sysfs_new_inode(sb, S_IFDIR | 0555, NULL, 0);
     if (root)
         sysfs_sb = sb;
@@ -469,12 +474,16 @@ out:
 
 int sysfs_block_register_locked(block_device_t *dev)
 {
-    if (!dev || !sysfs_block_dir ||
-        sysfs_find_child_locked(sysfs_block_dir, dev->name))
-        return -1;
+    if (!dev)
+        return OS_ERR_INVALID;
+    if (!sysfs_block_dir)
+        return OS_ERR_UNAVAILABLE;
+    if (sysfs_find_child_locked(sysfs_block_dir, dev->name))
+        return OS_ERR_EXISTS;
     dentry_t *dir = sysfs_add_dir_locked(sysfs_block_dir, dev->name);
     if (!dir)
-        return -1;
+        return OS_ERR_NO_MEMORY;
+    int error = OS_ERR_NO_MEMORY;
     char number[32];
     char controller[9];
     sysfs_decimal(number, dev->block_size);
@@ -538,8 +547,10 @@ int sysfs_block_register_locked(block_device_t *dev)
         goto rollback;
     if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_USB) {
         if (!sysfs_usb_disks_dir ||
-            sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name))
+            sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name)) {
+            error = !sysfs_usb_disks_dir ? OS_ERR_UNAVAILABLE : OS_ERR_EXISTS;
             goto rollback;
+        }
         dentry_t *usb = sysfs_add_dir_locked(sysfs_usb_disks_dir, dev->name);
         if (!usb) goto rollback;
         sysfs_hex(number, dev->vendor_id, 4);
@@ -562,7 +573,7 @@ usb_rollback:
                                                    dev->name));
 rollback:
     sysfs_remove_dir_locked(dir);
-    return -1;
+    return error;
 }
 
 int sysfs_block_unregister_locked(block_device_t *dev)

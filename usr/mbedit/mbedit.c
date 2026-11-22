@@ -105,19 +105,19 @@ int main(char *argv[]) {
     if (argv && argv[0]) {
         dev = argv[0];
     } else {
-        printf("Usage: mbedit <device>   (e.g. /dev/sda)\n");
-        exit(1);
+        dprintf(2, "usage: mbedit <device>   (e.g. /dev/sda)\n");
+        exit(2);
     }
 
     int fd = open(dev, O_RDWR, 0);
     if (fd < 0) {
-        printf("Cannot open %s\n", dev);
+        dprintf(2, "mbedit: cannot open %s\n", dev);
         exit(1);
     }
     
     stat_t stat;
     if (fstat(fd,&stat)){
-        printf("fstat failed\n");
+        dprintf(2, "mbedit: cannot stat device\n");
         exit(1);
     }
 
@@ -132,7 +132,7 @@ int main(char *argv[]) {
         rw_size = 1;
         mbr_bytes = stat.block_size;
     } else {
-        printf("Unsupported device block size or type\n");
+        dprintf(2, "mbedit: unsupported device block size or type\n");
         close(fd);
         exit(1);
     }
@@ -142,15 +142,15 @@ int main(char *argv[]) {
      * beyond the 512-byte MBR unchanged when writing a 4 KiB block. */
     uint8_t *mbr = (uint8_t*)malloc(mbr_bytes);
     if (!mbr) {
-        printf("Out of memory\n");
+        dprintf(2, "mbedit: out of memory\n");
         exit(1);
     }
 
     partition_t parts[4];
     int ret = read_mbr(fd, mbr, parts);
     if (ret < 0) {
-        if (ret == -2) printf("Invalid MBR signature (not a valid MBR?)\n");
-        else printf("Failed to read MBR\n");
+        if (ret == -2) dprintf(2, "mbedit: invalid MBR signature\n");
+        else dprintf(2, "mbedit: cannot read MBR\n");
         free(mbr);
         exit(1);
     }
@@ -178,12 +178,18 @@ int main(char *argv[]) {
                 if (write_mbr(fd, mbr, parts) == 0) {
                     printf("MBR written. Reloading partitions...\n");
                     close(fd);
-                    if (rw_size == 1)
-                        reload_partition((void *)dev);
+                    if (rw_size == 1) {
+                        int reload_result = reload_partition((void *)dev);
+                        if (reload_result < 0) {
+                            dprintf(2, "mbedit: partition reload failed (%d); reboot before using the new table.\n",
+                                   reload_result);
+                            exit(1);
+                        }
+                    }
                     printf("Done.\n");
                     exit(0);
                 } else {
-                    printf("Write failed!\n");
+                    dprintf(2, "mbedit: write failed\n");
                 }
             } else {
                 printf("No changes to write.\n");

@@ -6,6 +6,7 @@ PAGE_ITEM_SMALL equ PAGE_PRESENT|PAGE_WRITABLE|PAGE_WRITE_THROUGH|PAGE_LEVEL_CAC
 PAGE_ITEM       equ PAGE_ITEM_SMALL|PAGE_BIG_ENTRY
 
 %include "pm.inc"
+%include "abi.inc"
 
 global _start
 global ptable4:data
@@ -573,13 +574,13 @@ section .text64high
 
     syscall_enter:
         save
-        cmp rax,128
+        cmp rax,OS_SYS_LIMIT
         jae .bad
         
         ;处理特殊
-        cmp rax,24
+        cmp rax,OS_SYS_FORK
         je .fork
-        cmp rax,63
+        cmp rax,OS_SYS_SIGRETURN
         je .sigreturn
 
         shl rax, 3
@@ -621,7 +622,7 @@ section .text64high
         pop rax
         iretq
     .bad:
-        mov rax,-1
+        mov rax,OS_ERR_UNCLASSIFIED
         jmp .out
     
     .fork:

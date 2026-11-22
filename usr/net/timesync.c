@@ -177,14 +177,14 @@ int main(char *argv[])
     const char *argument = argv && argv[daemon ? 1 : 0]
                          ? argv[daemon ? 1 : 0] : NULL;
     if (argument && argv[daemon ? 2 : 1]) {
-        printf("usage: timesync [--daemon] [IPv4[:port]|hostname]\n");
+        dprintf(2, "usage: timesync [--daemon] [IPv4[:port]|hostname]\n");
         return 2;
     }
     if (!daemon && argv && argv[0] && !argument) return 2;
     if (!daemon && argument && !strcmp(argument, "--daemon")) return 2;
     char configured[256];
     if (!argument && configured_server(configured)) {
-        printf("timesync: invalid %s\n", SERVER_FILE);
+        dprintf(2, "timesync: invalid %s\n", SERVER_FILE);
         if (!daemon) return 1;
         configured[0] = 0;
     }
