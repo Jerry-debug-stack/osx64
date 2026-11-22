@@ -81,18 +81,28 @@ int channel_openterminal(const char *term, crypto_uint32 columns,
     channel.b = rows;
     channel.x = pixels_x;
     channel.y = pixels_y;
+    tty_size_t size = {
+        .rows = (uint16_t)(rows ? rows : 25),
+        .columns = (uint16_t)(columns ? columns : 80),
+    };
+    (void)tty_setsize(channel.master, &size);
     return 1;
 }
 
 void channel_ptyresize(crypto_uint32 columns, crypto_uint32 rows,
                        crypto_uint32 pixels_x, crypto_uint32 pixels_y)
 {
-    /* The current PTY reports a fixed 80x25 size; retain the requested
-     * dimensions for a later tty_setsize syscall without lying to apps. */
     channel.a = columns;
     channel.b = rows;
     channel.x = pixels_x;
     channel.y = pixels_y;
+    if (channel.master >= 0) {
+        tty_size_t size = {
+            .rows = (uint16_t)(rows ? rows : 25),
+            .columns = (uint16_t)(columns ? columns : 80),
+        };
+        (void)tty_setsize(channel.master, &size);
+    }
 }
 
 int channel_env(const char *name, const char *value)

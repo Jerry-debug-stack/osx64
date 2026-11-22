@@ -1,10 +1,12 @@
 /*
  * Reserved debug core.
  *
- * CPU DEBUG_CPU_ID never receives scheduled tasks.  Its idle context runs a
- * pure polling loop on COM2 and uses only a pool reserved from the kernel
- * allocator at boot.  It deliberately does not call wb_printf, kmalloc,
- * mutex_lock, or blocking spin_lock.
+ * The CPU selected by debug.core=N never receives scheduled tasks when the
+ * feature is enabled.  Its idle context runs a pure polling loop on COM2 and
+ * uses only a pool reserved from the kernel allocator at boot.  It
+ * deliberately does not call wb_printf, kmalloc, mutex_lock, or blocking
+ * spin_lock.  The feature is disabled by default and does not reserve a CPU
+ * on machines that do not request it.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -58,6 +60,9 @@ typedef struct debug_state {
 
 extern GLOBAL_CPU *cpus;
 extern task_manager_t task_manager;
+
+uint32_t debug_cpu_id = DEBUG_CPU_ID;
+bool debug_core_enabled = false;
 
 static uint8_t *debug_pool;
 static debug_state_t *debug_state;
@@ -496,7 +501,7 @@ static void debug_loop(void)
 {
     debug_state_t *st = debug_state;
     com2_puts("\r\n[dbg] core ");
-    put_u64(DEBUG_CPU_ID);
+    put_u64(debug_cpu_id);
     com2_puts(" debugger ready; type help\r\n");
     for (;;) {
         int ch = com2_getc();
@@ -524,21 +529,28 @@ static void debug_loop(void)
 
 void debug_core_init(void)
 {
-    if (cpus->total_num <= DEBUG_CPU_ID) {
-        wb_printf("[DEBUG ] no CPU%d, debug core disabled\n", DEBUG_CPU_ID);
+    if (!debug_core_enabled) {
+        wb_printf("[DEBUG ] debug core disabled\n");
+        return;
+    }
+    if (debug_cpu_id == 0 || debug_cpu_id >= cpus->total_num) {
+        wb_printf("[DEBUG ] debug.core=%u unavailable; debug core disabled\n",
+                  debug_cpu_id);
+        debug_core_enabled = false;
         return;
     }
     debug_pool = kmalloc(DEBUG_POOL_SIZE);
     if (!debug_pool) {
         wb_printf("[DEBUG ] debug pool allocation failed\n");
+        debug_core_enabled = false;
         return;
     }
     memset(debug_pool, 0, DEBUG_POOL_SIZE);
     debug_state = (debug_state_t *)debug_pool;
     debug_state->used = sizeof(debug_state_t);
-    cpus->items[DEBUG_CPU_ID].debug_core = 1;
+    cpus->items[debug_cpu_id].debug_core = 1;
     com2_init();
-    wb_printf("[DEBUG ] core %d reserved, pool=%#lx\n", DEBUG_CPU_ID,
+    wb_printf("[DEBUG ] core %u reserved, pool=%#lx\n", debug_cpu_id,
               (unsigned long)(uintptr_t)debug_pool);
 }
 

@@ -1684,7 +1684,7 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
     atomic_set(&new_node->refcount,1);
     atomic_set(&new_node->link_count,1);
     new_node->sb = devfs_sb;
-    new_node->size = bdev->total_blocks;
+    new_node->size = bdev->total_blocks * bdev->block_size;
 
     dentry_t *new_dentry = dentry_create(name,new_node);
     if (!new_dentry){
@@ -1928,6 +1928,13 @@ int sys_tty_getsize(int fd, tty_size_t *size)
     struct file *file = fd_get(get_current(), fd);
     if (!file) return OS_ERR_BAD_FD;
     return pty_getsize(file, size) == 0 ? 0 : OS_ERR_INVALID;
+}
+
+int sys_tty_setsize(int fd, const tty_size_t *size)
+{
+    struct file *file = fd_get(get_current(), fd);
+    if (!file) return OS_ERR_BAD_FD;
+    return pty_setsize(file, size) == 0 ? 0 : OS_ERR_INVALID;
 }
 
 int sys_pty_getindex(int fd)

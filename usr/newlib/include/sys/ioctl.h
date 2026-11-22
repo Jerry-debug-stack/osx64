@@ -11,6 +11,7 @@ struct winsize {
 };
 
 #define TIOCGWINSZ 0x5413
+#define TIOCSWINSZ 0x5414
 
 int ioctl(int fd, unsigned long request, ...);
 

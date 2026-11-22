@@ -67,6 +67,7 @@ global __os_sys_usb_unplug
 global __os_sys_tty_getattr
 global __os_sys_tty_setattr
 global __os_sys_tty_getsize
+global __os_sys_tty_setsize
 global __os_sys_pty_getindex
 global __os_sys_net_ping
 global __os_sys_udp_open
@@ -496,6 +497,11 @@ section .text
 
     __os_sys_tty_getsize:
         mov rax,OS_SYS_TTY_GETSIZE
+        int 0x80
+        ret
+
+    __os_sys_tty_setsize:
+        mov rax,OS_SYS_TTY_SETSIZE
         int 0x80
         ret
 

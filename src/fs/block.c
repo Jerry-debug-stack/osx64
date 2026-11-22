@@ -16,9 +16,225 @@ extern vfs_manager_t vfs_mgr;
 
 static int block_file_open(UNUSED struct inode *inode,UNUSED struct file *file);
 static int block_file_release(UNUSED struct inode *inode,UNUSED struct file *file);
-static ssize_t block_file_read(struct file *file, char __user *buf,size_t len, int64_t *ppos);
-static ssize_t block_file_write(struct file *file, const char __user *buf,size_t len, int64_t *ppos);
-static int block_file_fsync(UNUSED struct file *file);
+/* Byte-stream file I/O is the POSIX layer above the sector/LBA block core.
+ * Raw block access is privileged and exclusive; no device-wide RMW lock is
+ * taken here. */
+#define BLOCK_BOUNCE_MAX (1024U * 1024U)
+
+static block_device_t *block_file_device(struct file *file)
+{
+    if (!file || !file->inode || !file->inode->private_data)
+        return NULL;
+    return file->inode->private_data;
+}
+
+static uint64_t block_file_bytes(block_device_t *dev)
+{
+    return dev->total_blocks * dev->block_size;
+}
+
+static ssize_t block_file_read(struct file *file, char __user *buf,
+                               size_t len, int64_t *ppos)
+{
+    if (!ppos || *ppos < 0 || len > UINT32_MAX ||
+        len > (uint64_t)(INT64_MAX - *ppos))
+        return OS_ERR_INVALID;
+    block_device_t *dev = block_file_device(file);
+    if (!dev || !dev->block_size || (!buf && len))
+        return OS_ERR_INVALID;
+    if (!len)
+        return 0;
+
+    uint64_t off = (uint64_t)*ppos;
+    uint64_t total = block_file_bytes(dev);
+    if (off >= total)
+        return 0;
+    if (len > total - off)
+        len = (size_t)(total - off);
+    if (!len)
+        return 0;
+
+    uint64_t bs = dev->block_size;
+    uint64_t end = off + len;
+    ssize_t result = 0;
+
+    if ((off % bs) == 0 && (len % bs) == 0) {
+        uint64_t count = len / bs;
+        if (count > UINT32_MAX) return OS_ERR_TOO_LARGE;
+        result = partition_read(dev, off / bs, (uint32_t)count, buf);
+    } else {
+        uint64_t start = off - (off % bs);
+        uint64_t round_end = end + ((bs - (end % bs)) % bs);
+        uint64_t span = round_end - start;
+        if (round_end < end || span / bs > UINT32_MAX)
+            return OS_ERR_TOO_LARGE;
+
+        if (span <= BLOCK_BOUNCE_MAX) {
+            uint8_t *bounce = kmalloc((size_t)span);
+            if (!bounce) return OS_ERR_NO_MEMORY;
+            result = partition_read(dev, start / bs, (uint32_t)(span / bs),
+                                    bounce);
+            if (result == 0)
+                memcpy(buf, bounce + (off - start), len);
+            kfree(bounce);
+        } else {
+            /* Large unaligned request: only boundary sectors need a bounce. */
+            uint64_t pos = off;
+            size_t left = len;
+            size_t first = bs - (off % bs);
+            if (first > left) first = left;
+            uint8_t *boundary = NULL;
+            if (first != bs) {
+                boundary = kmalloc((size_t)bs);
+                if (!boundary) return OS_ERR_NO_MEMORY;
+                result = partition_read(dev, pos / bs, 1, boundary);
+                if (result) goto large_out;
+                memcpy(buf, boundary + (pos % bs), first);
+                pos += first;
+                left -= first;
+            }
+            while (left) {
+                uint64_t current_lba = pos / bs;
+                size_t aligned = left / bs;
+                if (aligned) {
+                    if (aligned > UINT32_MAX) aligned = UINT32_MAX;
+                    result = partition_read(dev, current_lba,
+                                            (uint32_t)aligned,
+                                            (uint8_t *)buf + (pos - off));
+                    if (result) goto large_out;
+                    pos += aligned * bs;
+                    left -= aligned * bs;
+                    continue;
+                }
+                if (!boundary) {
+                    boundary = kmalloc((size_t)bs);
+                    if (!boundary) { result = OS_ERR_NO_MEMORY; goto large_out; }
+                }
+                result = partition_read(dev, current_lba, 1, boundary);
+                if (result) goto large_out;
+                memcpy((uint8_t *)buf + (pos - off), boundary, left);
+                pos += left;
+                left = 0;
+            }
+large_out:
+            if (boundary) kfree(boundary);
+        }
+    }
+
+    if (result < 0)
+        return result;
+    *ppos += (int64_t)len;
+    return (ssize_t)len;
+}
+
+static ssize_t block_file_write(struct file *file, const char __user *buf,
+                                size_t len, int64_t *ppos)
+{
+    if (!ppos || *ppos < 0 || len > UINT32_MAX ||
+        len > (uint64_t)(INT64_MAX - *ppos))
+        return OS_ERR_INVALID;
+    block_device_t *dev = block_file_device(file);
+    if (!dev || !dev->block_size || (!buf && len))
+        return OS_ERR_INVALID;
+    if (!len)
+        return 0;
+
+    uint64_t off = (uint64_t)*ppos;
+    uint64_t total = block_file_bytes(dev);
+    if (off >= total || len > total - off)
+        return OS_ERR_INVALID;
+
+    uint64_t bs = dev->block_size;
+    uint64_t end = off + len;
+    ssize_t result = 0;
+
+    if ((off % bs) == 0 && (len % bs) == 0) {
+        uint64_t count = len / bs;
+        if (count > UINT32_MAX) return OS_ERR_TOO_LARGE;
+        result = partition_write(dev, off / bs, (uint32_t)count, buf);
+    } else {
+        uint64_t start = off - (off % bs);
+        uint64_t round_end = end + ((bs - (end % bs)) % bs);
+        uint64_t span = round_end - start;
+        if (round_end < end || span / bs > UINT32_MAX)
+            return OS_ERR_TOO_LARGE;
+
+        if (span <= BLOCK_BOUNCE_MAX) {
+            /* One bounded read-modify-write transaction. */
+            uint8_t *bounce = kmalloc((size_t)span);
+            if (!bounce) return OS_ERR_NO_MEMORY;
+            result = partition_read(dev, start / bs, (uint32_t)(span / bs),
+                                    bounce);
+            if (result == 0) {
+                memcpy(bounce + (off - start), buf, len);
+                result = partition_write(dev, start / bs,
+                                         (uint32_t)(span / bs), bounce);
+            }
+            kfree(bounce);
+        } else {
+            /* Large unaligned request: boundary RMW, middle direct. */
+            uint64_t pos = off;
+            size_t left = len;
+            size_t first = bs - (off % bs);
+            if (first > left) first = left;
+            uint8_t *boundary = NULL;
+            if (first != bs) {
+                boundary = kmalloc((size_t)bs);
+                if (!boundary) return OS_ERR_NO_MEMORY;
+                result = partition_read(dev, pos / bs, 1, boundary);
+                if (result) goto large_out;
+                memcpy(boundary + (pos % bs), buf, first);
+                result = partition_write(dev, pos / bs, 1, boundary);
+                if (result) goto large_out;
+                pos += first;
+                left -= first;
+            }
+            while (left) {
+                uint64_t current_lba = pos / bs;
+                size_t aligned = left / bs;
+                if (aligned) {
+                    if (aligned > UINT32_MAX) aligned = UINT32_MAX;
+                    result = partition_write(dev, current_lba,
+                                             (uint32_t)aligned,
+                                             (const uint8_t *)buf + (pos - off));
+                    if (result) goto large_out;
+                    pos += aligned * bs;
+                    left -= aligned * bs;
+                    continue;
+                }
+                if (!boundary) {
+                    boundary = kmalloc((size_t)bs);
+                    if (!boundary) { result = OS_ERR_NO_MEMORY; goto large_out; }
+                }
+                result = partition_read(dev, current_lba, 1, boundary);
+                if (result) goto large_out;
+                memcpy(boundary, (const uint8_t *)buf + (pos - off), left);
+                result = partition_write(dev, current_lba, 1, boundary);
+                if (result) goto large_out;
+                pos += left;
+                left = 0;
+            }
+large_out:
+            if (boundary) kfree(boundary);
+        }
+    }
+
+    if (result < 0)
+        return result;
+    *ppos += (int64_t)len;
+    return (ssize_t)len;
+}
+
+static int block_file_fsync(struct file *file)
+{
+    block_device_t *dev = block_file_device(file);
+    if (!dev) return OS_ERR_INVALID;
+    block_device_t *disk = dev->type == BLOCK_PARTITION ?
+                            ((partition_t *)dev)->parent : dev;
+    if (!disk) return OS_ERR_UNAVAILABLE;
+    return block_flush_disk(disk);
+}
+
 static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp, UNUSED unsigned int count);
 
 struct file_operations block_file_ops = {
@@ -470,41 +686,6 @@ static int block_file_release(struct inode *inode, UNUSED struct file *file){
     return 0;
 }
 
-static ssize_t block_file_read(struct file *file, char __user *buf,size_t len, int64_t *ppos){
-    if (!file || !file->inode || !file->inode->private_data || !ppos ||
-        *ppos < 0 || len > UINT32_MAX || len > (uint64_t)(INT64_MAX - *ppos))
-        return OS_ERR_INVALID;
-    if (!len)
-        return 0;
-    block_device_t *dev = file->inode->private_data;
-    ssize_t ret = partition_read(dev,*ppos,len,buf);
-    if (ret == 0){
-        *ppos += len;
-        return len;
-    }else{
-        return ret < 0 ? ret : OS_ERR_IO;
-    }
-}
-
-static ssize_t block_file_write(struct file *file, const char __user *buf,size_t len, int64_t *ppos){
-    if (!file || !file->inode || !file->inode->private_data || !ppos ||
-        *ppos < 0 || len > UINT32_MAX || len > (uint64_t)(INT64_MAX - *ppos))
-        return OS_ERR_INVALID;
-    if (!len)
-        return 0;
-    block_device_t *dev = file->inode->private_data;
-    ssize_t ret = partition_write(dev,*ppos,len,buf);
-    if (ret == 0){
-        *ppos += len;
-        return len;
-    }else{
-        return ret < 0 ? ret : OS_ERR_IO;
-    }
-}
-
-static int block_file_fsync(UNUSED struct file *file){
-    return 0;
-}
 
 static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp, UNUSED unsigned int count){
     return OS_ERR_NOT_DIR;

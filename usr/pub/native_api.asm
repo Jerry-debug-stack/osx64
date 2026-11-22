@@ -211,6 +211,11 @@ extern __os_sys_tty_getsize
 tty_getsize:
     jmp __os_sys_tty_getsize
 
+global tty_setsize
+extern __os_sys_tty_setsize
+tty_setsize:
+    jmp __os_sys_tty_setsize
+
 global pty_getindex
 extern __os_sys_pty_getindex
 pty_getindex:

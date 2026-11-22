@@ -45,10 +45,21 @@ static pty_pair_t *pty_pair_get(int index)
 
 static void ldisc_default_settings(struct line_discipline *ld)
 {
-    ld->termios.c_lflag = ECHO | ICANON | ISIG;
-    ld->termios.c_cc[VINTR] = 3; /* Ctrl+C / ETX */
+    ld->termios.c_iflag = ICRNL;
+    ld->termios.c_oflag = OPOST | ONLCR;
+    ld->termios.c_lflag = ECHO | ICANON | ISIG | ECHOE | ECHOK | IEXTEN;
+    ld->termios.c_cc[VINTR] = 3;   /* Ctrl+C / ETX */
     ld->termios.c_cc[VERASE] = 0x7f;
-    ld->termios.c_cc[VEOF] = 4; /* Ctrl+D / EOT */
+    ld->termios.c_cc[VEOF] = 4;    /* Ctrl+D / EOT */
+    ld->termios.c_cc[VQUIT] = 0x1c;
+    ld->termios.c_cc[VSUSP] = 0x1a;
+    ld->termios.c_cc[VKILL] = 0x15;
+    ld->termios.c_cc[VWERASE] = 0x17;
+    ld->termios.c_cc[VLNEXT] = 0x16;
+    ld->termios.c_cc[VREPRINT] = 0x12;
+    ld->termios.c_cc[VDISCARD] = 0x0f;
+    ld->termios.c_cc[VSTART] = 0x11;
+    ld->termios.c_cc[VSTOP] = 0x13;
 }
 
 static void ldisc_init(struct line_discipline *ld)
@@ -101,8 +112,9 @@ static bool pty_output_put_locked(pty_pair_t *pair, char c)
 {
     uint32_t next = (pair->s2m_head + 1) % PTY_BUFSIZE;
     if (next == pair->s2m_tail) return false;
-    bool add_cr = pair->index >= PTY_LOCAL_COUNT && c == '\n' &&
-                  !pair->s2m_previous_cr;
+    bool add_cr = (pair->ldisc.termios.c_oflag & (OPOST | ONLCR)) ==
+                       (OPOST | ONLCR) &&
+                  c == '\n' && !pair->s2m_previous_cr;
     if (add_cr) {
         uint32_t after = (next + 1) % PTY_BUFSIZE;
         if (after == pair->s2m_tail) return false;
@@ -131,18 +143,45 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
     struct line_discipline *ld = &pair->ldisc;
     spin_lock(&ld->lock);
     bool new_lines = false;
-    int interrupt_group = 0;
+    int signal_group = 0;
+    int signal_number = 0;
 
     for (size_t i = 0; i < len; i++) {
         char c = data[i];
-        if ((ld->termios.c_lflag & ISIG) && ld->termios.c_cc[VINTR] &&
-            (unsigned char)c == ld->termios.c_cc[VINTR]) {
-            ld->line_pos = 0;
-            ld->line_overflow = false;
-            pair->m2s_head = pair->m2s_tail = 0;
-            interrupt_group = __atomic_load_n(&pair->foreground_pgid,
-                                               __ATOMIC_ACQUIRE);
-            if (ld->termios.c_lflag & ECHO) ldisc_echo(pair, "^C\n", 3);
+        if (c == '\r' && (ld->termios.c_iflag & IGNCR))
+            continue;
+        if (c == '\r' && (ld->termios.c_iflag & ICRNL))
+            c = '\n';
+        else if (c == '\n' && (ld->termios.c_iflag & INLCR))
+            c = '\r';
+
+        if (ld->literal_next) {
+            ld->literal_next = false;
+        } else if ((ld->termios.c_lflag & IEXTEN) &&
+                   ld->termios.c_cc[VLNEXT] &&
+                   (unsigned char)c == ld->termios.c_cc[VLNEXT]) {
+            ld->literal_next = true;
+            continue;
+        }
+
+        if ((ld->termios.c_lflag & ISIG) &&
+            ((ld->termios.c_cc[VINTR] &&
+              (unsigned char)c == ld->termios.c_cc[VINTR]) ||
+             (ld->termios.c_cc[VQUIT] &&
+              (unsigned char)c == ld->termios.c_cc[VQUIT]))) {
+            if (!(ld->termios.c_lflag & NOFLSH)) {
+                ld->line_pos = 0;
+                ld->line_overflow = false;
+                ld->literal_next = false;
+                pair->m2s_head = pair->m2s_tail = 0;
+            }
+            signal_group = __atomic_load_n(&pair->foreground_pgid,
+                                            __ATOMIC_ACQUIRE);
+            signal_number = (unsigned char)c == ld->termios.c_cc[VINTR] ?
+                            SIGINT : SIGQUIT;
+            if (ld->termios.c_lflag & ECHO)
+                ldisc_echo(pair, signal_number == SIGINT ? "^C\n" : "^\\\n",
+                           signal_number == SIGINT ? 3 : 3);
             new_lines = true;
             continue;
         }
@@ -225,13 +264,50 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             }
         } else if (ld->line_overflow) {
             /* Discard the entire line after its first excess byte. */
+        } else if ((ld->termios.c_lflag & IEXTEN) &&
+                   ld->termios.c_cc[VKILL] &&
+                   (unsigned char)c == ld->termios.c_cc[VKILL]) {
+            int erased = ld->line_pos;
+            ld->line_pos = 0;
+            if ((ld->termios.c_lflag & ECHO) && erased &&
+                (ld->termios.c_lflag & ECHOK))
+                ldisc_echo(pair, "^U\n", 3);
+        } else if ((ld->termios.c_lflag & IEXTEN) &&
+                   ld->termios.c_cc[VWERASE] &&
+                   (unsigned char)c == ld->termios.c_cc[VWERASE]) {
+            int end = ld->line_pos;
+            while (end > 0 &&
+                   (ld->line_buf[end - 1] == ' ' ||
+                    ld->line_buf[end - 1] == '\t'))
+                end--;
+            while (end > 0 &&
+                   ld->line_buf[end - 1] != ' ' &&
+                   ld->line_buf[end - 1] != '\t')
+                end--;
+            int erased = ld->line_pos - end;
+            ld->line_pos = end;
+            if ((ld->termios.c_lflag & ECHO) && erased &&
+                (ld->termios.c_lflag & ECHOE)) {
+                for (int n = 0; n < erased; n++)
+                    ldisc_echo(pair, "\b \b", 3);
+            }
+        } else if ((ld->termios.c_lflag & IEXTEN) &&
+                   ld->termios.c_cc[VREPRINT] &&
+                   (unsigned char)c == ld->termios.c_cc[VREPRINT]) {
+            if (ld->termios.c_lflag & ECHO) {
+                ldisc_echo(pair, "\n", 1);
+                ldisc_echo(pair, ld->line_buf, (size_t)ld->line_pos);
+            }
         } else if (c == '\b' || (unsigned char)c == ld->termios.c_cc[VERASE]) {
             // 退格
             if (ld->line_pos > 0) {
                 ld->line_pos--;
                 if (ld->termios.c_lflag & ECHO) {
                     // 串口终端的退格只移动光标；空格覆盖旧字，再退回输入位置。
-                    ldisc_echo(pair, "\b \b", 3);
+                    if (ld->termios.c_lflag & ECHOE)
+                        ldisc_echo(pair, "\b \b", 3);
+                    else
+                        ldisc_echo(pair, "\b", 1);
                 }
             }
         } else {
@@ -249,7 +325,8 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
         wake_up_all(&pair->wq_s_r);
     }
     spin_unlock(&ld->lock);
-    if (interrupt_group > 0) sys_kill(-interrupt_group, SIGINT);
+    if (signal_group > 0 && signal_number)
+        sys_kill(-signal_group, signal_number);
 }
 
 int pty_get_foreground(struct file *file)
@@ -592,7 +669,10 @@ int pty_getattr(struct file *file, termios_t *settings)
 int pty_setattr(struct file *file, const termios_t *settings)
 {
     if (!file || file->file_ops != &pty_slave_fops || !settings ||
-        (settings->c_lflag & ~(ICANON | ECHO | ISIG)))
+        (settings->c_lflag & ~(ICANON | ECHO | ISIG | ECHOE | ECHOK |
+                               ECHOCTL | IEXTEN | NOFLSH)) ||
+        (settings->c_iflag & ~(ICRNL | INLCR | IGNCR)) ||
+        (settings->c_oflag & ~(OPOST | ONLCR)))
         return -1;
     pty_pair_t *pair = file->private_data;
     pcb_t *task = get_current();
@@ -640,17 +720,43 @@ void pty_restore_task_mode(struct pcb *task)
 
 int pty_getsize(struct file *file, tty_size_t *size)
 {
-    if (!file || file->file_ops != &pty_slave_fops || !size)
+    if (!file || (file->file_ops != &pty_slave_fops &&
+                  file->file_ops != &pty_master_fops &&
+                  file->file_ops != &pty_clone_fops) || !size)
         return -1;
-    int idx = (int)(uintptr_t)file->inode->private_data;
+    pty_pair_t *pair = file->private_data;
+    if (!pair)
+        return -1;
+    int idx = pair->index;
     if (idx < 0 || idx >= PTY_COUNT)
         return -1;
-    if (idx >= MAX_TTYS) {
+    if (pair->columns && pair->rows) {
+        size->columns = pair->columns;
+        size->rows = pair->rows;
+    } else if (idx >= MAX_TTYS) {
         size->columns = 80;
         size->rows = 25;
     } else {
         screen_get_text_size(&size->columns, &size->rows);
     }
+    return 0;
+}
+
+int pty_setsize(struct file *file, const tty_size_t *size)
+{
+    if (!file || (file->file_ops != &pty_slave_fops &&
+                  file->file_ops != &pty_master_fops &&
+                  file->file_ops != &pty_clone_fops) || !size ||
+        !size->columns || !size->rows)
+        return -1;
+    pty_pair_t *pair = file->private_data;
+    if (!pair)
+        return -1;
+    spin_lock(&pair->lock);
+    pair->columns = size->columns;
+    pair->rows = size->rows;
+    spin_unlock(&pair->lock);
+    wake_up_all(&pair->wq_s_r);
     return 0;
 }
 

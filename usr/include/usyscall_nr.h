@@ -107,6 +107,7 @@
 #define OS_SYS_TIMER_LAZY_TEST         102
 #define OS_SYS_WAIT_TEST               103
 #define OS_SYS_WAIT_WAKE               104
+#define OS_SYS_TTY_SETSIZE             105
 
 #define OS_SYS_LIMIT                 128
 

@@ -85,6 +85,7 @@ int sys_uuid_config(char *path, char uuid[37], bool read);
 int sys_tty_getattr(int fd, termios_t *settings);
 int sys_tty_setattr(int fd, const termios_t *settings);
 int sys_tty_getsize(int fd, tty_size_t *size);
+int sys_tty_setsize(int fd, const tty_size_t *size);
 int sys_pty_getindex(int fd);
 int sys_getppid(void);
 int sys_tty_getpgrp(int fd);
@@ -116,6 +117,14 @@ static int user_tty_getsize(int fd, tty_size_t *user)
     int result = sys_tty_getsize(fd, &size);
     if (!result) *user = size;
     return result;
+}
+
+static int user_tty_setsize(int fd, const tty_size_t *user)
+{
+    if (!user_buffer_accessible(get_current()->cr3, user, sizeof(*user), false))
+        return OS_ERR_BAD_ADDRESS;
+    tty_size_t size = *user;
+    return sys_tty_setsize(fd, &size);
 }
 
 /* Only the syscall table uses these wrappers; kernel callers keep their buffers. */
@@ -688,6 +697,7 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_TTY_GETATTR] = user_tty_getattr,
     [OS_SYS_TTY_SETATTR] = user_tty_setattr,
     [OS_SYS_TTY_GETSIZE] = user_tty_getsize,
+    [OS_SYS_TTY_SETSIZE] = user_tty_setsize,
     [OS_SYS_EXECVE] = user_execve,
     [OS_SYS_NET_PING] = net_ping,
     [OS_SYS_UDP_OPEN] = net_udp_open,

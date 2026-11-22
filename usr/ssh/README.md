@@ -22,8 +22,10 @@ The server supports one root account, Ed25519 public-key authentication and
 up to eight simultaneous PTY-backed interactive shells. Each session opens
 `/dev/ptmx` to claim a separate numbered PTY; excess connections are closed.
 It does not offer
-passwords, remote commands, SFTP, forwarding or rekey. The PTY reports a
-fixed 80x25 size. A session is closed after one hour; the initial handshake
-has a one-minute deadline.
+passwords, remote commands, SFTP, forwarding or rekey. Initial terminal
+dimensions are stored in the PTY and window-change requests update it with
+`TIOCSWINSZ`; a missing dimension falls back to 80x25. SSH environment
+requests (including `TERM`) are still ignored. A session is closed after one
+hour; the initial handshake has a one-minute deadline.
 Local processes all run with the OS's privilege model; this port does not
 pretend to provide Unix UID isolation.

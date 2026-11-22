@@ -101,6 +101,7 @@ int usb_unplug(const char *path);
 int tty_getattr(int fd, termios_t *settings);
 int tty_setattr(int fd, const termios_t *settings);
 int tty_getsize(int fd, tty_size_t *size);
+int tty_setsize(int fd, const tty_size_t *size);
 /* /dev/ptmx claims a free master; this returns its numbered slave slot. */
 int pty_getindex(int master_fd);
 int net_ping(uint32_t destination, uint32_t timeout_ms);

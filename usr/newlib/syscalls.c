@@ -85,6 +85,7 @@ extern void __os_sys_sync(void);
 extern int __os_sys_getppid(void);
 extern int __os_sys_tty_getattr(int, void *);
 extern int __os_sys_tty_getsize(int, void *);
+extern int __os_sys_tty_setsize(int, const void *);
 extern int __os_sys_tty_setattr(int, const void *);
 extern int __os_sys_clock_gettime(void *);
 extern int __os_sys_clock_getmonotonic(void *);
@@ -130,8 +131,10 @@ typedef struct {
 } raw_timespec_t;
 
 typedef struct {
+    uint32_t c_iflag;
+    uint32_t c_oflag;
     uint32_t c_lflag;
-    unsigned char c_cc[3];
+    unsigned char c_cc[16];
 } raw_termios_t;
 
 /* osx64 open(2) values; newlib has a different set in fcntl.h. */
@@ -761,6 +764,21 @@ int ioctl(int fd, unsigned long request, ...)
     arg = va_arg(ap, void *);
     va_end(ap);
 
+    if (request == TIOCSWINSZ) {
+        if (!arg) {
+            set_errno(EFAULT);
+            return -1;
+        }
+        struct winsize *ws = arg;
+        struct {
+            uint16_t rows;
+            uint16_t columns;
+        } size = { ws->ws_row, ws->ws_col };
+        int result = __os_sys_tty_setsize(fd, &size);
+        if (result < 0)
+            return failed(result);
+        return 0;
+    }
     if (request == TIOCGWINSZ) {
         if (!arg) {
             set_errno(EFAULT);
@@ -834,10 +852,11 @@ int tcgetattr(int fd, struct termios *settings)
         return failed(result);
 
     memset(settings, 0, sizeof(*settings));
+    settings->c_iflag = raw.c_iflag;
+    settings->c_oflag = raw.c_oflag;
     settings->c_lflag = raw.c_lflag;
-    settings->c_cc[VINTR] = raw.c_cc[VINTR];
-    settings->c_cc[VERASE] = raw.c_cc[VERASE];
-    settings->c_cc[VEOF] = raw.c_cc[VEOF];
+    for (int i = 0; i < 16; i++)
+        settings->c_cc[i] = raw.c_cc[i];
     settings->c_ispeed = B38400;
     settings->c_ospeed = B38400;
     return 0;
@@ -850,19 +869,21 @@ int tcsetattr(int fd, int actions, const struct termios *settings)
         set_errno(EINVAL);
         return -1;
     }
-    if (settings->c_lflag & ~(ICANON | ECHO | ISIG)) {
+    if ((settings->c_lflag & ~(ICANON | ECHO | ISIG | ECHOE | ECHOK |
+                               ECHOCTL | IEXTEN | NOFLSH)) ||
+        (settings->c_iflag & ~(ICRNL | INLCR | IGNCR)) ||
+        (settings->c_oflag & ~(OPOST | ONLCR))) {
         set_errno(EINVAL);
         return -1;
     }
 
-    raw_termios_t raw = {
-        .c_lflag = settings->c_lflag,
-        .c_cc = {
-            settings->c_cc[VINTR],
-            settings->c_cc[VERASE],
-            settings->c_cc[VEOF],
-        },
-    };
+    raw_termios_t raw;
+    memset(&raw, 0, sizeof(raw));
+    raw.c_iflag = settings->c_iflag;
+    raw.c_oflag = settings->c_oflag;
+    raw.c_lflag = settings->c_lflag;
+    for (int i = 0; i < 16; i++)
+        raw.c_cc[i] = settings->c_cc[i];
     int result = __os_sys_tty_setattr(fd, &raw);
     return result < 0 ? failed(result) : result;
 }

@@ -2,7 +2,7 @@
 
 这是与 `deepseek` 讨论的构建 `boot.img` 与 `core.img` 的方法，作为自制系统安装器的参考。当前仓库的镜像制作仍由宿主 `makeiso.sh` 完成；任意目标盘的自动安装器仍未完成。当前布局只有独立的 BOOT 和 SYSTEM 分区。
 
-当前已有用户态 `mkfs.ext2`、UUID 工具和按字节偏移复制的 `dd`，内核按 UUID 挂载 SYSTEM；空盘 MBR 初始化和完整安装器仍待实现。以下原始命令示例按 BIOS/MBR、512 字节逻辑扇区说明，4Kn 盘需要单独验证引导文件及扇区写入语义。
+当前已有用户态 `mkfs.ext2`、UUID 工具、POSIX 字节流的块设备文件接口和 sbase `dd`，内核按 UUID 挂载 SYSTEM。分区表创建仍由宿主工具完成，操作系统内的完整空盘安装器仍待实现。以下原始命令示例按 BIOS/MBR、512 字节逻辑扇区说明，4Kn 盘需要单独验证引导文件及扇区写入语义。
 
 本文档描述如何从源码编译 GRUB，生成 `boot.img` 和定制的 `core.img`，并手动将其安装到磁盘上。该方法不依赖 `grub-install`。在 BIOS/MBR 启动链中，`boot.img` 只按预先记录的扇区位置加载 `core.img` 的首扇区；它不识别分区或文件系统。分区标识的搜索由已经运行、带有文件系统模块的 `core.img` 执行。原方案使用固定文件名让 core 搜索 BOOT 分区；若安装 U 盘和内置盘都带有此文件，搜索结果可能不是这次希望启动的分区。因此固定标识只适合单候选盘的实验；多盘安装应生成绑定目标 BOOT 文件系统 UUID 的 `core.img`，或先验证其它无歧义的选盘方法。
 
@@ -80,7 +80,7 @@ set prefix=($root)/grub
   set prefix=($root)/boot/grub
   ```
 
-固定文件名的 `search --file` 示例只用于单候选盘验证。目标盘专用 `core.img` 应改用 `search --fs-uuid --set=root <BOOT_UUID>`，并在 core 中同时包含 `search` 与 `search_fs_uuid` 模块；8570p 的安装已按此方式完成。
+固定文件名的 `search --file` 示例只用于单候选盘验证，core 中需要同时包含 `search` 与 `search_fs_file`。目标盘专用 `core.img` 应改用 `search --fs-uuid --set=root <BOOT_UUID>`，并在 core 中包含 `search` 与 `search_fs_uuid`；8570p 的安装已按此方式完成。
 
 将 `load.cfg` 保存在工作目录（例如 GRUB 源码根目录）。
 
@@ -92,7 +92,7 @@ set prefix=($root)/grub
 
 ```bash
 ./grub-core/grub-mkimage -O i386-pc -o core.img -d ./grub-core/ \
-    -c load.cfg biosdisk part_msdos ext2 configfile normal search search_fs_uuid multiboot
+    -c load.cfg biosdisk part_msdos ext2 configfile normal search search_fs_file search_fs_uuid multiboot all_video
 ```
 
 参数说明：
@@ -100,7 +100,7 @@ set prefix=($root)/grub
 - `-o core.img`：输出文件名
 - `-d ./grub-core/`：模块目录
 - `-c load.cfg`：嵌入的配置文件（启动时自动执行）
-- 模块列表：`biosdisk`（磁盘访问）、`part_msdos`（MBR 分区）、`ext2`（ext2/3/4 文件系统）、`configfile`（读取配置文件）、`normal`（正常模式菜单）、`search`（搜索命令）、`multiboot`（加载 Multiboot 内核）
+- 模块列表：`biosdisk`（磁盘访问）、`part_msdos`（MBR 分区）、`ext2`（ext2/3/4 文件系统）、`configfile`（读取配置文件）、`normal`（正常模式菜单）、`search`（搜索命令）、`search_fs_file`（`search --file`）、`search_fs_uuid`（UUID 搜索）、`multiboot`（加载 Multiboot 内核）、`all_video`（视频输出）
 
 ---
 
@@ -150,6 +150,19 @@ fdisk -l /dev/sdb
 ```bash
 sudo dd if=core.img of=/dev/sdb bs=512 seek=1 count=$sectors conv=notrunc
 ```
+
+如果从已经启动的 osx64 内执行，sbase `dd` 的块设备接口现在按 POSIX 字节流工作：
+
+```sh
+# MBR：只写前 440 字节，保留 446..511 分区表
+dd if=/root/os/bin/boot.img of=/dev/sdb bs=440 count=1 conv=notrunc
+
+# core.img：从扇区 1 开始。
+# count = ceil(core_size / 512)，例如 159844 字节 -> 313。
+dd if=/root/os/bin/core.img of=/dev/sdb bs=512 seek=1 count=313 conv=notrunc
+```
+
+`sbase dd` 的 `bs=1` 虽然语义正确，但会触发逐字节 read-modify-write，安装应使用上面的块大小。
 
 ### 8.4 修改 `boot.img` 中的扇区指针
 
@@ -206,4 +219,4 @@ sudo dd if=boot.mod.img of=/dev/sdb bs=1 count=440 conv=notrunc
 
 ---
 
-8570p 已手动完成分区、格式化、复制、引导安装和读回验证；下一步是把已验证步骤整理成能检查目标盘、处理新盘 MBR 的原生安装器。
+8570p 已手动完成分区、格式化、复制、引导安装和读回验证。字节流块设备接口和 sbase `dd` 写 MBR/core 已在测试盘验证；下一步是把已验证步骤整理成能检查目标盘、处理新盘 MBR 的原生安装器。

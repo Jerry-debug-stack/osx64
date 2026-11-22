@@ -62,10 +62,13 @@ threads) remains out of scope and is tracked in
   uses `OS_SYS_CLOCK_GETMONOTONIC`.
 - `clock_getres` reports the 200 µs kernel tick; `times` and
   `sysconf(_SC_CLK_TCK)` use the same 5000 Hz base.
-- `usr/newlib/include/termios.h` is a minimal libc-facing termios header.
-  `tcgetattr`/`tcsetattr` map `ICANON`, `ECHO`, `ISIG` and
-  `VINTR`/`VERASE`/`VEOF` to the kernel line discipline. Other termios fields
-  are present for source compatibility but are not programmed into the kernel.
+- `usr/newlib/include/termios.h` maps `ICANON`, `ECHO`, `ISIG`, `ECHOE`,
+  `ECHOK`, `IEXTEN`, `NOFLSH`, `ICRNL`/`INLCR`/`IGNCR`, `OPOST`/`ONLCR`,
+  and the core control characters to the kernel line discipline.  Defaults
+  include `ICRNL` and `OPOST | ONLCR`, so SSH/serial CR becomes a canonical
+  newline and output newlines become CR LF.
+- `TIOCGWINSZ` returns the PTY size.  `TIOCSWINSZ` updates a PTY; SSH
+  window-change requests call the native `tty_setsize` path.
 - `TCSADRAIN`/`TCSAFLUSH` are accepted but the current kernel does not
   implement output drain/flush ordering beyond its existing input flush.
 
