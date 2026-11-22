@@ -300,6 +300,7 @@ static inode_t *pipe_new_inode(pipe_t *pipe){
         return NULL;
     
     new->ino = 0;
+    new->data_cache = NULL;
     new->size = 0;
     new->sb = NULL;
     new->deleting = false;

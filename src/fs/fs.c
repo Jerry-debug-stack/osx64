@@ -1,6 +1,7 @@
 #include "mm/mm.h"
 #include "fs/fs.h"
 #include "fs/locks.h"
+#include "fs/file_cache.h"
 #include "uconst.h"
 #include "fs/block.h"
 #include "fs/fsmod.h"
@@ -73,6 +74,7 @@ static dentry_t *task_root(void)
 void init_fs_mem(void){
     init_block();
     (void)locks_init();
+    (void)file_cache_init();
     init_vfs_mgr();
     kernel_thread_link_init("fs_cache",dentry_cache_task,NULL);
 }
@@ -613,6 +615,7 @@ void inode_put(inode_t *inode){
     if (!atomic_dec_and_test(&inode->refcount))
         return;
 
+    file_cache_inode_release(inode);
     if (inode->inode_ops && inode->inode_ops->delete)
         inode->inode_ops->delete(inode);
     fifo_inode_cleanup(inode);
@@ -1464,6 +1467,7 @@ found:
             *error = ret;
             goto open_fail;
         }
+        file_cache_invalidate(inode);
         file->pos = 0;
     }
 
@@ -1506,7 +1510,17 @@ ssize_t vfs_read(struct file *file, char *buf, size_t count)
     if (!stream)
         mutex_lock(&file->lock);
     read_lock(&file->inode->i_meta_lock);
-    ssize_t ret = file->file_ops->read(file, buf, count, (int64_t*)&file->pos);
+    ssize_t ret;
+    bool cache_handled = false;
+    if (S_ISREG(file->inode->mode)) {
+        ret = file_cache_read(file, buf, count, &cache_handled);
+        if (cache_handled) {
+            read_unlock(&file->inode->i_meta_lock);
+            if (!stream) mutex_unlock(&file->lock);
+            return ret;
+        }
+    }
+    ret = file->file_ops->read(file, buf, count, (int64_t*)&file->pos);
     read_unlock(&file->inode->i_meta_lock);
     if (!stream)
         mutex_unlock(&file->lock);
@@ -1531,7 +1545,10 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
         read_lock(&file->inode->i_meta_lock);
     if (regular && (file->flags & O_APPEND))
         file->pos = file->inode->size;
+    off_t write_offset = file->pos;
     ssize_t ret = file->file_ops->write(file, buf, count, (int64_t*)&file->pos);
+    if (regular && ret > 0)
+        file_cache_write(file, (uint64_t)write_offset, buf, (size_t)ret);
     if (regular)
         write_unlock(&file->inode->i_meta_lock);
     else
@@ -1683,6 +1700,7 @@ int devfs_block_register(const char *name,int mode, struct file_operations *fops
     }
 
     new_node->default_file_ops = fops;
+    new_node->data_cache = NULL;
     new_node->fifo_data = NULL;
     new_node->deleting = false;
     mutex_init(&new_node->i_data_lock);
@@ -1744,6 +1762,7 @@ int devfs_chr_register(const char *name, int mode, struct file_operations *fops,
     }
 
     new_node->default_file_ops = fops;
+    new_node->data_cache = NULL;
     new_node->fifo_data = NULL;
     new_node->deleting = false;
     mutex_init(&new_node->i_data_lock);
@@ -3100,6 +3119,8 @@ int sys_ftruncate(int fd, off_t length)
 
     write_unlock(&inode->i_meta_lock);
     mutex_unlock(&inode->i_data_lock);
+    if (ret == 0)
+        file_cache_invalidate(inode);
     return ret;
 }
 
@@ -3168,6 +3189,8 @@ int sys_truncate(const char *path, off_t length)
     ret = inode->inode_ops->setattr(inode, &attr);
     write_unlock(&inode->i_meta_lock);
     mutex_unlock(&inode->i_data_lock);
+    if (ret == 0)
+        file_cache_invalidate(inode);
 
 out:
     dentry_put(dentry);

@@ -27,6 +27,7 @@ typedef struct inode {
     bool                deleting;      // unlink后
     void               *private_data;
     void               *fifo_data;
+    struct file_cache  *data_cache;
     /* ========== 两锁模型 ========== */
     /*
      * 1 结构锁（保护 size / truncate / setattr）

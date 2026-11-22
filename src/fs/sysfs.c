@@ -2,6 +2,7 @@
 #include "fs/block.h"
 #include "mm/mm.h"
 #include "mm/page_pool.h"
+#include "fs/file_cache.h"
 #include "machine/cpu.h"
 #include "machine/cmos.h"
 #include "lib/string.h"
@@ -18,6 +19,7 @@ typedef struct sysfs_attr {
     block_device_t *state_device;
     uint8_t cpu_irq_stats;
     uint8_t cpu_timer_stats;
+    uint8_t file_cache_kind;
     uint8_t cpu_id;
     uint8_t memory_free;
     uint8_t clock_kind; /* 1: software wall clock, 2: hardware RTC, 3: RTC sync trigger */
@@ -38,8 +40,9 @@ static int deny_rename(UNUSED inode_t *old_dir, UNUSED dentry_t *old_dentry,
 static int sysfs_setattr(inode_t *inode, iattr_t *change)
 {
     sysfs_attr_t *attr = inode->private_data;
-    if (attr && attr->clock_kind == 3 && change->ia_valid == ATTR_SIZE &&
-        change->ia_size == 0)
+    if (attr && (attr->clock_kind == 3 || attr->file_cache_kind == 1 ||
+                 attr->file_cache_kind == 2 || attr->file_cache_kind == 11) &&
+        change->ia_valid == ATTR_SIZE && change->ia_size == 0)
         return 0; /* Shell output redirection opens with O_TRUNC. */
     return OS_ERR_READ_ONLY;
 }
@@ -76,6 +79,14 @@ static int sysfs_open(inode_t *inode, file_t *file)
     if (attr && attr->clock_kind == 3)
         return (file->flags & O_ACCMODE) == O_WRONLY &&
                !(file->flags & O_APPEND) ? 0 : OS_ERR_READ_ONLY;
+    if (attr && (attr->file_cache_kind == 1 || attr->file_cache_kind == 2 ||
+                 attr->file_cache_kind == 11)) {
+        int access = file->flags & O_ACCMODE;
+        if (access == O_RDONLY)
+            return 0;
+        return (access == O_WRONLY || access == O_RDWR) &&
+               !(file->flags & O_APPEND) ? 0 : OS_ERR_READ_ONLY;
+    }
     return (file->flags & O_ACCMODE) == O_RDONLY &&
            !(file->flags & (O_TRUNC | O_APPEND)) ? 0 : OS_ERR_READ_ONLY;
 }
@@ -98,7 +109,33 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     char clock_text[32];
     const char *text = attr->text;
     size_t text_size = file->inode->size;
-    if (attr->state_device) {
+    if (attr->file_cache_kind) {
+        uint64_t value = 0;
+        uint64_t total = 0, single = 0;
+        uint64_t files = 0, hits = 0, misses = 0;
+        uint64_t bypass_budget = 0, bypass_large = 0;
+        uint64_t load_failures = 0, invalidations = 0;
+        file_cache_get_limits(&total, &single);
+        file_cache_get_stats(&value, &files, &hits, &misses,
+                             &bypass_budget, &bypass_large,
+                             &load_failures, &invalidations);
+        switch (attr->file_cache_kind) {
+        case 1: value = total; break;
+        case 2: value = single; break;
+        case 3: /* value already bytes */ break;
+        case 4: value = files; break;
+        case 5: value = hits; break;
+        case 6: value = misses; break;
+        case 7: value = bypass_budget; break;
+        case 8: value = bypass_large; break;
+        case 9: value = load_failures; break;
+        case 10: value = invalidations; break;
+        case 11: value = 0; break;
+        default: return OS_ERR_BAD_FORMAT;
+        }
+        text_size = sprintf(clock_text, "%lu\n", sizeof(clock_text), value);
+        text = clock_text;
+    } else if (attr->state_device) {
         block_device_t *dev = attr->state_device;
         if (dev->type == BLOCK_PARTITION)
             dev = ((partition_t *)dev)->parent;
@@ -226,6 +263,42 @@ static ssize_t sysfs_write(file_t *file, const char __user *buf, size_t count,
                            int64_t *ppos)
 {
     sysfs_attr_t *attr = file->inode->private_data;
+    if (attr && (attr->file_cache_kind == 1 || attr->file_cache_kind == 2)) {
+        uint64_t value = 0;
+        size_t used = 0;
+        while (used < count && buf[used] != '\n') {
+            if (buf[used] < '0' || buf[used] > '9')
+                return OS_ERR_INVALID;
+            if (value > (UINT64_MAX - 9) / 10)
+                return OS_ERR_INVALID;
+            value = value * 10 + (uint64_t)(buf[used] - '0');
+            used++;
+        }
+        if (!used)
+            return OS_ERR_INVALID;
+        uint64_t total, single;
+        file_cache_get_limits(&total, &single);
+        if (attr->file_cache_kind == 1) total = value; else single = value;
+        int result = file_cache_set_limits(total, single);
+        if (result)
+            return result;
+        *ppos += count;
+        return count;
+    }
+    if (attr && attr->file_cache_kind == 11) {
+        uint64_t value = 0;
+        size_t used = 0;
+        while (used < count && buf[used] != '\n') {
+            if (buf[used] < '0' || buf[used] > '9')
+                return OS_ERR_INVALID;
+            value = value * 10 + (uint64_t)(buf[used] - '0');
+            used++;
+        }
+        if (!used) return OS_ERR_INVALID;
+        if (value) file_cache_invalidate_all();
+        *ppos += count;
+        return count;
+    }
     if (!attr || attr->clock_kind != 3) return OS_ERR_READ_ONLY;
     /* The shell's echo writes the value and trailing newline separately. */
     if (*ppos == 1 && count == 1 && buf[0] == '\n') {
@@ -284,6 +357,7 @@ static inode_t *sysfs_new_inode(super_block_t *sb, uint32_t mode,
     if (!inode)
         return NULL;
     memset(inode, 0, sizeof(*inode));
+    inode->data_cache = NULL;
     inode->ino = __sync_fetch_and_add(&next_ino, 1);
     inode->mode = mode;
     inode->size = size;
@@ -383,6 +457,20 @@ static dentry_t *sysfs_add_cpu_timer_locked(dentry_t *parent, uint8_t cpu_id)
     attr->cpu_timer_stats = 1;
     attr->cpu_id = cpu_id;
     return sysfs_add_locked(parent, "timer", S_IFREG | 0444, attr, 512);
+}
+
+static dentry_t *sysfs_add_file_cache_locked(dentry_t *parent,
+                                            const char *name,
+                                            uint8_t kind)
+{
+    sysfs_attr_t *attr = kmalloc(sizeof(*attr));
+    if (!attr)
+        return NULL;
+    memset(attr, 0, sizeof(*attr));
+    attr->file_cache_kind = kind;
+    return sysfs_add_locked(parent, name,
+                            S_IFREG | (kind == 1 || kind == 2 ? 0644 : 0444),
+                            attr, 32);
 }
 
 static dentry_t *sysfs_add_cpu_irq_locked(dentry_t *parent, uint8_t cpu_id)
@@ -538,12 +626,26 @@ int sysfs_populate_boot_info(void)
     dentry_t *block = sysfs_add_dir_locked(sysfs_sb->root, "block");
     dentry_t *pci = sysfs_add_dir_locked(sysfs_sb->root, "pci");
     dentry_t *usb = sysfs_add_dir_locked(sysfs_sb->root, "usb");
+    dentry_t *file_cache = sysfs_add_dir_locked(sysfs_sb->root, "file_cache");
     int result = -1;
     if (!cpu || !memory || !clock || !block || !pci || !usb)
         goto out;
     if (!sysfs_add_clock_locked(clock, "wall_seconds", 1) ||
         !sysfs_add_clock_locked(clock, "rtc_seconds", 2) ||
         !sysfs_add_clock_locked(clock, "rtc_sync", 3))
+        goto out;
+    if (!file_cache ||
+        !sysfs_add_file_cache_locked(file_cache, "limit_bytes", 1) ||
+        !sysfs_add_file_cache_locked(file_cache, "single_file_limit_bytes", 2) ||
+        !sysfs_add_file_cache_locked(file_cache, "bytes", 3) ||
+        !sysfs_add_file_cache_locked(file_cache, "files", 4) ||
+        !sysfs_add_file_cache_locked(file_cache, "hits", 5) ||
+        !sysfs_add_file_cache_locked(file_cache, "misses", 6) ||
+        !sysfs_add_file_cache_locked(file_cache, "bypass_budget", 7) ||
+        !sysfs_add_file_cache_locked(file_cache, "bypass_large", 8) ||
+        !sysfs_add_file_cache_locked(file_cache, "load_failures", 9) ||
+        !sysfs_add_file_cache_locked(file_cache, "invalidations", 10) ||
+        !sysfs_add_file_cache_locked(file_cache, "clear", 11))
         goto out;
     sysfs_block_dir = block;
     sysfs_pci_dir = pci;

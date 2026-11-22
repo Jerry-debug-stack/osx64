@@ -72,6 +72,7 @@ static inode_t *devfs_read_root_inode(struct super_block *sb, int *error)
     inode_t *inode = (inode_t *)kmalloc(sizeof(inode_t));
     if (!inode) return NULL;
     memset(inode, 0, sizeof(inode_t));
+    inode->data_cache = NULL;
     inode->ino = 1;
     inode->mode = S_IFDIR | 0555;  // 只读目录
     inode->sb = sb;

@@ -133,6 +133,7 @@ static inode_t *ramfs_new_inode(super_block_t *sb, int mode)
     inode_t *inode = (inode_t *)kmalloc(sizeof(inode_t));
     if (!inode) return NULL;
     memset(inode, 0, sizeof(inode_t));
+    inode->data_cache = NULL;
     inode->ino = (uint64_t)inode; // 简单用地址，或者使用 sb 分配的序号
     inode->mode = mode;
     inode->sb = sb;

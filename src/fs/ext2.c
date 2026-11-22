@@ -2690,6 +2690,7 @@ static inode_t *ext2_create_VFS_inode(struct super_block *sb, struct ext2_inode 
         return NULL;
     }
     memset(inode, 0, sizeof(inode_t));
+    inode->data_cache = NULL;
     inode->ino = ino;
     inode->mode = ei->i_mode;
     inode->size = ei->i_size;
