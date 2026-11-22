@@ -139,8 +139,10 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
     int result = INPUT_LINE_ERROR;
     size_t length = 0, cursor = 0, scratch_length = 0;
     int browsing = -1, escape = 0, overlong = 0;
+    int insert_mode = 1;
     buffer[0] = 0;
-    if (!scratch || redraw(&view, buffer, length, cursor)) goto done;
+    if (send_string("\033[2 q") ||
+        !scratch || redraw(&view, buffer, length, cursor)) goto done;
     for (;;) {
         unsigned char c;
         ssize_t count = read(fd, (char *)&c, 1);
@@ -214,6 +216,15 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
                 }
                 continue;
             } else if (c == '3') escape = 3;
+            else if (c == '2') escape = 4;
+            continue;
+        } else if (escape == 4) {
+            escape = 0;
+            if (c == '~') {
+                insert_mode = !insert_mode;
+                if (send_string(insert_mode ? "\033[2 q" : "\033[4 q"))
+                    break;
+            }
             continue;
         } else if (escape == 3) {
             escape = 0;
@@ -295,13 +306,19 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
                 view_update_offsets(&view, length, cursor);
                 continue;
             } else {
-                /* Insert at the cursor without redrawing the prompt. */
                 char ch = (char)c;
-                if (send_string("\033[@") || send_bytes(&ch, 1)) break;
-                memmove(buffer + cursor + 1, buffer + cursor,
-                        length - cursor + 1);
-                buffer[cursor++] = ch;
-                length++;
+                if (insert_mode) {
+                    /* Insert at the cursor without redrawing the prompt. */
+                    if (send_string("\033[@") || send_bytes(&ch, 1)) break;
+                    memmove(buffer + cursor + 1, buffer + cursor,
+                            length - cursor + 1);
+                    buffer[cursor++] = ch;
+                    length++;
+                } else {
+                    /* Overwrite the byte at the cursor in place. */
+                    if (send_bytes(&ch, 1)) break;
+                    buffer[cursor++] = ch;
+                }
                 browsing = -1;
                 view_update_offsets(&view, length, cursor);
                 continue;

@@ -125,6 +125,9 @@ void display_server(UNUSED void *arg)
                 }
             }
         }
+        /* Blink from the display loop, not from a queued timer: a TTY
+         * switch can never deliver a late cursor update to the new screen. */
+        screen_cursor_tick();
         /* Keyboard and PTY output are sampled; sleep between scans. */
         (void)sys_sleep_ms(5);
     }

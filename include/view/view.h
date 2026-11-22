@@ -28,6 +28,8 @@ typedef struct {
     bool csi_has_digit[2];
     bool csi_private;
     bool cursor_visible;
+    bool cursor_blink_on;   // current blink phase for this screen
+    bool cursor_block;      // block insert cursor vs underline overwrite
     bool cursor_drawn;      // hardware framebuffer overlay only
     spinlock_t lock;
 } screen_t;
@@ -39,6 +41,7 @@ uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...);
 void panic(const char *fmt, ...) __attribute__((noreturn));
 void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t color_fore);
 void screen_switch(int idx);
+void screen_cursor_tick(void);
 void sync_screen(void);
 void screen_get_text_size(uint16_t *columns, uint16_t *rows);
 

@@ -5,6 +5,7 @@
 #include "multiboot.h"
 #include "view/font.h"
 #include "machine/uart.h"
+#include "lib/timer.h"
 #include <stdbool.h>
 
 #define HARDWARE
@@ -89,7 +90,12 @@ void init_view(MULTIBOOT_INFO* info)
     system_screen.saved_cursor_valid = false;
     system_screen.disp_position = 0;
     system_screen.csi_state = 0;
-    system_screen.cursor_visible = false;
+    /* Local VGA has no terminal emulator to draw a cursor.  Keep the
+     * hardware cursor overlay on by default; SSH and serial terminals draw
+     * their own cursor. */
+    system_screen.cursor_visible = true;
+    system_screen.cursor_blink_on = true;
+    system_screen.cursor_block = false;
     system_screen.cursor_drawn = false;
     spin_lock_init(&system_screen.lock);
 
@@ -111,7 +117,9 @@ void init_view(MULTIBOOT_INFO* info)
         scr->saved_cursor_valid = false;
         scr->disp_position = 0;
         scr->csi_state = 0;
-        scr->cursor_visible = false;
+        scr->cursor_visible = true;
+        scr->cursor_blink_on = true;
+        scr->cursor_block = false;
         scr->cursor_drawn = false;
         spin_lock_init(&scr->lock);
     }
@@ -288,6 +296,10 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
             scr->csi_index = 1;
             return false;
         }
+        /* DECSCUSR and several other CSI sequences use an intermediate
+         * space (for example CSI 2 SP q).  It is not an incomplete private
+         * marker; ignore it and keep collecting the final byte. */
+        if (ch == ' ') return false;
         if (ch < 0x40) {
             scr->csi_state = 3;
             return false;
@@ -307,6 +319,11 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
         if (ch == 'u') {
             if (scr->saved_cursor_valid)
                 set_position(scr, scr->saved_c_x, scr->saved_c_y);
+            return false;
+        }
+        if (ch == 'q') {
+            if (scr->csi_param[0] == 2) scr->cursor_block = true;
+            else if (scr->csi_param[0] == 4) scr->cursor_block = false;
             return false;
         }
         if (ch == 'H' || ch == 'f') {
@@ -397,14 +414,17 @@ static void screen_copy(screen_t *dst, const screen_t *src)
     dst->csi_has_digit[1] = src->csi_has_digit[1];
     dst->csi_private = src->csi_private;
     dst->cursor_visible = src->cursor_visible;
+    dst->cursor_blink_on = src->cursor_blink_on;
+    dst->cursor_block = src->cursor_block;
 }
 
 /* The cursor belongs to the visible framebuffer, never the RAM text copy. */
 static void screen_cursor_overlay(screen_t *scr)
 {
-    uint32_t position = scr->disp_position +
-                        (CHAR_Y - 2) * scr->stride_pixels;
-    for (uint32_t y = 0; y < 2; y++)
+    uint32_t start = scr->cursor_block ? 0 : CHAR_Y - 2;
+    uint32_t rows = scr->cursor_block ? CHAR_Y : 2;
+    uint32_t position = scr->disp_position + start * scr->stride_pixels;
+    for (uint32_t y = 0; y < rows; y++)
         for (uint32_t x = 0; x < CHAR_X; x++)
             scr->vbuffer[position + y * scr->stride_pixels + x] ^= 0x00ffffff;
     scr->cursor_drawn = true;
@@ -421,6 +441,31 @@ static void screen_cursor_restore(screen_t *dst, const screen_t *src)
             dst->vbuffer[(row + y) * dst->stride_pixels + col + x] =
                 src->vbuffer[(row + y) * src->stride_pixels + col + x];
     dst->cursor_drawn = false;
+}
+
+static uint64_t cursor_blink_deadline_ns;
+
+void screen_cursor_tick(void)
+{
+    uint64_t now = hpet_time_ns();
+    if (!cursor_blink_deadline_ns) {
+        cursor_blink_deadline_ns = now + 500000000ULL;
+        return;
+    }
+    if (now < cursor_blink_deadline_ns) return;
+    cursor_blink_deadline_ns = now + 500000000ULL;
+
+    int idx = __atomic_load_n(&current_tty, __ATOMIC_ACQUIRE);
+    screen_t *scr = &tty_screens[idx];
+    spin_lock(&scr->lock);
+    spin_lock(&system_screen.lock);
+    if (system_screen.cursor_drawn)
+        screen_cursor_restore(&system_screen, scr);
+    scr->cursor_blink_on = !scr->cursor_blink_on;
+    if (scr->cursor_visible && scr->cursor_blink_on)
+        screen_cursor_overlay(&system_screen);
+    spin_unlock(&system_screen.lock);
+    spin_unlock(&scr->lock);
 }
 
 void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t color_fore)
@@ -447,7 +492,7 @@ void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t 
         screen_copy(&system_screen, scr);
         system_screen.cursor_drawn = false;
     }
-    if (visible && scr->cursor_visible)
+    if (visible && scr->cursor_visible && scr->cursor_blink_on)
         screen_cursor_overlay(&system_screen);
     spin_unlock(&system_screen.lock);
     spin_unlock(&scr->lock);
@@ -470,9 +515,11 @@ void screen_switch(int idx)
     spin_lock(&src->lock);
     spin_lock(&dst->lock);
 
+    src->cursor_blink_on = true;
+    cursor_blink_deadline_ns = 0;
     screen_copy(dst, src);
     dst->cursor_drawn = false;
-    if (src->cursor_visible)
+    if (src->cursor_visible && src->cursor_blink_on)
         screen_cursor_overlay(dst);
 
     /* Readers choose a TTY before taking its lock, so the index is atomic. */
