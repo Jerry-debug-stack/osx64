@@ -15,8 +15,10 @@ static void recover_disk_user_root(void)
 {
     int fd = sys_open(DISK_USER_ROOT "/bin/bash", O_RDONLY, 0);
     if (fd >= 0) {
+        stat_t st;
+        int ready = kernel_fstat(fd, &st) == 0 && S_ISREG(st.mode);
         sys_close(fd);
-        return;
+        if (ready) return;
     }
     const char *previous = RELEASE_META "/install-previous";
     fd = sys_open(RELEASE_META "/install-previous/bin/bash", O_RDONLY, 0);
