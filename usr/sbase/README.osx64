@@ -45,8 +45,10 @@ FIFO / named pipe support:
 
 Local OS-specific adjustments:
 
-- libposix uses ASCII collation;
-- seq uses integer arithmetic because the newlib profile has no float printf;
+- fnmatch and POSIX regex come from the osx64 newlib target; the vendored
+  libposix sources remain in the upstream snapshot but are not linked;
+- seq still uses integer arithmetic; the newlib profile now supports float
+  printf, but seq's interface has not yet been changed;
 - time uses raw HPET CPU accounting, with syscall time attributed to sys and
   fixed-point output; IRQ/exception time outside syscalls is not separately
   attributed yet;

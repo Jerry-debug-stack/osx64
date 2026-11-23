@@ -35,9 +35,12 @@ It must not link the native `usr/pub` objects; those symbols come from newlib.
 - newlib does not install `stddef.h`/`stdarg.h`; those come from the compiler.
   The newlib objects use `-nostdinc -isystem <newlib>/include -isystem
   $(gcc -print-file-name=include)` so host libc headers do not leak in.
-- The current C99 profile is built with `--enable-newlib-io-c99-formats` and
-  `--enable-newlib-io-long-long`, so `%zu` and long long conversions work.
-  `--disable-newlib-io-float` is kept for now; `%f` needs a separate profile.
+- The current C99 profile is built with `--enable-newlib-io-c99-formats`,
+  `--enable-newlib-io-long-long`, and `--enable-newlib-io-float`, so `%zu`,
+  long long conversions, and floating-point formats work.
+- The target build also adds upstream newlib `fnmatch` and POSIX regex to
+  `libc.a`. It does not enable the entire POSIX source directory, which would
+  duplicate osx64's directory and process wrappers.
 - `newlib_program` user sources no longer search `usr/include`; only the
   adapter's `syscalls.c` does, for `uerror.h`/`user_layout.h`. This avoids
   native headers shadowing newlib's `<math.h>` and friends.

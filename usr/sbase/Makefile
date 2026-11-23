@@ -1,7 +1,6 @@
 SBASE_INCLUDE := -Iusr/sbase/vendor
 SBASE_LIB_SRCS := $(wildcard usr/sbase/vendor/libutil/*.c) \
-                  $(wildcard usr/sbase/vendor/libutf/*.c) \
-                  $(wildcard usr/sbase/vendor/libposix/*.c)
+                  $(wildcard usr/sbase/vendor/libutf/*.c)
 SBASE_LIB_OBJS := $(patsubst usr/sbase/vendor/%.c,$(USER_OBJ_DIR)/sbase/%.o,$(SBASE_LIB_SRCS))
 SBASE_LIB := $(USER_OBJ_DIR)/sbase/libsbase.a
 
@@ -9,9 +8,10 @@ $(SBASE_LIB_OBJS): $(USER_OBJ_DIR)/sbase/%.o: usr/sbase/vendor/%.c makefile | $(
 	@mkdir -p $(dir $@)
 	$(gcc) $@ -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) $(NEWLIB_USER_CFLAGS) $(SBASE_INCLUDE) -c -g -MMD -MP $<
 
-$(SBASE_LIB): $(SBASE_LIB_OBJS)
+$(SBASE_LIB): $(SBASE_LIB_OBJS) usr/sbase/Makefile
 	@mkdir -p $(dir $@)
-	$(AR) rcs $@ $^
+	rm -f $@
+	$(AR) rcs $@ $(SBASE_LIB_OBJS)
 
 $(eval $(call newlib_program,cat,usr/sbase/vendor/cat.c usr/sbase/vendor/libutil/concat.c usr/sbase/vendor/libutil/writeall.c,os/bin/cat,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,tee,usr/sbase/vendor/tee.c usr/sbase/vendor/libutil/writeall.c,os/bin/tee,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
