@@ -11,7 +11,7 @@ osx64-8570p.service
 It runs `/usr/local/libexec/osx64-8570p/control.sh run` with a root-owned
 environment file at `/etc/osx64-8570p/controller.env`. Changes to the
 controller need `devnet bootstrap` to install the new copy. The controller owns
-dnsmasq, the Mihomo policy route, and a small `osx64/.pxe-control/requests`
+dnsmasq, the Mihomo policy route, and a small `/run/osx64-8570p/requests`
 directory.  `devnet publish`, `use` and `delete` drop explicit request files
 there; they do not install or start extra systemd units.
 

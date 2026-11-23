@@ -5,8 +5,7 @@ base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$base/../.." && pwd)
 source "$repo/pxe/8570p.env"
 service=osx64-8570p.service
-control_dir=$repo/.pxe-control
-requests=$control_dir/requests
+requests=/run/osx64-8570p/requests
 results=/run/osx64-8570p/results
 stage_dir=${PXE_STAGE_DIR:-"$repo/../.pxe-stage"}
 

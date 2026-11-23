@@ -9,8 +9,8 @@ operator=${OSX64_OPERATOR:?missing installed operator}
 [[ $repo == /* && -d $repo ]] || { echo 'Invalid checkout path' >&2; exit 1; }
 operator_group=$(id -gn "$operator")
 state=/run/osx64-8570p
-control_dir=$repo/.pxe-control
-requests=$control_dir/requests
+requests=$state/requests
+processing=$state/processing
 results=$state/results
 dnsmasq_pid=
 cleaned=0
@@ -44,17 +44,15 @@ reply() {
 run() {
     umask 027
     rm -rf -- "$state"
-    mkdir -p -- "$results"
+    mkdir -p -- "$requests" "$processing" "$results"
     chgrp "$operator_group" -- "$state" "$results"
     chmod 0750 -- "$state" "$results"
+    chmod 0700 -- "$processing"
+    chown "$operator" -- "$requests"
+    chmod 0700 -- "$requests"
     : > "$state/operation.log"
     chgrp "$operator_group" -- "$state/operation.log"
     chmod 0640 -- "$state/operation.log"
-    rm -rf -- "$control_dir"
-    mkdir -p -- "$requests"
-    chmod 755 -- "$control_dir"
-    chown "$operator" -- "$requests"
-    chmod 700 -- "$requests"
 
     "$base/network.sh" prepare
     dnsmasq --keep-in-foreground --pid-file --log-facility=- \
@@ -76,14 +74,21 @@ run() {
     while :; do
         handled=0
         for request in "$requests"/*.req; do
-            [[ -f $request && ! -L $request &&
-               $(stat -c %U -- "$request") == "$operator" ]] || continue
+            [[ -e $request || -L $request ]] || continue
+            claimed=$processing/${request##*/}
+            mv -- "$request" "$claimed" || continue
+            if [[ ! -f $claimed || -L $claimed ||
+                  $(stat -c %U -- "$claimed") != "$operator" ||
+                  $(stat -c %s -- "$claimed") -gt 256 ]]; then
+                rm -rf -- "$claimed"
+                continue
+            fi
             handled=1
             action= id= token=
-            IFS=' ' read -r action id token < "$request" || true
+            IFS=' ' read -r action id token < "$claimed" || true
             printf 'request [%s] [%s] [%s]\n' "$action" "$id" "$token" \
                 >> "$state/operation.log"
-            rm -f -- "$request"
+            rm -f -- "$claimed"
             [[ $token =~ ^[0-9]+-[0-9]+$ ]] || continue
             status=bad-request
             case "$action:$id" in
