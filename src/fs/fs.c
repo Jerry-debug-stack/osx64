@@ -1544,7 +1544,7 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
         write_lock(&file->inode->i_meta_lock);
     else
         read_lock(&file->inode->i_meta_lock);
-    if (regular && (file->flags & O_APPEND))
+    if (regular && (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_APPEND))
         file->pos = file->inode->size;
     off_t write_offset = file->pos;
     ssize_t ret = file->file_ops->write(file, buf, count, (int64_t*)&file->pos);
@@ -1885,7 +1885,7 @@ ssize_t sys_read(int fd, char *buf, size_t count)
 {
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
-    if (!file || (file->flags & O_ACCMODE) == O_WRONLY)
+    if (!file || (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_WRONLY)
         return OS_ERR_BAD_FD;
     /* Every file type, including block devices, measures count in bytes. */
     if (count > USER_IO_MAX_BYTES)
@@ -1908,7 +1908,7 @@ ssize_t sys_write(int fd, const char *buf, size_t count)
 {
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
-    if (!file || (file->flags & O_ACCMODE) == O_RDONLY)
+    if (!file || (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_RDONLY)
         return OS_ERR_BAD_FD;
     if (count > USER_IO_MAX_BYTES)
         return OS_ERR_TOO_LARGE;
@@ -3078,7 +3078,7 @@ int sys_ftruncate(int fd, off_t length)
         return OS_ERR_UNSUPPORTED;
 
     // 检查写入权限（根据打开模式）
-    if ((file->flags & O_ACCMODE) == O_RDONLY)
+    if ((__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_RDONLY)
         return OS_ERR_BAD_FD;
 
     inode_t *inode = file->inode;
@@ -3421,11 +3421,18 @@ int sys_fcntl(int fd, int command, uintptr_t argument)
         current->fds[fd].flags = (uint8_t)(argument & FD_CLOEXEC);
         return 0;
     case F_GETFL:
-        return (int)file->flags;
-    case F_SETFL:
-        file->flags = (file->flags & ~FCNTL_SETFL_MASK) |
-                      ((int)argument & FCNTL_SETFL_MASK);
+        return __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE);
+    case F_SETFL: {
+        int old = __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE);
+        int next;
+        do {
+            next = (old & ~FCNTL_SETFL_MASK) |
+                   ((int)argument & FCNTL_SETFL_MASK);
+        } while (!__atomic_compare_exchange_n(&file->flags, &old, next,
+                                               false, __ATOMIC_ACQ_REL,
+                                               __ATOMIC_ACQUIRE));
         return 0;
+    }
     case F_GETLK:
     case F_SETLK:
     case F_SETLKW: {

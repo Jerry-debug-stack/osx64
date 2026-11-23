@@ -81,7 +81,7 @@ ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_
             spin_unlock(&pipe->lock);
             break;
         }
-        if (file->flags & O_NONBLOCK) {
+        if (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_NONBLOCK) {
             spin_unlock(&pipe->lock);
             return count ? (ssize_t)count : OS_ERR_AGAIN;
         }
@@ -123,7 +123,7 @@ ssize_t pipe_write(struct file *file, const char __user *buf, size_t len, UNUSED
                 if (newly_written)
                     wake_up_all(&pipe->read_wq);
                 newly_written = 0;
-                if (file->flags & O_NONBLOCK) {
+                if (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_NONBLOCK) {
                     spin_unlock(&pipe->lock);
                     result = (count + copied) ? (int)(count + copied) :
                                                OS_ERR_AGAIN;
@@ -166,7 +166,7 @@ static int pipe_release(struct inode *inode, struct file *file)
         return OS_ERR_BAD_FD;
     spin_lock(&pipe->lock);
     if (file->fifo_counted) {
-        if ((file->flags & O_ACCMODE) == O_RDONLY) {
+        if ((__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_ACCMODE) == O_RDONLY) {
             if (pipe->readers)
                 pipe->readers--;
         } else {
@@ -202,8 +202,9 @@ static int fifo_open(struct inode *inode, struct file *file)
         write_unlock(&inode->i_meta_lock);
     }
 
-    int access = file->flags & O_ACCMODE;
-    bool nonblock = file->flags & O_NONBLOCK;
+    int flags = __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE);
+    int access = flags & O_ACCMODE;
+    bool nonblock = flags & O_NONBLOCK;
 
     if (access == O_RDONLY) {
         spin_lock(&pipe->lock);
