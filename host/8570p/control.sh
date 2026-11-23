@@ -42,7 +42,7 @@ run() {
 
     "$base/network.sh" prepare
     dnsmasq --keep-in-foreground --pid-file --log-facility=- \
-        --conf-file=/etc/osx64-8570p/dnsmasq.conf &
+        --conf-file="$base/dnsmasq.conf" &
     dnsmasq_pid=$!
     sleep 0.2
     kill -0 "$dnsmasq_pid" 2>/dev/null || {

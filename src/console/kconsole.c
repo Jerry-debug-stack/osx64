@@ -43,7 +43,7 @@ void display_notify(void)
  * still runs from this loop; no delayed timer can target a stale TTY. */
 static void display_wait(void)
 {
-    uint64_t deadline = hpet_time_ns() + 50000000ULL;
+    uint64_t deadline = hpet_time_ns() + 20000000ULL;
     for (;;) {
         spin_lock(&display_wq.lock);
         if (display_event) {

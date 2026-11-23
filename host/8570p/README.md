@@ -12,7 +12,7 @@ PXE host address:    192.168.77.1/24 on enp0s13f0u1u4
 Target MAC:          a0:d3:c1:6f:64:58
 Host USB NIC:        6c:1f:f7:d1:b1:fb (ASIX AX88179)
 Serial bridge:       067b:23a3 ATEN/Prolific, sysfs ttyUSB0 = 188:0
-Active PXE release:  balance-batch-1
+Active PXE release:  pxe-probe-1
 TFTP root:           /var/lib/tftp/osx64
 Root UUID:           64034b95-dae9-4691-b1d0-59aed7d4f10a
 Controller requests: osx64/.pxe-control/requests
@@ -24,6 +24,8 @@ and an `mknod` fallback.
 
 ## One systemd unit
 
+The controller reads the versioned `host/8570p/dnsmasq.conf` directly, so
+legacy/EFI boot-file selection changes do not depend on a stale `/etc` copy.
 The host uses one controller unit:
 
 ```text
@@ -152,7 +154,8 @@ DHCP range:   192.168.77.100-120
 Fixed target: 192.168.77.103
 Gateway/DNS:  192.168.77.1
 TFTP root:    /var/lib/tftp/osx64
-GRUB core:    boot/grub/i386-pc/core.0
+GRUB core:    boot/grub/i386-pc/core.0 (legacy)
+              boot/grub/x86_64-efi/core.efi (x86_64 EFI)
 ```
 
 `network.sh` adds this policy route for the target:
@@ -174,7 +177,8 @@ ssh root@192.168.77.103
 ```
 
 The shell does not accept a remote command request in this build; use an
-interactive PTY.  A non-login test can be driven with:
+interactive PTY.  The current kernel exposes `/sys/build` and
+`/sys/file_cache`; use them to verify the actually booted release.  A non-login test can be driven with:
 
 ```sh
 ssh -F /dev/null -tt -o StrictHostKeyChecking=no \
@@ -192,14 +196,17 @@ mode `0666`, 115200 8N1.
 
 ## Target PXE boot
 
-Use Legacy/BIOS PXE, not UEFI PXE.  GRUB loads `core.0`, then the active
-`grub.cfg`, then `kernel.elf` and `user-update.tar`.
+The DHCP configuration advertises both legacy `i386-pc/core.0` and
+`x86_64-efi/core.efi`.  GRUB loads the active `grub.cfg`, then `kernel.elf`
+and `user-update.tar`.  Use the firmware boot-menu/order to select PXE; the
+host cannot change the laptop firmware boot order.
 
 The first menu entry uses the RAM user bundle (`user=module`); the second uses
 the installed disk userspace.  The selected SYSTEM partition must match
 `PXE_ROOT_UUID` in `pxe/8570p.env`.
 
-The target user bundle is currently about 54 MiB.  The kernel limit is 96 MiB
+The target user bundle is currently about 54 MiB (exact current tar is
+56,084,480 bytes).  The kernel limit is 96 MiB
 (`USER_BUNDLE_MAX_BYTES`); do not reduce it back to 16 MiB or the bundle is
 rejected as invalid.
 

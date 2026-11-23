@@ -627,6 +627,8 @@ int sysfs_populate_boot_info(void)
     dentry_t *pci = sysfs_add_dir_locked(sysfs_sb->root, "pci");
     dentry_t *usb = sysfs_add_dir_locked(sysfs_sb->root, "usb");
     dentry_t *file_cache = sysfs_add_dir_locked(sysfs_sb->root, "file_cache");
+    (void)sysfs_add_text_locked(sysfs_sb->root, "build",
+                                __DATE__ " " __TIME__ "\n");
     int result = -1;
     if (!cpu || !memory || !clock || !block || !pci || !usb)
         goto out;

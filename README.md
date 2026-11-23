@@ -16,6 +16,6 @@ Shell 内建 `cd`、`path`、`setname`、`exit`、`echo`、`pwd`、`ll`、`jobs`
 
 ## 当前边界
 
-块设备节点 `/dev/sdX` 的 `read/write/lseek/fstat` 使用 POSIX 字节语义；块核心仍使用 LBA/扇区计数。sbase `dd` 可以直接按字节写 MBR 和 core，但裸盘写入仍是 root/独占操作，不加设备级并发锁。详见 [字节流块 I/O 设计](docs/block-byte-io-design.md)。
+块设备节点 `/dev/sdX` 的 `read/write/lseek/fstat` 使用 POSIX 字节语义；块核心仍使用 LBA/扇区计数。sbase `dd` 可以直接按字节写 MBR 和 core，但裸盘写入仍是 root/独占操作，不加设备级并发锁。详见 [字节流块 I/O 设计](../osx64-docs/block-byte-io-design.md)。
 
 用户地址布局定义在 `usr/include/user_layout.h`。ELF 装载器接受静态 x86-64 `ET_EXEC`，不装载动态链接器或共享库；装载段总量上限为 64 MiB。图形终端需要 GRUB 提供至少 800×600 的 32 位 RGB 帧缓冲模式。硬件支持与兼容性以实际设备测试结果为准。
