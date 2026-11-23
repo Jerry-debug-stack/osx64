@@ -282,7 +282,9 @@ static int copy_tree(const char *source, const char *target, unsigned depth)
 {
     if (depth > COPY_DEPTH_MAX) return -1;
     struct stat st;
-    if (lstat(source, &st) != 0) return -1;
+    /* /run/os is itself a symlink on disk boots. Copy the selected tree,
+     * while preserving symlinks found inside that tree. */
+    if ((depth == 0 ? stat(source, &st) : lstat(source, &st)) != 0) return -1;
     if (S_ISLNK(st.st_mode)) {
         char link_target[256];
         ssize_t n = readlink(source, link_target, sizeof(link_target) - 1);
