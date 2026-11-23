@@ -1096,8 +1096,18 @@ out:
 
 static int ext2_setattr(struct inode *inode, struct iattr *attr)
 {
-    if (!(attr->ia_valid & (ATTR_SIZE | ATTR_MODE)))
+    if (!(attr->ia_valid & (ATTR_SIZE | ATTR_MODE | ATTR_ATIME | ATTR_MTIME)))
         return 0;
+
+    /* Validate both timestamps before changing either the in-memory inode
+     * or its on-disk copy. */
+    if (((attr->ia_valid & ATTR_ATIME) &&
+         (attr->ia_atime_sec < 0 ||
+          (uint64_t)attr->ia_atime_sec > UINT32_MAX)) ||
+        ((attr->ia_valid & ATTR_MTIME) &&
+         (attr->ia_mtime_sec < 0 ||
+          (uint64_t)attr->ia_mtime_sec > UINT32_MAX)))
+        return OS_ERR_INVALID;
 
     ext2_inode_t *ei = inode->private_data;
     if (attr->ia_valid & ATTR_MODE) {
@@ -1119,18 +1129,10 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
         uint32_t old_atime = ei->i_atime;
         uint32_t old_mtime = ei->i_mtime;
         uint32_t old_ctime = ei->i_ctime;
-        if (attr->ia_valid & ATTR_ATIME) {
-            if (attr->ia_atime_sec < 0 ||
-                (uint64_t)attr->ia_atime_sec > UINT32_MAX)
-                return OS_ERR_INVALID;
+        if (attr->ia_valid & ATTR_ATIME)
             ei->i_atime = (uint32_t)attr->ia_atime_sec;
-        }
-        if (attr->ia_valid & ATTR_MTIME) {
-            if (attr->ia_mtime_sec < 0 ||
-                (uint64_t)attr->ia_mtime_sec > UINT32_MAX)
-                return OS_ERR_INVALID;
+        if (attr->ia_valid & ATTR_MTIME)
             ei->i_mtime = (uint32_t)attr->ia_mtime_sec;
-        }
         ei->i_ctime = (uint32_t)get_time();
         int time_ret = ext2_write_inode(inode->sb, inode->ino, ei);
         if (time_ret < 0) {
