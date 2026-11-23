@@ -215,6 +215,11 @@ $(STAGE_BOOT)/grub/grub.cfg: grub.cfg $(STAGE_READY)
 $(STAGE_BOOT)/osx64-boot.marker: $(STAGE_READY)
 	@printf 'osx64 boot partition\n' > $@
 
+# A release bundle carries the exact kernel built with its user programs.
+$(STAGE_SYSTEM)/os/kernel.elf: $(target_elf) $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	cp -- $< $@
+
 SYSTEM_SERVICE_FILES := $(addprefix $(STAGE_SYSTEM)/os/etc/services/system/,$(addsuffix .service,$(SERVICE_UNITS)))
 BOOT_SERVICE_LIST := $(STAGE_SYSTEM)/os/etc/services/boot.list
 $(BOOT_SERVICE_LIST): $(SYSTEM_SERVICE_FILES) $(PRESET_FILE) $(STAGE_READY)
@@ -229,11 +234,12 @@ $(BOOT_SERVICE_LIST): $(SYSTEM_SERVICE_FILES) $(PRESET_FILE) $(STAGE_READY)
 	@mv -- $@.tmp $@
 
 STAGED_FILES := $(STAGE_BOOT)/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
-    $(STAGE_BOOT)/osx64-boot.marker $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST)
+    $(STAGE_BOOT)/osx64-boot.marker $(STAGE_SYSTEM)/os/kernel.elf \
+    $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST)
 
 # The PXE module supplies an OS_ROOT tree at /run/os during development boots.
 USER_BOOT_BUNDLE := $(USER_PKG_DIR)/boot-bundle-$(PRESET).tar
-$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST) $(PRESET_FILE) $(STAGE_READY)
+$(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST) $(STAGE_SYSTEM)/os/kernel.elf $(PRESET_FILE) $(STAGE_READY)
 	@test -z "$(filter-out $(STAGE_SYSTEM)/os/%,$(PACKAGE_INSTALLED))" || { \
   echo 'PXE user bundle currently supports only system/os package files' >&2; exit 1; }
 	@mkdir -p $(dir $@)
@@ -248,9 +254,19 @@ pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) $(PXE_SOURCE_CONFIG) pxe_stage.sh
 	@test -n "$(PXE_ROOT_UUID)" || { echo 'Set PXE_ROOT_UUID in $(PXE_CONFIG); refusing to use the install-image UUID' >&2; exit 2; }
 	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) "$(PXE_SOURCE_CONFIG)" "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
 
-$(img): $(STAGE_READY) $(STAGED_FILES) makeiso.sh
+IMAGE_LAYOUT := $(STAGE_DIR)/image-layout
+IMAGE_LAYOUT_READY := $(IMAGE_LAYOUT)/.ready
+$(IMAGE_LAYOUT_READY): $(STAGED_FILES) makefile
+	@rm -rf -- $(IMAGE_LAYOUT)
+	@mkdir -p $(IMAGE_LAYOUT)/boot/kernels/fallback $(IMAGE_LAYOUT)/system/os/fallback
+	cp -a -- $(STAGE_BOOT)/. $(IMAGE_LAYOUT)/boot/
+	cp -a -- $(STAGE_SYSTEM)/os/. $(IMAGE_LAYOUT)/system/os/fallback/
+	cp -- $(target_elf) $(IMAGE_LAYOUT)/boot/kernels/fallback/kernel.elf
+	@touch $@
+
+$(img): $(IMAGE_LAYOUT_READY) makeiso.sh
 	@mkdir -p $(dir $@)
-	bash ./makeiso.sh $(STAGE_BOOT) $(STAGE_SYSTEM) $@
+	bash ./makeiso.sh $(IMAGE_LAYOUT)/boot $(IMAGE_LAYOUT)/system $@
 
 all: $(target_bin) $(img)
 
