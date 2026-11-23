@@ -52,12 +52,13 @@ It must not link the native `usr/pub` objects; those symbols come from newlib.
 
 `newlib_hello` and the selected sbase commands
 exercise `printf`, `malloc/realloc/free`, `open/read/write/
-lseek/close`, `O_APPEND`, `fopen/fgets`, `isatty`, `stat`, `time`,
+lseek/close`, `select` over `poll`, `O_APPEND`, `fopen/fgets`, `isatty`, `stat`, `time`,
 `argc/argv`, `errno`, and `getpid` in QEMU. The adapter also provides the
 basic POSIX names used by newlib's reentrant layer. Full POSIX
-(permissions, timestamps, symlinks, full signals, `select/poll`, `mmap`, and
-threads) remains out of scope and is tracked in
-`notes/design/newlib-port-plan.md`.
+(permissions, timestamps, symlinks, full signals, `mmap`, and threads)
+remains out of scope.  Current gaps are tracked in
+[`newlib-gaps.md`](../../../osx64-docs/newlib-gaps.md); `select`/`poll` are
+available.
 
 `osctl` also uses newlib. Its release publication needs to detect a failed
 device flush, so the adapter exposes `os_sync()` in `<osx64.h>` as an osx64
@@ -78,6 +79,8 @@ extension. Standard `sync()` remains the POSIX `void` interface.
   window-change requests call the native `tty_setsize` path.
 - `TCSADRAIN`/`TCSAFLUSH` are accepted but the current kernel does not
   implement output drain/flush ordering beyond its existing input flush.
+- `select()` is implemented in the adapter as a conversion to the kernel
+  `poll` path; `pselect()` is still absent.
 
 ## P1 result
 

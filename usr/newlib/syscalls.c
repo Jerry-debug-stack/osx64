@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -231,6 +232,96 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
     if (count > 64) { set_errno(EINVAL); return -1; }
     int result = __os_sys_poll(fds, (unsigned int)count, timeout_ms);
     return result < 0 ? failed(result) : result;
+}
+
+/* select(2) is a compatibility view over the kernel poll primitive.  The
+ * kernel has no separate select entry and should not grow one: all of its
+ * pollable objects already report readiness through poll. */
+int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
+           struct timeval *timeout)
+{
+    if (nfds < 0 || nfds > 64 || nfds > FD_SETSIZE) {
+        set_errno(EINVAL);
+        return -1;
+    }
+
+    int timeout_ms;
+    if (!timeout) {
+        timeout_ms = -1;
+    } else {
+        if (timeout->tv_sec < 0 || timeout->tv_usec < 0 ||
+            timeout->tv_usec >= 1000000) {
+            set_errno(EINVAL);
+            return -1;
+        }
+        if (timeout->tv_sec > INT_MAX / 1000)
+            timeout_ms = INT_MAX;
+        else {
+            long long ms = (long long)timeout->tv_sec * 1000 +
+                           (timeout->tv_usec + 999) / 1000;
+            timeout_ms = ms > INT_MAX ? INT_MAX : (int)ms;
+        }
+    }
+
+    struct pollfd pollfds[64];
+    int map[64];
+    unsigned int count = 0;
+    for (int fd = 0; fd < nfds; fd++) {
+        short events = 0;
+        if (readfds && FD_ISSET(fd, readfds))
+            events |= POLLIN;
+        if (writefds && FD_ISSET(fd, writefds))
+            events |= POLLOUT;
+        if (exceptfds && FD_ISSET(fd, exceptfds))
+            events |= POLLPRI;
+        if (!events)
+            continue;
+        pollfds[count].fd = fd;
+        pollfds[count].events = events;
+        pollfds[count].revents = 0;
+        map[count] = fd;
+        count++;
+    }
+
+    int result = poll(pollfds, count, timeout_ms);
+    if (result < 0)
+        return -1;
+
+    if (readfds) FD_ZERO(readfds);
+    if (writefds) FD_ZERO(writefds);
+    if (exceptfds) FD_ZERO(exceptfds);
+
+    int ready = 0;
+    bool bad_fd = false;
+    for (unsigned int i = 0; i < count; i++) {
+        short revents = pollfds[i].revents;
+        int fd = map[i];
+        if (revents & POLLNVAL) {
+            bad_fd = true;
+            continue;
+        }
+        bool fd_ready = false;
+        if (readfds && (revents & (POLLIN | POLLHUP | POLLERR))) {
+            FD_SET(fd, readfds);
+            fd_ready = true;
+        }
+        if (writefds && (revents & (POLLOUT | POLLERR))) {
+            FD_SET(fd, writefds);
+            fd_ready = true;
+        }
+        if (exceptfds && (revents & POLLPRI)) {
+            FD_SET(fd, exceptfds);
+            fd_ready = true;
+        }
+        if (fd_ready)
+            ready++;
+    }
+
+    if (bad_fd) {
+        set_errno(EBADF);
+        return -1;
+    }
+    return ready;
 }
 
 int socket(int domain, int type, int protocol)
