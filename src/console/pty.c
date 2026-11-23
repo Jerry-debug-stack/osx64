@@ -610,7 +610,9 @@ static ssize_t pty_slave_write(struct file *file, const char *buf, size_t len, U
                     break;
                 spin_lock(&pair->wq_s_w.lock);
                 spin_unlock(&pair->lock);
-                sleep_on_locked(&pair->wq_s_w);
+                if (sleep_on_interruptible_locked(&pair->wq_s_w))
+                    return count + copied ? (ssize_t)(count + copied) :
+                                            OS_ERR_INTERRUPTED;
                 spin_lock(&pair->lock);
                 continue;
             }
