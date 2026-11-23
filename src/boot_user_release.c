@@ -53,10 +53,11 @@ void boot_user_release_init(void)
     sprintf(target, "%s/%s", sizeof(target), DISK_USER_ROOT, boot_release);
     strcpy(active_release, boot_release);
     if (!has_shell(target)) {
-        wb_printf("[  BOOT ] release %s unavailable; trying fallback\n",
-                  boot_release);
-        sprintf(target, "%s/fallback", sizeof(target), DISK_USER_ROOT);
-        strcpy(active_release, "fallback");
+        if (strcmp(boot_release, "fallback") != 0) {
+            wb_printf("[ PANIC ] selected release %s missing; choose GRUB fallback\n",
+                      boot_release);
+            halt();
+        }
     }
     if (!has_shell(target)) {
         /* Existing installations may still use the pre-version layout. */
