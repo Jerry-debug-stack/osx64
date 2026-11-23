@@ -98,6 +98,7 @@ global __os_sys_tcp_listen
 global __os_sys_tcp_accept
 global __os_sys_net_get_error
 global __os_sys_signal
+global __os_sys_signal_get
 global __os_sys_kill
 global __os_sys_getpid
 global __os_sys_getppid
@@ -117,6 +118,13 @@ section .text
         mov eax,OS_SYS_SIGRETURN
         int 0x80
         ud2
+
+    __os_sys_signal_get:
+        xor esi,esi
+        xor edx,edx
+        mov eax,OS_SYS_SIGNAL_ACTION
+        int 0x80
+        ret
 
     __os_sys_kill:
         mov eax,OS_SYS_KILL

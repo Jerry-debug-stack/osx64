@@ -75,6 +75,7 @@ extern int __os_sys_execve(const char *, char *const[], char *const[]);
 extern int __os_sys_waitpid_posix(int, int *, int);
 extern int __os_sys_kill(int, int);
 extern uintptr_t __os_sys_signal(int, uintptr_t);
+extern uintptr_t __os_sys_signal_get(int);
 extern int __os_sys_sigprocmask(int, uint32_t, uint32_t *);
 extern int __os_sys_getpid(void);
 extern int __os_sys_getdents(int, void *, size_t);
@@ -1644,13 +1645,21 @@ int pclose(FILE *fp)
 
 int sigaction(int sig, const struct sigaction *act, struct sigaction *oldact)
 {
-    if (oldact)
-        oldact->sa_handler = signal(sig, SIG_DFL);
-    if (act) {
-        if (signal(sig, act->sa_handler) == SIG_ERR) {
-            set_errno(EINVAL);
-            return -1;
-        }
+    if (act && (act->sa_mask || act->sa_flags)) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    uintptr_t previous = act ?
+        __os_sys_signal(sig, (uintptr_t)act->sa_handler) :
+        __os_sys_signal_get(sig);
+    if (previous == (uintptr_t)SIG_ERR) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    if (oldact) {
+        oldact->sa_handler = (_sig_func_ptr)previous;
+        oldact->sa_mask = 0;
+        oldact->sa_flags = 0;
     }
     return 0;
 }

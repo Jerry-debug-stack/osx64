@@ -53,8 +53,13 @@ static bool user_code_pointer(uintptr_t address)
 uintptr_t sys_signal_action(int signum, uintptr_t handler, uintptr_t restorer)
 {
     pcb_t *task = get_current();
-    if (task->is_ker || !catchable_signal(signum) ||
-        (handler > 1 && !user_code_pointer(handler)) ||
+    if (task->is_ker || !catchable_signal(signum))
+        return (uintptr_t)SIG_ERR;
+    /* A zero handler and restorer request the current disposition without
+     * changing it. signal() always supplies its user trampoline. */
+    if (!restorer && !handler)
+        return (uintptr_t)task->sig_handlers[signum];
+    if ((handler > 1 && !user_code_pointer(handler)) ||
         !user_code_pointer(restorer))
         return (uintptr_t)SIG_ERR;
     uintptr_t previous = (uintptr_t)task->sig_handlers[signum];

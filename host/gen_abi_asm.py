@@ -48,7 +48,10 @@ def main():
     user_asm = (root / "usr/pub/sysapi.asm").read_text()
     stubs = re.findall(r"\bmov (?:e|r)ax,\s*(OS_SYS_[A-Z0-9_]+)\s*\n"
                        r"\s*int 0x80", user_asm)
-    require(len(stubs) == len(calls) - 1 and len(set(stubs)) == len(stubs) and
+    # The signal action syscall has both a setting stub (with trampoline)
+    # and a read-only query stub (zero restorer).
+    require(len(stubs) == len(calls) and
+            stubs.count("OS_SYS_SIGNAL_ACTION") == 2 and
             set(stubs) == set(calls) - {"OS_SYS_EXECV"},
             "user syscall stubs do not match the kernel table")
 
