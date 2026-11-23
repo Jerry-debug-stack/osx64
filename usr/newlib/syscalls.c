@@ -83,7 +83,7 @@ extern int __os_sys_link(const char *, const char *);
 extern int __os_sys_symlink(const char *, const char *);
 extern int __os_sys_readlink(const char *, char *, size_t);
 extern int __os_sys_lstat(const char *, void *);
-extern void __os_sys_sync(void);
+extern int __os_sys_sync(void);
 extern int __os_sys_getppid(void);
 extern int __os_sys_tty_getattr(int, void *);
 extern int __os_sys_tty_getsize(int, void *);
@@ -1558,6 +1558,14 @@ mode_t umask(mode_t mask)
 void sync(void)
 {
     __os_sys_sync();
+}
+
+/* A release must not be published if a device failed to flush.  POSIX sync()
+ * is void, so programs that need that guarantee use this OS extension. */
+int os_sync(void)
+{
+    int result = __os_sys_sync();
+    return result < 0 ? failed(result) : result;
 }
 
 int getdents(int fd, void *dirp, size_t count)

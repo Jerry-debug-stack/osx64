@@ -1,10 +1,14 @@
-#include "sysapi.h"
-#include "uconst.h"
-#include "uenv.h"
-#include "uprintf.h"
-#include "dirent_iter.h"
-#include "ustring.h"
-#include "release_select.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <osx64.h>
+#include "../include/release_select.h"
 #include "archive.h"
 
 #define SOURCE_ROOT "/run/os"
@@ -62,8 +66,8 @@ static int regular_file(const char *path)
 {
     int fd = open(path, O_RDONLY, 0);
     if (fd < 0) return 0;
-    stat_t st;
-    int result = fstat(fd, &st) == 0 && S_ISREG(st.mode);
+    struct stat st;
+    int result = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
     close(fd);
     return result;
 }
@@ -94,8 +98,8 @@ static int release_ready_in(const char *store, const char *id, char root[80])
         path_join(path, sizeof(path), root, "kernel.elf") != 0 ||
         !regular_file(path))
         return 0;
-    u_format(path, sizeof(path), BOOT_KERNELS "/%s/kernel.elf", id);
-    return regular_file(path);
+    int n = snprintf(path, sizeof(path), BOOT_KERNELS "/%s/kernel.elf", id);
+    return n > 0 && n < (int)sizeof(path) && regular_file(path);
 }
 
 static int release_root(const char *id, char root[80])
@@ -188,27 +192,21 @@ static int select_release(const char *id)
     int fd = open(BOOT_CONFIG_NEXT, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0) return -1;
     char line[40];
-    int bytes = u_format(line, sizeof(line), "set os_release=%s\n", id);
+    int bytes = snprintf(line, sizeof(line), "set os_release=%s\n", id);
     int result = bytes > 0 && bytes < (int)sizeof(line) ?
                  write_all(fd, line, bytes) : -1;
     if (close(fd) != 0) result = -1;
-    if (result != 0 || sync() != 0) return -1;
+    if (result != 0 || os_sync() != 0) return -1;
     if (unlink(BOOT_CONFIG) != 0 && !absent(BOOT_CONFIG)) return -1;
-    if (rename(BOOT_CONFIG_NEXT, BOOT_CONFIG) != 0 || sync() != 0) return -1;
+    if (rename(BOOT_CONFIG_NEXT, BOOT_CONFIG) != 0 || os_sync() != 0) return -1;
     printf("osctl: next disk boot selects %s\n", id);
     return 0;
 }
 
-static int valid_entry(const dirent_t *de, size_t capacity)
+static int valid_entry(const char *name)
 {
-    size_t header = offsetof(dirent_t, d_name);
-    if (de->d_reclen <= header || de->d_reclen > capacity) return 0;
-    size_t limit = de->d_reclen - header;
-    for (size_t i = 0; i < limit; i++) {
-        if (de->d_name[i] == '/') return 0;
-        if (de->d_name[i] == 0) return i > 0;
-    }
-    return 0;
+    size_t length = strnlen(name, 256);
+    return length > 0 && length < 256 && strchr(name, '/') == NULL;
 }
 
 static int copy_file(const char *source, const char *target, uint32_t mode)
@@ -250,43 +248,61 @@ static int stage_kernel(const char *root, const char *id)
 {
     char source[100], directory[100], target[120];
     if (path_join(source, sizeof(source), root, "kernel.elf") != 0 ||
-        !regular_file(source)) return -1;
+        !regular_file(source)) {
+        dprintf(2, "osctl: kernel is missing or unreadable in %s\n", root);
+        return -1;
+    }
     int fd = open(BOOT_KERNELS, O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) {
-        if (mkdir(BOOT_KERNELS, 0755) != 0) return -1;
+        if (mkdir(BOOT_KERNELS, 0755) != 0) {
+            dprintf(2, "osctl: cannot create %s (errno %d)\n", BOOT_KERNELS, errno);
+            return -1;
+        }
     } else close(fd);
-    u_format(directory, sizeof(directory), BOOT_KERNELS "/%s", id);
-    if (mkdir(directory, 0755) != 0) return -1;
-    if (path_join(target, sizeof(target), directory, "kernel.elf") != 0 ||
-        copy_file(source, target, 0644) != 0 || sync() != 0)
+    int length = snprintf(directory, sizeof(directory), BOOT_KERNELS "/%s", id);
+    if (length < 0 || length >= (int)sizeof(directory)) return -1;
+    if (mkdir(directory, 0755) != 0) {
+        dprintf(2, "osctl: cannot create %s (errno %d)\n", directory, errno);
         return -1;
+    }
+    if (path_join(target, sizeof(target), directory, "kernel.elf") != 0)
+        return -1;
+    if (copy_file(source, target, 0644) != 0) {
+        dprintf(2, "osctl: kernel copy or verification failed for %s\n", target);
+        return -1;
+    }
+    if (os_sync() != 0) {
+        dprintf(2, "osctl: cannot sync kernel to BOOT (errno %d)\n", errno);
+        return -1;
+    }
     return 0;
 }
 
 static int copy_tree(const char *source, const char *target, unsigned depth)
 {
     if (depth > COPY_DEPTH_MAX) return -1;
-    stat_t st;
+    struct stat st;
     if (lstat(source, &st) != 0) return -1;
-    if (S_ISLNK(st.mode)) {
+    if (S_ISLNK(st.st_mode)) {
         char link_target[256];
         ssize_t n = readlink(source, link_target, sizeof(link_target) - 1);
         if (n <= 0 || n >= (ssize_t)sizeof(link_target) - 1) return -1;
         link_target[n] = 0;
         return symlink(link_target, target);
     }
-    if (S_ISREG(st.mode)) {
-        return copy_file(source, target, st.mode);
+    if (S_ISREG(st.st_mode)) {
+        return copy_file(source, target, st.st_mode);
     }
-    if (!S_ISDIR(st.mode) || mkdir(target, st.mode & 0777) != 0) return -1;
-    int fd = open(source, O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) return -1;
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, fd);
+    if (!S_ISDIR(st.st_mode) || mkdir(target, st.st_mode & 0777) != 0) return -1;
+    DIR *directory = opendir(source);
+    if (!directory) return -1;
     int result = 0;
-    dirent_t *de;
-    while ((de = dirent_iter_next(&iterator)) != NULL) {
-        if (!valid_entry(de, de->d_reclen)) {
+    struct dirent *de;
+    for (;;) {
+        errno = 0;
+        de = readdir(directory);
+        if (!de) { if (errno) result = -1; break; }
+        if (!valid_entry(de->d_name)) {
             result = -1; break;
         }
         if (strcmp(de->d_name, ".") == 0 ||
@@ -301,8 +317,7 @@ static int copy_tree(const char *source, const char *target, unsigned depth)
             break;
         }
     }
-    if (iterator.error < 0) result = -1;
-    close(fd);
+    if (closedir(directory) != 0) result = -1;
     return result;
 }
 
@@ -322,21 +337,22 @@ static int create_ready(const char *root, const char *id)
 
 static int next_id_from_store(const char *path, uint32_t *candidate)
 {
-    int store = open(path, O_RDONLY | O_DIRECTORY, 0);
-    if (store < 0) return 0;
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, store);
-    dirent_t *de;
-    while ((de = dirent_iter_next(&iterator)) != NULL) {
-        if (!valid_entry(de, de->d_reclen)) {
-            close(store); return -1;
+    DIR *store = opendir(path);
+    if (!store) return errno == ENOENT ? 0 : -1;
+    struct dirent *de;
+    int result = 0;
+    for (;;) {
+        errno = 0;
+        de = readdir(store);
+        if (!de) { if (errno) result = -1; break; }
+        if (!valid_entry(de->d_name)) {
+            result = -1; break;
         }
         uint32_t number = id_number(de->d_name);
         if (number >= *candidate) *candidate = number + 1;
     }
-    if (iterator.error < 0) { close(store); return -1; }
-    close(store);
-    return 0;
+    if (closedir(store) != 0) result = -1;
+    return result;
 }
 
 static int new_release(char id[16], char target[80])
@@ -374,9 +390,9 @@ static int install(char installed[16])
     char id[16], target[80];
     if (new_release(id, target)) return -1;
     printf("osctl: copying %s to %s\n", SOURCE_ROOT, target);
-    if (copy_tree(SOURCE_ROOT, target, 0) != 0 || sync() != 0 ||
+    if (copy_tree(SOURCE_ROOT, target, 0) != 0 || os_sync() != 0 ||
         stage_kernel(target, id) != 0 ||
-        create_ready(target, id) != 0 || sync() != 0) {
+        create_ready(target, id) != 0 || os_sync() != 0) {
         dprintf(2, "osctl: install incomplete; existing selection unchanged\n");
         return -1;
     }
@@ -389,9 +405,8 @@ static int remove_tree(const char *path, unsigned depth);
 
 static int absent(const char *path)
 {
-    int fd = open(path, O_RDONLY | O_NOFOLLOW, 0);
-    if (fd >= 0) { close(fd); return 0; }
-    return fd == OS_ERR_NOT_FOUND;
+    struct stat st;
+    return lstat(path, &st) != 0 && errno == ENOENT;
 }
 
 static int install_root(void)
@@ -410,28 +425,39 @@ static int install_archive(const char *source)
     if (new_release(id, target) != 0 || mkdir(target, 0755) != 0)
         return -1;
     printf("osctl: extracting %s to %s\n", source, target);
-    if (archive_process(source, target, 1) != 0 || sync() != 0 ||
-        stage_kernel(target, id) != 0 ||
-        create_ready(target, id) != 0 || sync() != 0) {
-        dprintf(2, "osctl: install incomplete; existing selection unchanged\n");
-        if (remove_tree(target, 0) != 0)
-            dprintf(2, "osctl: incomplete directory %s needs removal\n", target);
-        return -1;
-    }
+    const char *phase = "extract";
+    if (archive_process(source, target, 1) != 0) goto incomplete;
+    phase = "sync extracted files";
+    if (os_sync() != 0) goto incomplete;
+    phase = "copy kernel to BOOT";
+    if (stage_kernel(target, id) != 0) goto incomplete;
+    phase = "write ready marker";
+    if (create_ready(target, id) != 0) goto incomplete;
+    phase = "sync ready marker";
+    if (os_sync() != 0) goto incomplete;
     printf("osctl: installed %s; run 'osctl use %s' to select it\n", id, id);
     return 0;
+
+incomplete:
+    dprintf(2, "osctl: install incomplete at %s; existing selection unchanged\n",
+            phase);
+    if (remove_tree(target, 0) != 0)
+        dprintf(2, "osctl: incomplete directory %s needs removal\n", target);
+    return -1;
 }
 
 static int status_store(const char *store, const char *label)
 {
-    int fd = open(store, O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) return 0;
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, fd);
-    dirent_t *de;
-    while ((de = dirent_iter_next(&iterator)) != NULL) {
-        if (!valid_entry(de, de->d_reclen)) {
-            close(fd); return -1;
+    DIR *directory = opendir(store);
+    if (!directory) return errno == ENOENT ? 0 : -1;
+    struct dirent *de;
+    int result = 0;
+    for (;;) {
+        errno = 0;
+        de = readdir(directory);
+        if (!de) { if (errno) result = -1; break; }
+        if (!valid_entry(de->d_name)) {
+            result = -1; break;
         }
         if (release_id_valid(de->d_name) && de->d_name[0] == 'v') {
             char root[80];
@@ -440,9 +466,8 @@ static int status_store(const char *store, const char *label)
                    "ready" : "incomplete");
         }
     }
-    if (iterator.error < 0) { close(fd); return -1; }
-    close(fd);
-    return 0;
+    if (closedir(directory) != 0) result = -1;
+    return result;
 }
 
 static int status(void)
@@ -468,21 +493,22 @@ static void list_entry(const char *id, const char *selected,
 static int list_store(const char *store, const char *selected,
                       const char *running)
 {
-    int fd = open(store, O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) return 0;
-    dirent_iter_t iterator;
-    dirent_iter_init(&iterator, fd);
-    dirent_t *de;
-    while ((de = dirent_iter_next(&iterator)) != NULL) {
-        if (!valid_entry(de, de->d_reclen)) {
-            close(fd); return -1;
+    DIR *directory = opendir(store);
+    if (!directory) return errno == ENOENT ? 0 : -1;
+    struct dirent *de;
+    int result = 0;
+    for (;;) {
+        errno = 0;
+        de = readdir(directory);
+        if (!de) { if (errno) result = -1; break; }
+        if (!valid_entry(de->d_name)) {
+            result = -1; break;
         }
         if (de->d_name[0] == 'v' && release_id_valid(de->d_name))
             list_entry(de->d_name, selected, running);
     }
-    if (iterator.error < 0) { close(fd); return -1; }
-    close(fd);
-    return 0;
+    if (closedir(directory) != 0) result = -1;
+    return result;
 }
 
 static int list(void)
@@ -504,21 +530,21 @@ static int rollback(void)
 static int remove_tree(const char *path, unsigned depth)
 {
     if (depth > COPY_DEPTH_MAX) return -1;
-    stat_t st;
+    struct stat st;
     if (lstat(path, &st) != 0) return -1;
-    if (S_ISREG(st.mode) || S_ISLNK(st.mode)) return unlink(path);
-    if (!S_ISDIR(st.mode)) return -1;
-    int fd;
+    if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) return unlink(path);
+    if (!S_ISDIR(st.st_mode)) return -1;
     for (;;) {
-        fd = open(path, O_RDONLY | O_DIRECTORY, 0);
-        if (fd < 0) return -1;
-        dirent_iter_t iterator;
-        dirent_iter_init(&iterator, fd);
-        dirent_t *de;
+        DIR *directory = opendir(path);
+        if (!directory) return -1;
+        struct dirent *de;
         char child[256] = {0};
         int result = 0;
-        while ((de = dirent_iter_next(&iterator)) != NULL) {
-            if (!valid_entry(de, de->d_reclen)) {
+        for (;;) {
+            errno = 0;
+            de = readdir(directory);
+            if (!de) { if (errno) result = -1; break; }
+            if (!valid_entry(de->d_name)) {
                 result = -1; break;
             }
             if (strcmp(de->d_name, ".") == 0 ||
@@ -526,8 +552,7 @@ static int remove_tree(const char *path, unsigned depth)
             result = path_join(child, sizeof(child), path, de->d_name);
             break;
         }
-        if (iterator.error < 0) result = -1;
-        close(fd);
+        if (closedir(directory) != 0) result = -1;
         if (result != 0) return -1;
         if (!child[0]) return rmdir(path);
         if (remove_tree(child, depth + 1) != 0) return -1;
@@ -555,20 +580,22 @@ static int remove_release(const char *id)
     running_release(running);
     if (strcmp(running, id) == 0) return -1;
     char boot_path[100];
-    u_format(boot_path, sizeof(boot_path), BOOT_KERNELS "/%s", id);
+    int length = snprintf(boot_path, sizeof(boot_path), BOOT_KERNELS "/%s", id);
+    if (length < 0 || length >= (int)sizeof(boot_path)) return -1;
     if (remove_tree(path, 0) != 0 ||
         (!absent(boot_path) && remove_tree(boot_path, 0) != 0) ||
-        sync() != 0) return -1;
+        os_sync() != 0) return -1;
     printf("osctl: removed %s\n", id);
     return 0;
 }
 
-int main(char *argv[])
+int main(int argc, char *argv[])
 {
-    if (!argv || !argv[0]) {
+    if (argc < 2) {
         dprintf(2, "usage: osctl list | status | install | install-root | install-archive FILE | use ID | rollback | remove ID\n");
         exit(2);
     }
+    argv++;
     int result = -1;
     if (strcmp(argv[0], "list") == 0 && !argv[1]) result = list();
     else if (strcmp(argv[0], "status") == 0 && !argv[1]) result = status();

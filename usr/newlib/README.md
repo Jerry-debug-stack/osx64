@@ -56,6 +56,10 @@ basic POSIX names used by newlib's reentrant layer. Full POSIX
 threads) remains out of scope and is tracked in
 `notes/design/newlib-port-plan.md`.
 
+`osctl` also uses newlib. Its release publication needs to detect a failed
+device flush, so the adapter exposes `os_sync()` in `<osx64.h>` as an osx64
+extension. Standard `sync()` remains the POSIX `void` interface.
+
 ## Clock and TTY
 
 - `clock_gettime` supports `CLOCK_REALTIME` and `CLOCK_MONOTONIC`; the latter

@@ -1,8 +1,10 @@
 #include "archive.h"
-#include "sysapi.h"
-#include "uconst.h"
-#include "ustring.h"
-#include "mem.h"
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "vendor/miniz/miniz_tinfl.h"
 
 #define TAR_BLOCK 512U
@@ -315,12 +317,13 @@ static int tar_walk(archive_reader_t *reader, const char *release, int extract)
 {
     uint8_t header[TAR_BLOCK], bytes[4096];
     uint32_t entries = 0, total = 0;
-    int has_shell = 0, has_root = 0;
+    int has_shell = 0, has_kernel = 0, has_root = 0;
     for (;;) {
         if (archive_exact(reader, header, sizeof(header))) return -1;
         if (all_zero(header, sizeof(header))) {
             if (archive_exact(reader, header, sizeof(header)) ||
-                !all_zero(header, sizeof(header)) || !has_root || !has_shell)
+                !all_zero(header, sizeof(header)) || !has_root ||
+                !has_shell || !has_kernel)
                 return -1;
             int n;
             while ((n = archive_read(reader, bytes, sizeof(bytes))) > 0)
@@ -339,7 +342,8 @@ static int tar_walk(archive_reader_t *reader, const char *release, int extract)
             has_root = 1;
         } else if (!has_root) return -1;
         int shell = !directory && strcmp(relative, "bin/bash") == 0;
-        if (shell && size < 4) return -1;
+        int kernel = !directory && strcmp(relative, "kernel.elf") == 0;
+        if ((shell || kernel) && size < 4) return -1;
         char target[256];
         int out = -1;
         if (extract && relative[0]) {
@@ -365,12 +369,13 @@ static int tar_walk(archive_reader_t *reader, const char *release, int extract)
                 return -1;
             }
             size_t data = size < take ? size : take;
-            if (shell && size == file_size) {
+            if ((shell || kernel) && size == file_size) {
                 if (memcmp(bytes, "\177ELF", 4) != 0) {
                     if (out >= 0) close(out);
                     return -1;
                 }
-                has_shell = 1;
+                if (shell) has_shell = 1;
+                if (kernel) has_kernel = 1;
             }
             if (data && out >= 0) {
                 crc = crc_add(crc, bytes, data);
