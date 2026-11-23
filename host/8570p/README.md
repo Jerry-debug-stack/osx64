@@ -49,7 +49,8 @@ osx64/.pxe-control/requests
 
 `devnet publish` and `devnet use` drop an explicit request file into that
 directory.  The controller picks it up, runs the operation as the checkout
-owner and writes `.pxe-control/result`. They do not create extra
+owner and writes a separate reply under `/run/osx64-8570p/results/` for each
+request. They do not create extra
 systemd units, do not need a new approval, and do not write `/var/lib` from
 the agent workspace.
 

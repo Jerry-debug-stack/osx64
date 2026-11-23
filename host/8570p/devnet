@@ -7,7 +7,7 @@ source "$repo/pxe/8570p.env"
 service=osx64-8570p.service
 control_dir=$repo/.pxe-control
 requests=$control_dir/requests
-result=$control_dir/result
+results=/run/osx64-8570p/results
 stage_dir=${PXE_STAGE_DIR:-"$repo/../.pxe-stage"}
 
 stage() {
@@ -20,7 +20,7 @@ stage() {
 
 wait_for_controller() {
     for _ in $(seq 1 50); do
-        [[ -d $requests ]] && return 0
+        [[ -d $requests && -d $results ]] && return 0
         sleep 0.1
     done
     echo 'osx64 controller is not ready; run devnet bootstrap or devnet up first.' >&2
@@ -36,7 +36,7 @@ request() {
     chmod 0600 "$tmp"
     mv -f -- "$tmp" "$requests/$token.req"
     for _ in $(seq 1 600); do
-        if [[ -r $result ]] && read -r got status < "$result" && [[ $got == "$token" ]]; then
+        if [[ -r $results/$token ]] && read -r status < "$results/$token"; then
             if [[ $status == ok ]]; then
                 echo "$action $release: ok"
                 return 0

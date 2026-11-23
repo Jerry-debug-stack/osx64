@@ -7,10 +7,11 @@ base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=${OSX64_REPO:?missing installed checkout path}
 operator=${OSX64_OPERATOR:?missing installed operator}
 [[ $repo == /* && -d $repo ]] || { echo 'Invalid checkout path' >&2; exit 1; }
+operator_group=$(id -gn "$operator")
 state=/run/osx64-8570p
 control_dir=$repo/.pxe-control
 requests=$control_dir/requests
-result=$control_dir/result
+results=$state/results
 dnsmasq_pid=
 cleaned=0
 
@@ -30,17 +31,30 @@ cleanup() {
     rm -rf -- "$state"
 }
 
+reply() {
+    local token=$1 status=$2 tmp
+    tmp=$(mktemp "$results/.reply.XXXXXXXX") || return 1
+    printf '%s\n' "$status" > "$tmp"
+    chgrp "$operator_group" -- "$tmp"
+    chmod 0640 -- "$tmp"
+    mv -- "$tmp" "$results/$token"
+    find "$results" -maxdepth 1 -type f -mmin +10 -delete
+}
+
 run() {
-    umask 022
+    umask 027
     rm -rf -- "$state"
-    mkdir -p -- "$state"
-    chmod 755 -- "$state"
+    mkdir -p -- "$results"
+    chgrp "$operator_group" -- "$state" "$results"
+    chmod 0750 -- "$state" "$results"
+    : > "$state/operation.log"
+    chgrp "$operator_group" -- "$state/operation.log"
+    chmod 0640 -- "$state/operation.log"
     rm -rf -- "$control_dir"
     mkdir -p -- "$requests"
     chmod 755 -- "$control_dir"
     chown "$operator" -- "$requests"
     chmod 700 -- "$requests"
-    rm -f -- "$result"
 
     "$base/network.sh" prepare
     dnsmasq --keep-in-foreground --pid-file --log-facility=- \
@@ -70,12 +84,12 @@ run() {
             printf 'request [%s] [%s] [%s]\n' "$action" "$id" "$token" \
                 >> "$state/operation.log"
             rm -f -- "$request"
+            [[ $token =~ ^[0-9]+-[0-9]+$ ]] || continue
             status=bad-request
             case "$action:$id" in
                 publish:*|use:*|delete:*)
-                    valid_release "$id" && [[ $token =~ ^[A-Za-z0-9._-]+$ ]] || {
-                        printf '%s %s\n' "$token" "$status" > "$result.tmp"
-                        mv -f -- "$result.tmp" "$result"
+                    valid_release "$id" || {
+                        reply "$token" "$status"
                         continue
                     }
                     if [[ $action == publish ]]; then
@@ -110,8 +124,7 @@ run() {
                     break 2
                     ;;
             esac
-            printf '%s %s\n' "$token" "$status" > "$result.tmp"
-            mv -f -- "$result.tmp" "$result"
+            reply "$token" "$status"
         done
         (( handled )) || sleep 0.1
     done
