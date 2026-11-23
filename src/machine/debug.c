@@ -255,11 +255,22 @@ static void dump_cpus(void)
 {
     for (uint32_t i = 0; i < cpus->total_num; i++) {
         CPU_ITEM *cpu = &cpus->items[i];
-        pcb_t *cur = cpu->now_running;
+        int current_pid = 0;
+        uint32_t current_state = 0, current_linked = 0;
+        char current_name[24] = "?";
+        bool has_current = false;
         uint32_t ready = 0;
         uint32_t ready_busy = 0;
         if (spin_trylock(&cpu->ready_list.lock)) {
             ready = cpu->total_ready_num;
+            pcb_t *cur = cpu->now_running;
+            if (cur) {
+                has_current = true;
+                current_pid = cur->pid;
+                current_state = (uint32_t)cur->state;
+                current_linked = cur->ready_list_item.next != &cur->ready_list_item;
+                copy_name(current_name, sizeof(current_name), cur->name);
+            }
             spin_unlock(&cpu->ready_list.lock);
         } else {
             ready_busy = 1;
@@ -269,17 +280,17 @@ static void dump_cpus(void)
         com2_puts(" debug=");
         put_u64(cpu->debug_core);
         com2_puts(" cur=");
-        if (cur) {
-            put_u64((uint64_t)cur->pid);
+        if (has_current) {
+            put_u64((uint64_t)current_pid);
             com2_putc(':');
-            com2_puts(cur->name ? cur->name : "?");
+            com2_puts(current_name);
         } else {
-            com2_puts("none");
+            com2_puts(ready_busy ? "busy" : "none");
         }
         com2_puts(" state=");
-        com2_puts(cur ? state_name((uint32_t)cur->state) : "?");
+        com2_puts(has_current ? state_name(current_state) : "?");
         com2_puts(" rlink=");
-        put_u64(cur ? cur->ready_list_item.next != &cur->ready_list_item : 0);
+        put_u64(current_linked);
         com2_puts(" ready=");
         put_u64(ready);
         com2_puts(" rbusy=");
@@ -358,44 +369,51 @@ static void dump_ready(void)
     for (uint32_t i = 0; i < cpus->total_num; i++) {
         CPU_ITEM *cpu = &cpus->items[i];
         list_head_t *head = &cpu->ready_list.list;
+        struct {
+            int pid;
+            uint32_t state;
+            char name[24];
+        } tasks[12];
+        int count = 0;
+        bool truncated = false;
         com2_puts("[dbg] ready cpu=");
         put_u64(i);
-        com2_puts(" head=");
-        put_hex((uint64_t)(uintptr_t)head->next);
-        com2_puts(" tail=");
-        put_hex((uint64_t)(uintptr_t)head->prev);
-        com2_puts(" count=");
-        put_u64(cpu->total_ready_num);
         if (!spin_trylock(&cpu->ready_list.lock)) {
-            com2_puts(" busy");
-            list_head_t *raw = head->next;
-            if (raw && raw != head) {
-                pcb_t *task = container_of(raw, pcb_t, ready_list_item);
-                com2_puts(" raw=");
-                put_i64(task->pid);
-                com2_putc(':');
-                com2_puts(task->name ? task->name : "?");
-            }
-            com2_puts("\r\n");
+            com2_puts(" busy\r\n");
             continue;
         }
-        com2_puts(" tasks=");
+        uintptr_t first = (uintptr_t)head->next;
+        uintptr_t last = (uintptr_t)head->prev;
+        uint32_t ready = cpu->total_ready_num;
         list_head_t *pos;
-        int n = 0;
         list_for_each(pos, head) {
-            if (n++ >= 12) {
-                com2_puts("...");
+            if (count >= 12) {
+                truncated = true;
                 break;
             }
             pcb_t *task = container_of(pos, pcb_t, ready_list_item);
-            com2_putc(' ');
-            put_i64(task->pid);
-            com2_putc(':');
-            com2_puts(task->name ? task->name : "?");
-            com2_putc('/');
-            com2_puts(state_name((uint32_t)task->state));
+            tasks[count].pid = task->pid;
+            tasks[count].state = (uint32_t)task->state;
+            copy_name(tasks[count].name, sizeof(tasks[count].name), task->name);
+            count++;
         }
         spin_unlock(&cpu->ready_list.lock);
+        com2_puts(" head=");
+        put_hex(first);
+        com2_puts(" tail=");
+        put_hex(last);
+        com2_puts(" count=");
+        put_u64(ready);
+        com2_puts(" tasks=");
+        for (int n = 0; n < count; n++) {
+            com2_putc(' ');
+            put_i64(tasks[n].pid);
+            com2_putc(':');
+            com2_puts(tasks[n].name);
+            com2_putc('/');
+            com2_puts(state_name(tasks[n].state));
+        }
+        if (truncated) com2_puts("...");
         com2_puts("\r\n");
     }
 }
