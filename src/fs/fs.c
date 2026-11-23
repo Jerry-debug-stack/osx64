@@ -1881,32 +1881,16 @@ ssize_t kernel_read(int fd, char *buf, size_t count)
     return vfs_read(file, buf, count);
 }
 
-static int user_io_buffer_bytes(struct file *file, size_t count, size_t *bytes)
-{
-    size_t unit = 1;
-    if (file->dentry && (file->dentry->flags & DENTRY_BLOCK_DEV)) {
-        /* Block-device count is in sectors; the user buffer is in bytes. */
-        block_device_t *dev = file->inode ? file->inode->private_data : NULL;
-        if (!dev || !dev->block_size)
-            return OS_ERR_IO;
-        unit = dev->block_size;
-    }
-    if (unit > USER_IO_MAX_BYTES || count > USER_IO_MAX_BYTES / unit)
-        return OS_ERR_TOO_LARGE;
-    *bytes = count * unit;
-    return 0;
-}
-
 ssize_t sys_read(int fd, char *buf, size_t count)
 {
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
-    size_t bytes;
     if (!file || (file->flags & O_ACCMODE) == O_WRONLY)
         return OS_ERR_BAD_FD;
-    int ret = user_io_buffer_bytes(file, count, &bytes);
-    if (ret < 0) return ret;
-    if (!user_buffer_accessible(current->cr3, buf, bytes, true))
+    /* Every file type, including block devices, measures count in bytes. */
+    if (count > USER_IO_MAX_BYTES)
+        return OS_ERR_TOO_LARGE;
+    if (!user_buffer_accessible(current->cr3, buf, count, true))
         return OS_ERR_BAD_ADDRESS;
     return vfs_read(file, buf, count);
 }
@@ -1924,12 +1908,11 @@ ssize_t sys_write(int fd, const char *buf, size_t count)
 {
     pcb_t *current = get_current();
     struct file *file = fd_get(current, fd);
-    size_t bytes;
     if (!file || (file->flags & O_ACCMODE) == O_RDONLY)
         return OS_ERR_BAD_FD;
-    int ret = user_io_buffer_bytes(file, count, &bytes);
-    if (ret < 0) return ret;
-    if (!user_buffer_accessible(current->cr3, buf, bytes, false))
+    if (count > USER_IO_MAX_BYTES)
+        return OS_ERR_TOO_LARGE;
+    if (!user_buffer_accessible(current->cr3, buf, count, false))
         return OS_ERR_BAD_ADDRESS;
     return vfs_write(file, buf, count);
 }
