@@ -8,6 +8,7 @@
 
 extern bool boot_user_module;
 const char *boot_user_root(void);
+const char *boot_user_release(void);
 void boot_user_release_init(void);
 
 #endif

@@ -1032,6 +1032,33 @@ void mount_root(void){
             halt();
         }else{
             wb_printf("[  VFS  ] root mount successfully (uuid %s)\n",rootuuid);
+            /* The bootable partition on the root disk is our BOOT volume.
+             * A second bootable candidate is ambiguous, so leave it alone. */
+            partition_t *boot = NULL;
+            bool ambiguous = false;
+            list_for_each_entry(dev, &block_mgr.block_list.list, global_list) {
+                if (dev->type != BLOCK_PARTITION) continue;
+                partition_t *part = (partition_t *)dev;
+                if (part == target || part->parent != target->parent ||
+                    !part->bootable) continue;
+                if (boot) ambiguous = true;
+                boot = part;
+            }
+            if (boot && !ambiguous && vfs_mount(boot, "/boot", 0) == 0) {
+                int marker = sys_open("/boot/osx64-boot.marker", O_RDONLY, 0);
+                if (marker >= 0) {
+                    char text[sizeof("osx64 boot partition\n") - 1];
+                    ssize_t n = kernel_read(marker, text, sizeof(text));
+                    sys_close(marker);
+                    if (n == sizeof(text) &&
+                        memcmp(text, "osx64 boot partition\n", sizeof(text)) == 0) {
+                        wb_printf("[  VFS  ] BOOT mounted at /boot\n");
+                        return;
+                    }
+                }
+                (void)sys_umount("/boot");
+            }
+            wb_printf("[  VFS  ] BOOT partition unavailable or ambiguous\n");
         }
     }
 }

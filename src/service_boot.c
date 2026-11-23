@@ -9,16 +9,18 @@ int sys_sleep_ms(uint32_t milliseconds);
 static void service_child(UNUSED void *arg)
 {
     const char *root = boot_user_root();
-    char path[80], os_root_env[96];
+    char path[80], os_root_env[96], os_release_env[40];
     sprintf(path, "%s/bin/serviced", sizeof(path), root);
     sprintf(os_root_env, "OS_ROOT=%s", sizeof(os_root_env), root);
+    sprintf(os_release_env, "OS_RELEASE=%s", sizeof(os_release_env),
+            boot_user_release());
     int fd = sys_open("/dev/null", O_RDWR, 0);
     if (fd < 0) sys_exit(1);
     for (int i = 0; i < 3; i++)
         if (sys_dup2(fd, i) < 0) sys_exit(1);
     if (fd > 2) sys_close(fd);
     char *argv[] = {path, NULL};
-    char *envp[] = {os_root_env, NULL};
+    char *envp[] = {os_root_env, os_release_env, NULL};
     int ret = sys_execve(path, argv, envp);
     wb_printf("[SERVICE] could not start %s (%d)\n", path, ret);
     sys_exit(1);

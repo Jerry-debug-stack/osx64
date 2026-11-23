@@ -453,10 +453,13 @@ static int start_process(unit_t *unit)
         for (int i = 0; i < 3; i++)
             if (dup2(nullfd, i) < 0) exit(127);
         if (nullfd > 2) close(nullfd);
-        char os_env[96], ready_env[160];
+        char os_env[96], ready_env[160], release_env[40];
         u_format(os_env, sizeof(os_env), "OS_ROOT=%s", os_root);
         u_format(ready_env, sizeof(ready_env), "SERVICE_READY_FILE=%s", ready);
-        char *envp[] = {os_env, ready_env, NULL};
+        const char *release = getenv("OS_RELEASE");
+        if (!release) release = "module";
+        u_format(release_env, sizeof(release_env), "OS_RELEASE=%s", release);
+        char *envp[] = {os_env, release_env, ready_env, NULL};
         char *argv[SVC_MAX_ARGS + 2];
         argv[0] = unit->exec;
         for (unsigned i = 0; i < unit->args_count; i++)

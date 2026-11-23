@@ -194,10 +194,13 @@ static void sh_start(char *std_name){
     const char *root = boot_user_root();
     char path[64];
     char os_root_env[64];
-    char *envp[] = {os_root_env, NULL};
+    char os_release_env[40];
+    char *envp[] = {os_root_env, os_release_env, NULL};
     sprintf(path, "%s/bin/bash", sizeof(path), root);
     char *argv[] = {path, NULL};
     sprintf(os_root_env, "OS_ROOT=%s", sizeof(os_root_env), root);
+    sprintf(os_release_env, "OS_RELEASE=%s", sizeof(os_release_env),
+            boot_user_release());
     int ret = sys_execve(path, argv, envp);
     wb_printf("sys_execve %s failed: %d\n", path, ret);
     // Let sh_runner reap this child and retry after a transient load failure.

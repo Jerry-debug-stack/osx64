@@ -1,118 +1,81 @@
 #include "user_boot.h"
-#include "release_select.h"
 #include "fs/fs.h"
 #include "fs/fcntl.h"
 #include "lib/string.h"
 #include "view/view.h"
-#include "uconst.h"
+#include "const.h"
 
-static char disk_user_root[48] = DISK_USER_ROOT;
+extern char boot_release[16];
 
-/* install-root first moves the old tree aside, then moves the staged tree
- * into place. If power is lost between those renames, repair the missing
- * default path before starting user services. */
-static void recover_disk_user_root(void)
-{
-    int fd = sys_open(DISK_USER_ROOT "/bin/bash", O_RDONLY, 0);
-    if (fd >= 0) {
-        stat_t st;
-        int ready = kernel_fstat(fd, &st) == 0 && S_ISREG(st.mode);
-        sys_close(fd);
-        if (ready) return;
-    }
-    const char *previous = RELEASE_META "/install-previous";
-    fd = sys_open(RELEASE_META "/install-previous/bin/bash", O_RDONLY, 0);
-    if (fd < 0) return;
-    stat_t st;
-    int ready = kernel_fstat(fd, &st) == 0 && S_ISREG(st.mode);
-    sys_close(fd);
-    if (!ready) return;
-    if (sys_rename(previous, DISK_USER_ROOT) == 0) {
-        if (sys_sync() != 0)
-            wb_printf("[  BOOT ] restored disk user root; sync failed\n");
-        else
-            wb_printf("[  BOOT ] restored interrupted user install\n");
-    } else {
-        /* A read-only or damaged root may still be able to run the old
-         * userspace, leaving repair to the operator. */
-        memcpy(disk_user_root, previous, strlen(previous) + 1);
-        wb_printf("[  BOOT ] disk root missing; using %s\n", previous);
-    }
-}
+static char disk_user_root[80] = DISK_USER_ROOT;
+static char active_release[16] = "fallback";
 
 const char *boot_user_root(void)
 {
     return boot_user_module ? MODULE_USER_ROOT : disk_user_root;
 }
 
-static int read_record(const char *path, release_record_t *record)
+const char *boot_user_release(void)
 {
-    int fd = sys_open(path, O_RDONLY, 0);
-    if (fd < 0) return -1;
-    char extra;
-    int valid = kernel_read(fd, (char *)record, sizeof(*record)) ==
-                sizeof(*record) && kernel_read(fd, &extra, 1) == 0 &&
-                release_record_valid(record);
-    sys_close(fd);
-    return valid ? 0 : -1;
+    return boot_user_module ? "module" : active_release;
 }
 
-static int release_in_store(const char *store, const char *id,
-                            char root[48])
+static int has_shell(const char *root)
 {
-    char path[80];
-    char marker[RELEASE_ID_LENGTH + 1];
-    char extra;
-    sprintf(path, "%s/%s/.release-ready", sizeof(path), store, id);
+    char path[100];
+    sprintf(path, "%s/bin/bash", sizeof(path), root);
     int fd = sys_open(path, O_RDONLY, 0);
     if (fd < 0) return 0;
-    int ready = kernel_read(fd, marker, sizeof(marker)) == sizeof(marker) &&
-                kernel_read(fd, &extra, 1) == 0 &&
-                memcmp(marker, id, RELEASE_ID_LENGTH) == 0 &&
-                marker[RELEASE_ID_LENGTH] == '\n';
-    sys_close(fd);
-    if (!ready) return 0;
-    sprintf(path, "%s/%s/bin/bash", sizeof(path), store, id);
-    fd = sys_open(path, O_RDONLY, 0);
-    if (fd < 0) return 0;
     stat_t st;
-    ready = kernel_fstat(fd, &st) == 0 && S_ISREG(st.mode);
+    int ready = kernel_fstat(fd, &st) == 0 && S_ISREG(st.mode);
     sys_close(fd);
-    if (ready) sprintf(root, "%s/%s", 48, store, id);
     return ready;
 }
 
-static int release_ready(const char *id, char root[48])
+static int recover_interrupted_legacy_install(void)
 {
-    if (strcmp(id, "legacy") == 0) {
-        int fd = sys_open(DISK_USER_ROOT "/bin/bash", O_RDONLY, 0);
-        if (fd < 0) return 0;
-        stat_t st;
-        int ready = kernel_fstat(fd, &st) == 0 && S_ISREG(st.mode);
-        sys_close(fd);
-        if (ready) strcpy(root, DISK_USER_ROOT);
-        return ready;
+    const char *previous = "/root/.os/install-previous";
+    if (!has_shell(previous)) return 0;
+    if (sys_rename(previous, DISK_USER_ROOT) == 0) {
+        (void)sys_sync();
+        return has_shell(DISK_USER_ROOT);
     }
-    return release_in_store(RELEASE_STORE, id, root);
+    memcpy(disk_user_root, previous, strlen(previous) + 1);
+    wb_printf("[  BOOT ] interrupted legacy install; using %s\n", previous);
+    return 1;
 }
 
 void boot_user_release_init(void)
 {
-    recover_disk_user_root();
-    release_record_t record[2];
-    int valid[2] = {
-        read_record(RELEASE_SELECT_0, &record[0]) == 0,
-        read_record(RELEASE_SELECT_1, &record[1]) == 0
-    };
-    int first = valid[1] && (!valid[0] ||
-                record[1].generation > record[0].generation) ? 1 : 0;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        int index = attempt ? 1 - first : first;
-        if (!valid[index] ||
-            !release_ready(record[index].id, disk_user_root)) continue;
-        wb_printf("[  BOOT ] disk user release %s (generation %u)\n",
-                  record[index].id, record[index].generation);
+    if (boot_user_module) return;
+
+    char target[80];
+    sprintf(target, "%s/%s", sizeof(target), DISK_USER_ROOT, boot_release);
+    strcpy(active_release, boot_release);
+    if (!has_shell(target)) {
+        wb_printf("[  BOOT ] release %s unavailable; trying fallback\n",
+                  boot_release);
+        sprintf(target, "%s/fallback", sizeof(target), DISK_USER_ROOT);
+        strcpy(active_release, "fallback");
+    }
+    if (!has_shell(target)) {
+        /* Existing installations may still use the pre-version layout. */
+        if (!has_shell(DISK_USER_ROOT) &&
+            !recover_interrupted_legacy_install()) {
+            wb_printf("[ PANIC ] no usable disk userspace\n");
+            halt();
+        }
+        wb_printf("[  BOOT ] using pre-version disk userspace\n");
+        strcpy(active_release, "legacy");
         return;
     }
-    wb_printf("[  BOOT ] using disk user root %s\n", disk_user_root);
+
+    if (sys_rmdir(MODULE_USER_ROOT) == 0 &&
+        sys_symlink(target, MODULE_USER_ROOT) == 0) {
+        strcpy(disk_user_root, MODULE_USER_ROOT);
+        wb_printf("[  BOOT ] %s -> %s\n", MODULE_USER_ROOT, target);
+    } else {
+        strcpy(disk_user_root, target);
+        wb_printf("[  BOOT ] using %s; /run/os link unavailable\n", target);
+    }
 }

@@ -8,6 +8,7 @@
 #include "user_boot.h"
 #include "net/net.h"
 #include "machine/debug.h"
+#include "lib/string.h"
 
 #define ROOT_UUID_LENGTH 36
 #define CMDLINE_MAX_LENGTH 4096
@@ -15,6 +16,7 @@
 extern char rootuuid[ROOT_UUID_LENGTH + 1];
 extern MM_MANAGER mm;
 bool boot_user_module;
+char boot_release[16] = "fallback";
 static bool is_separator(char ch);
 
 static bool token_starts_with(const char *text, const char *prefix,
@@ -118,6 +120,36 @@ static bool parse_user_source(const char *cmdline, size_t length)
     return true;
 }
 
+static bool parse_release(const char *cmdline, size_t length)
+{
+    static const char prefix[] = "os.release=";
+    bool found = false;
+    for (size_t start = 0; start < length;) {
+        while (start < length && is_separator(cmdline[start])) start++;
+        size_t end = start;
+        while (end < length && !is_separator(cmdline[end])) end++;
+        if (end - start >= sizeof(prefix) - 1 &&
+            token_starts_with(cmdline + start, prefix, sizeof(prefix) - 1)) {
+            if (found) return false;
+            found = true;
+            size_t n = end - start - (sizeof(prefix) - 1);
+            const char *id = cmdline + start + sizeof(prefix) - 1;
+            if (n == 8 && !memcmp(id, "fallback", 8)) {
+                memcpy(boot_release, "fallback", 9);
+            } else {
+                if (n != 9 || id[0] != 'v') return false;
+                for (size_t i = 1; i < n; i++)
+                    if (!((id[i] >= '0' && id[i] <= '9') ||
+                          (id[i] >= 'a' && id[i] <= 'f'))) return false;
+                memcpy(boot_release, id, n);
+                boot_release[n] = 0;
+            }
+        }
+        start = end;
+    }
+    return true;
+}
+
 static bool is_separator(char ch) {
     return ch == ' ' || ch == '\t';
 }
@@ -194,6 +226,7 @@ void parse_cmd_line(MULTIBOOT_INFO *info) {
     uint32_t net_ip, net_mask, net_gateway;
     bool has_ip, has_mask, has_gateway;
     if (length == limit || !parse_user_source(cmdline, length) ||
+        !parse_release(cmdline, length) ||
         !extract_debug_core(cmdline, length) ||
         !extract_ipv4_option(cmdline, length, "net.ip=", 7,
                              &net_ip, &has_ip) ||

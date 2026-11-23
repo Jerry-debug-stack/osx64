@@ -103,6 +103,7 @@ static inline void init_vfs_mgr(void){
         halt();
     }
     sys_mkdir("/mnt",0755);
+    sys_mkdir("/boot",0755);
     sys_mkdir("/run",0755);
     sys_mkdir("/run/os",0755);
     /* Conventional writable temp directory for tmpfile()/mkstemp(). */
