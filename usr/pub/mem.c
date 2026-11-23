@@ -1,4 +1,5 @@
 #include "ustring.h"
+#include "sysapi.h"
 #include <stddef.h>
 #include <stdint.h>
 #include "user_layout.h"
@@ -39,6 +40,9 @@ static void *sbrk(uint64_t size)
 {
     uintptr_t current = (uintptr_t)heap_current;
     if (current > HEAP_END || size > HEAP_END - current)
+        return NULL;
+    /* The kernel's lazy heap mapper accepts faults only below this break. */
+    if (brk((void *)(current + size)) < 0)
         return NULL;
     heap_current = (void *)(current + size);
     return (void *)current;
