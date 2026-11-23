@@ -1182,7 +1182,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         if (current->sig_handlers[i] != SIG_IGN)
             current->sig_handlers[i] = SIG_DFL;
     current->sig_restorer = 0;
-    __atomic_store_n(&current->sig_blocked, 0, __ATOMIC_RELEASE);
+    /* The signal mask belongs to the process and survives exec. */
 
     current->fpu.used_fpu = false;
     current->fpu.fpu_dirty = false;
