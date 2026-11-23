@@ -196,18 +196,21 @@ void make_idt_descriptor(uint64_t* idt_table, uint32_t n, uint64_t addr, uint64_
 
 extern bool multi_core_start;
 
-static bool lazy_user_page_allowed(uint64_t address, uint64_t error_no)
+static bool lazy_user_page_allowed(pcb_t *current, uint64_t address,
+                                   uint64_t error_no)
 {
     if (error_no & (PAGEFAULT_PRESENT | PAGEFAULT_RSVD |
                     PAGEFAULT_INSTRUCTION))
         return false;
-    return address >= USER_HEAP_START && address < USER_STACK_TOP;
+    if (address >= USER_HEAP_START && address < USER_HEAP_END)
+        return address < current->user_brk;
+    return address >= USER_HEAP_END && address < USER_STACK_TOP;
 }
 
 static int map_lazy_user_page(pcb_t *current, uint64_t address,
                               uint64_t error_no)
 {
-    if (!lazy_user_page_allowed(address, error_no))
+    if (!lazy_user_page_allowed(current, address, error_no))
         return -1;
     void *memory = kmalloc(4096);
     if (!memory)
