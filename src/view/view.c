@@ -378,8 +378,21 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
                                count * CHAR_X, 1, color_back);
                 }
             }
-        } else if (ch == 'J' && scr->csi_param[0] == 2) {
-            screen_clear(scr, color_back);
+        } else if (ch == 'J') {
+            if (scr->csi_param[0] == 2) {
+                screen_clear(scr, color_back);
+            } else if (scr->csi_param[0] == 0) {
+                uint16_t columns = SCREEN_WIDTH / CHAR_X;
+                uint16_t rows = SCREEN_HEIGHT / CHAR_Y;
+                uint16_t row = scr->disp_c_y;
+                print_rect(scr, row * CHAR_Y * scr->stride_pixels +
+                           scr->disp_c_x * CHAR_X,
+                           (columns - scr->disp_c_x) * CHAR_X,
+                           CHAR_Y, color_back);
+                for (uint16_t y = row + 1; y < rows; y++)
+                    print_rect(scr, y * CHAR_Y * scr->stride_pixels,
+                               SCREEN_WIDTH, CHAR_Y, color_back);
+            }
         } else if (ch == 'K') {
             uint16_t row = scr->disp_c_y;
             uint16_t start = scr->csi_param[0] == 2 ? 0 : scr->disp_c_x;
