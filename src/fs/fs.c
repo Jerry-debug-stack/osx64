@@ -3503,7 +3503,9 @@ int sys_dup2(int oldfd, int newfd)
 
     struct file *target = current->fds[newfd].file;
     if (target == oldfile) {
-        // 已经指向同一个文件，无需操作
+        /* A distinct descriptor always loses FD_CLOEXEC after dup2,
+         * even when both descriptors already share this file object. */
+        current->fds[newfd].flags = 0;
         return newfd;
     }
 
