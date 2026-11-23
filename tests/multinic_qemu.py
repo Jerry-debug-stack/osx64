@@ -30,7 +30,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 class Guest:
-    def __init__(self, image, directory, networks, port):
+    def __init__(self, image, directory, networks, port, target_port=22):
         directory.mkdir(parents=True)
         overlay = directory / "disk.qcow2"
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2",
@@ -48,7 +48,7 @@ class Guest:
             options = (f"user,id=n{index},net=10.17.{index + 1}.0/24,"
                        f"tftp={directory.parent / ('tftp' + str(index))}")
             if index == 0 and port:
-                options += f",hostfwd=tcp:127.0.0.1:{port}-:22"
+                options += f",hostfwd=tcp:127.0.0.1:{port}-:{target_port}"
             cmd += ["-netdev", options, "-device",
                     f"e1000e,netdev=n{index},mac=52:54:00:11:11:0{index + 1}"]
         self.process = subprocess.Popen(cmd, stdin=subprocess.PIPE,
