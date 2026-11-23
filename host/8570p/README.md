@@ -12,15 +12,15 @@ PXE host address:    192.168.77.1/24 on enp0s13f0u1u4
 Target MAC:          a0:d3:c1:6f:64:58
 Host USB NIC:        6c:1f:f7:d1:b1:fb (ASIX AX88179)
 Serial bridge:       067b:23a3 ATEN/Prolific, sysfs ttyUSB0 = 188:0
-Active PXE release:  ahci-retry-no-offline-1
+Active PXE release:  netpoll-1
 TFTP root:           /var/lib/tftp/osx64
 Root UUID:           64034b95-dae9-4691-b1d0-59aed7d4f10a
 Controller requests: /run/osx64-8570p/requests
 ```
 
-`/dev/ttyUSB0` and `/dev/osx64-serial` are currently present. If the tty node
-disappears, use SSH; `devnet bootstrap` installs a udev rule and an `mknod`
-fallback.
+The serial nodes are optional. Use SSH when `/dev/ttyUSB0` or
+`/dev/osx64-serial` is absent; `devnet bootstrap` installs a udev rule and an
+`mknod` fallback.
 
 ## One systemd unit
 
@@ -202,15 +202,11 @@ The DHCP configuration advertises both legacy `i386-pc/core.0` and
 and `user-update.tar`.  Use the firmware boot-menu/order to select PXE; the
 host cannot change the laptop firmware boot order.
 
-The active `ahci-retry-no-offline-1` PXE menu defaults to the PXE kernel and RAM user
-bundle. Its second entry uses the PXE kernel with installed disk userspace.
-The earlier `disk-v00000001` release has an additional menu that can load the
-AHCI BOOT partition's GRUB configuration; its source is
-`host/8570p/pxe-network-default.grub.cfg`. Check the release menu before
-changing the active release. The selected SYSTEM partition must match
-`PXE_ROOT_UUID` in `pxe/8570p.env`.
+The generated PXE menu defaults to the PXE kernel and RAM user bundle. Its
+second entry uses the PXE kernel with installed disk userspace. The selected
+SYSTEM partition must match `PXE_ROOT_UUID` in `pxe/8570p.env`.
 
-The current PXE user bundle is 59,013,120 bytes. The kernel limit is 96 MiB
+The current PXE user bundle is 75,489,280 bytes. The kernel limit is 96 MiB
 (`USER_BUNDLE_MAX_BYTES`); do not reduce it back to 16 MiB or the bundle is
 rejected as invalid.
 
