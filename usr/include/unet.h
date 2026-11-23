@@ -109,6 +109,48 @@ typedef struct net_interface_info {
     uint32_t lease_remaining_seconds;
 } net_interface_info_t;
 
+/* Bounded atomic configuration for one interface. ifindex starts at 1 and
+ * remains stable until reboot; persistent policy should identify a NIC by
+ * MAC rather than this boot-local index. Masks are contiguous IPv4 masks. */
+#define NET_IF_COUNT_CAP 8
+#define NET_IF_ADDRESS_CAP 8
+#define NET_IF_ROUTE_CAP 24
+typedef struct net_if_address {
+    uint32_t address;
+    uint32_t netmask;
+    uint32_t lease_seconds;
+} net_if_address_t;
+typedef struct net_if_route {
+    uint32_t network;
+    uint32_t netmask;
+    uint32_t gateway; /* Zero means directly connected. */
+    uint32_t metric;
+} net_if_route_t;
+typedef struct net_if_config {
+    uint32_t address_count;
+    uint32_t route_count;
+    uint32_t dns;
+    uint32_t reserved;
+    net_if_address_t addresses[NET_IF_ADDRESS_CAP];
+    net_if_route_t routes[NET_IF_ROUTE_CAP];
+} net_if_config_t;
+typedef struct net_if_info {
+    uint32_t ifindex;
+    uint8_t mac[6];
+    uint8_t link_up;
+    uint8_t reserved;
+    net_if_config_t config;
+} net_if_info_t;
+typedef struct net_route_result {
+    uint32_t ifindex;
+    uint32_t source;
+    uint32_t next_hop;
+    uint32_t gateway;
+    uint32_t network;
+    uint32_t netmask;
+    uint32_t metric;
+} net_route_result_t;
+
 /* The largest UDP payload in a 65535-byte IPv4 packet is 65507 bytes.
  * Larger sends use IPv4 fragmentation on the local Ethernet link.
  * Applications should normally stay within one frame because losing any

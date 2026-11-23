@@ -216,21 +216,24 @@ void ipv4_frag_release(unsigned slot)
     if (slot < IPV4_FRAG_SLOTS) slots[slot].active = 0;
 }
 
-void ipv4_frag_clear(void)
+void ipv4_frag_clear_generation(uint32_t generation)
 {
-    for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) slots[i].active = 0;
+    for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++)
+        if (slots[i].generation == generation) slots[i].active = 0;
 }
 
-void ipv4_frag_expire(uint32_t generation, ipv4_frag_timeout_fn report)
+void ipv4_frag_expire(int (*generation_valid)(uint32_t),
+                      ipv4_frag_timeout_fn report)
 {
     uint64_t now = hpet_counter_now();
     for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) {
         fragment_slot_t *slot = &slots[i];
         if (!slot->active) continue;
-        if (slot->generation == generation &&
+        int valid = generation_valid && generation_valid(slot->generation);
+        if (valid &&
             hpet_elapsed_ms(slot->created_at, now) < FRAG_LIFETIME_MS)
             continue;
-        if (slot->generation == generation && slot->has_first &&
+        if (valid && slot->has_first &&
             !slot->poisoned && report) {
             uint8_t first[ETH_HEADER + IPV4_MAX_HEADER + 8];
             size_t quoted = slot->first_header_bytes + slot->first_quote_bytes;
@@ -238,7 +241,7 @@ void ipv4_frag_expire(uint32_t generation, ipv4_frag_timeout_fn report)
                    ETH_HEADER + slot->first_header_bytes);
             memcpy(first + ETH_HEADER + slot->first_header_bytes,
                    slot->frame + FRAG_DATA_START, slot->first_quote_bytes);
-            report(first, quoted, generation);
+            report(first, quoted, slot->generation);
         }
         slot->active = 0;
     }

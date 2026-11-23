@@ -120,6 +120,17 @@ int udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
 int net_get_error(int fd, net_icmp_error_t *error);
 int net_get_info(net_interface_info_t *info);
 int net_set_config(const net_ipv4_config_t *config);
+int net_if_get(uint32_t ifindex, net_if_info_t *info);
+int net_if_replace(uint32_t ifindex, const net_if_config_t *config);
+int net_route_query(uint32_t destination, uint32_t local_address,
+                    net_route_result_t *result);
+int udp_open_bound(uint16_t port, uint32_t flags, uint32_t ifindex,
+                   uint32_t local_address);
+int tcp_connect_bound(const udp_peer_t *peer, uint32_t local_address,
+                      uint32_t timeout_ms);
+int tcp_listen_bound(uint16_t port, uint32_t local_address);
+int net_probe_address_if(uint32_t ifindex, uint32_t address,
+                         uint32_t netmask);
 int net_probe_address(uint32_t address, uint32_t netmask);
 /* The timeout includes ARP resolution. NET_TIMEOUT_INFINITE disables the
  * caller deadline; the SYN retry policy still fails after

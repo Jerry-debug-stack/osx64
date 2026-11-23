@@ -78,6 +78,13 @@ global __os_sys_udp_path_mtu
 global __os_sys_udp_recvfrom
 global __os_sys_net_get_info
 global __os_sys_net_set_config
+global __os_sys_net_if_get
+global __os_sys_net_if_replace
+global __os_sys_net_route_query
+global __os_sys_udp_open_bound
+global __os_sys_tcp_connect_bound
+global __os_sys_tcp_listen_bound
+global __os_sys_net_probe_address_if
 global __os_sys_net_probe_address
 global __os_sys_sleep_ms
 global __os_sys_sleep_ns
@@ -561,6 +568,41 @@ section .text
 
     __os_sys_net_set_config:
         mov rax,OS_SYS_NET_SET_CONFIG
+        int 0x80
+        ret
+
+    __os_sys_net_if_get:
+        mov rax,OS_SYS_NET_IF_GET
+        int 0x80
+        ret
+
+    __os_sys_net_if_replace:
+        mov rax,OS_SYS_NET_IF_REPLACE
+        int 0x80
+        ret
+
+    __os_sys_net_route_query:
+        mov rax,OS_SYS_NET_ROUTE_QUERY
+        int 0x80
+        ret
+
+    __os_sys_udp_open_bound:
+        mov rax,OS_SYS_UDP_OPEN_BOUND
+        int 0x80
+        ret
+
+    __os_sys_tcp_connect_bound:
+        mov rax,OS_SYS_TCP_CONNECT_BOUND
+        int 0x80
+        ret
+
+    __os_sys_tcp_listen_bound:
+        mov rax,OS_SYS_TCP_LISTEN_BOUND
+        int 0x80
+        ret
+
+    __os_sys_net_probe_address_if:
+        mov rax,OS_SYS_NET_PROBE_ADDRESS_IF
         int 0x80
         ret
 

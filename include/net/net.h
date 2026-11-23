@@ -10,6 +10,8 @@
 /* The driver owns its DMA buffers. send() copies a complete Ethernet frame;
  * a negative return means no frame was queued, so a caller may retry. */
 typedef struct net_device {
+    struct net_device *next;
+    uint32_t ifindex;
     uint8_t mac[6];
     void *context;
     int (*send)(void *context, const uint8_t *frame, size_t length);
@@ -23,7 +25,7 @@ typedef struct net_device {
 int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway);
 int net_is_configured(void);
 int net_register_device(net_device_t *device);
-void net_receive(const uint8_t *frame, size_t length);
+void net_receive(net_device_t *device, const uint8_t *frame, size_t length);
 void net_poll_thread(void);
 /* Called only by a NIC hard IRQ after its interrupt cause was acknowledged. */
 void net_irq_notify(void);
@@ -70,6 +72,17 @@ int net_tcp_shutdown_write(int fd, uint32_t timeout_ms);
 int net_tcp_close(int fd, uint32_t timeout_ms);
 int net_get_info(net_interface_info_t *user_info);
 int net_set_config(const net_ipv4_config_t *user_config);
+int net_if_get(uint32_t ifindex, net_if_info_t *user_info);
+int net_if_replace(uint32_t ifindex, const net_if_config_t *user_config);
+int net_route_query(uint32_t destination, uint32_t local_address,
+                    net_route_result_t *user_result);
+int net_udp_open_bound(uint16_t port, uint32_t flags, uint32_t ifindex,
+                       uint32_t local_address);
+int net_tcp_connect_bound(const udp_peer_t *peer, uint32_t local_address,
+                          uint32_t timeout_ms);
+int net_tcp_listen_bound(uint16_t port, uint32_t local_address);
+int net_probe_address_if(uint32_t ifindex, uint32_t address,
+                         uint32_t netmask);
 /* Return 0 if unused, 1 on an ARP conflict, negative on failure. */
 int net_probe_address(uint32_t address, uint32_t netmask);
 

@@ -109,6 +109,13 @@
 #define OS_SYS_WAIT_WAKE               104
 #define OS_SYS_TTY_SETSIZE             105
 #define OS_SYS_FLOCK                  106
+#define OS_SYS_NET_IF_GET             107
+#define OS_SYS_NET_IF_REPLACE         108
+#define OS_SYS_NET_ROUTE_QUERY        109
+#define OS_SYS_UDP_OPEN_BOUND         110
+#define OS_SYS_TCP_CONNECT_BOUND      111
+#define OS_SYS_TCP_LISTEN_BOUND       112
+#define OS_SYS_NET_PROBE_ADDRESS_IF   113
 
 #define OS_SYS_LIMIT                 128
 

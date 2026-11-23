@@ -64,6 +64,8 @@ _Static_assert((TCP_TX_BUFFER_BYTES & (TCP_TX_BUFFER_BYTES - 1U)) == 0,
                "TCP send buffer must be a power of two for SACK indexing");
 
 static net_device_t *active_device;
+static net_device_t *devices;
+static uint32_t device_count;
 static irq_event_t net_event;
 static uint8_t net_event_ready;
 static irq_event_t tcp_event;
@@ -76,16 +78,34 @@ typedef struct net_control_frame {
     uint32_t generation;
     uint64_t queued_at;
 } net_control_frame_t;
-static net_control_frame_t control_queue[NET_CONTROL_QUEUE_DEPTH];
+typedef struct net_control_ring {
+    net_control_frame_t frames[NET_CONTROL_QUEUE_DEPTH];
+    uint8_t head, count;
+} net_control_ring_t;
+/* A busy TX ring on one NIC must not consume another NIC's control slots. */
+static net_control_ring_t control_queues[NET_INTERFACES_MAX];
 static spinlock_t control_lock;
-static uint8_t control_head, control_count;
 static spinlock_t state_lock;
-/* Updated together under state_lock. Packet paths take a short snapshot. */
-static net_ipv4_config_t ipv4;
-static uint32_t config_generation = 1;
-static uint64_t lease_started;
+/* Interface slots have stable indices for the lifetime of the boot. The
+ * first slot also retains the original boot command-line configuration. */
+typedef struct net_if_state {
+    net_device_t *device;
+    net_ipv4_config_t primary;
+    net_if_address_t aliases[NET_ADDRESSES_PER_INTERFACE - 1];
+    net_if_route_t routes[NET_ROUTES_PER_INTERFACE];
+    uint8_t alias_count, route_count;
+    uint32_t generation;
+    uint64_t lease_started;
+    int previous_link;
+    int link_state;
+} net_if_state_t;
+static net_if_state_t ifaces[NET_INTERFACES_MAX];
+#define primary_config (ifaces[0].primary)
+#define config_generation (ifaces[0].generation)
+#define primary_lease_started (ifaces[0].lease_started)
 typedef struct arp_entry {
     uint32_t ip;
+    uint32_t ifindex;
     uint8_t mac[6];
     uint8_t valid;
     uint64_t learned_at;
@@ -103,6 +123,7 @@ typedef struct redirect_route {
 static redirect_route_t redirect_routes[REDIRECT_ROUTES];
 static struct {
     uint32_t address;
+    uint32_t ifindex;
     uint8_t active;
     uint8_t conflict;
 } probe;
@@ -113,6 +134,7 @@ typedef struct udp_datagram {
     /* Queue entries and readers each own one reference until consumed. */
     atomic_t refs;
     udp_peer_t source;
+    uint32_t generation;
     uint16_t length;
     uint8_t data[];
 } udp_datagram_t;
@@ -128,6 +150,7 @@ typedef struct udp_sent {
 typedef struct udp_socket {
     uint16_t port;
     uint8_t reuse;
+    uint32_t bound_ifindex, bound_address;
     uint8_t head, count;
     uint8_t sent_next, error_head, error_count, error_valid;
     udp_sent_t sent[UDP_SENT_HISTORY];
@@ -273,6 +296,23 @@ static uint16_t checksum(const uint8_t *data, size_t length)
     while (sum >> 16)
         sum = (sum & 0xffff) + (sum >> 16);
     return (uint16_t)~sum;
+}
+
+/* Policy hooks are deliberately accept-only until rule storage and a
+ * privilege model exist. They are called after IPv4 validation and before
+ * local delivery / NIC transmission, respectively. */
+static bool firewall_allow_ingress(uint32_t ifindex, const uint8_t *ip,
+                                   size_t bytes)
+{
+    (void)ifindex; (void)ip; (void)bytes;
+    return true;
+}
+
+static bool firewall_allow_egress(uint32_t ifindex, const uint8_t *frame,
+                                  size_t bytes)
+{
+    (void)ifindex; (void)frame; (void)bytes;
+    return true;
 }
 
 static uint32_t checksum_add(uint32_t sum, const uint8_t *data, size_t length)
@@ -435,16 +475,19 @@ static int mac_equal(const uint8_t *a, const uint8_t *b)
 
 /* All ARP cache helpers require state_lock. An unresolved entry also keeps
  * the last request time so concurrent callers do not flood one target. */
-static arp_entry_t *arp_find(uint32_t ip)
+static arp_entry_t *arp_find(uint32_t ip, uint32_t generation)
 {
     for (unsigned i = 0; i < ARP_CACHE_ENTRIES; i++)
-        if (arp_cache[i].ip == ip) return &arp_cache[i];
+        if (arp_cache[i].ip == ip &&
+            arp_cache[i].ifindex == generation >> 24)
+            return &arp_cache[i];
     return NULL;
 }
 
-static arp_entry_t *arp_slot(uint32_t ip, uint64_t now)
+static arp_entry_t *arp_slot(uint32_t ip, uint64_t now,
+                             uint32_t generation)
 {
-    arp_entry_t *entry = arp_find(ip);
+    arp_entry_t *entry = arp_find(ip, generation);
     if (entry) return entry;
     entry = &arp_cache[0];
     for (unsigned i = 0; i < ARP_CACHE_ENTRIES; i++) {
@@ -459,12 +502,14 @@ static arp_entry_t *arp_slot(uint32_t ip, uint64_t now)
     }
     memset(entry, 0, sizeof(*entry));
     entry->ip = ip;
+    entry->ifindex = generation >> 24;
     return entry;
 }
 
-static bool arp_lookup(uint32_t ip, uint8_t mac[6], uint64_t now)
+static bool arp_lookup(uint32_t ip, uint8_t mac[6], uint64_t now,
+                       uint32_t generation)
 {
-    arp_entry_t *entry = arp_find(ip);
+    arp_entry_t *entry = arp_find(ip, generation);
     if (!entry || !entry->valid) return false;
     if (hpet_elapsed_ms(entry->learned_at, now) >= ARP_CACHE_LIFETIME_MS) {
         entry->valid = 0;
@@ -474,9 +519,10 @@ static bool arp_lookup(uint32_t ip, uint8_t mac[6], uint64_t now)
     return true;
 }
 
-static bool arp_request_due(uint32_t ip, uint64_t now)
+static bool arp_request_due(uint32_t ip, uint64_t now,
+                            uint32_t generation)
 {
-    arp_entry_t *entry = arp_slot(ip, now);
+    arp_entry_t *entry = arp_slot(ip, now, generation);
     if (entry->requested &&
         hpet_elapsed_ms(entry->requested_at, now) < ARP_REQUEST_INTERVAL_MS)
         return false;
@@ -485,9 +531,10 @@ static bool arp_request_due(uint32_t ip, uint64_t now)
     return true;
 }
 
-static void arp_learn(uint32_t ip, const uint8_t mac[6], uint64_t now)
+static void arp_learn(uint32_t ip, const uint8_t mac[6], uint64_t now,
+                      uint32_t generation)
 {
-    arp_entry_t *entry = arp_slot(ip, now);
+    arp_entry_t *entry = arp_slot(ip, now, generation);
     memcpy(entry->mac, mac, 6);
     entry->learned_at = now;
     entry->valid = 1;
@@ -503,20 +550,197 @@ static int unicast_ip(uint32_t ip)
 static net_ipv4_config_t config_snapshot(uint32_t *generation)
 {
     spin_lock(&state_lock);
-    if (ipv4.address && ipv4.lease_seconds &&
-        ipv4.lease_seconds != UINT32_MAX &&
-        hpet_elapsed_ms(lease_started, hpet_counter_now()) >=
-            (uint64_t)ipv4.lease_seconds * 1000) {
+    if (primary_config.address && primary_config.lease_seconds &&
+        primary_config.lease_seconds != UINT32_MAX &&
+        hpet_elapsed_ms(primary_lease_started, hpet_counter_now()) >=
+            (uint64_t)primary_config.lease_seconds * 1000) {
         /* A one-shot DHCP client must not keep an expired address alive. */
-        ipv4 = (net_ipv4_config_t){0};
+        uint32_t old_generation = config_generation;
+        primary_config = (net_ipv4_config_t){0};
         config_generation++;
-        memset(arp_cache, 0, sizeof(arp_cache));
-        memset(redirect_routes, 0, sizeof(redirect_routes));
+        for (unsigned i = 0; i < ARP_CACHE_ENTRIES; i++)
+            if (arp_cache[i].ifindex == 1)
+                memset(&arp_cache[i], 0, sizeof(arp_cache[i]));
+        for (unsigned i = 0; i < REDIRECT_ROUTES; i++)
+            if (redirect_routes[i].generation == old_generation)
+                redirect_routes[i].destination = 0;
     }
-    net_ipv4_config_t config = ipv4;
+    net_ipv4_config_t config = primary_config;
     if (generation) *generation = config_generation;
     spin_unlock(&state_lock);
     return config;
+}
+
+static net_if_state_t *iface_from_generation(uint32_t generation)
+{
+    unsigned index = generation >> 24;
+    if (!index || index > device_count) return NULL;
+    net_if_state_t *iface = &ifaces[index - 1];
+    return iface->device && iface->generation == generation ? iface : NULL;
+}
+
+static bool generation_valid(uint32_t generation)
+{
+    spin_lock(&state_lock);
+    bool valid = iface_from_generation(generation) != NULL;
+    spin_unlock(&state_lock);
+    return valid;
+}
+
+static int fragment_generation_valid(uint32_t generation)
+{
+    return generation_valid(generation);
+}
+
+static net_device_t *device_from_generation(uint32_t generation)
+{
+    unsigned index = generation >> 24;
+    return index && index <= device_count ? ifaces[index - 1].device : NULL;
+}
+
+/* An address on an interface is a local identity, not necessarily its
+ * preferred source. Receive replies must use the address the peer targeted. */
+static net_ipv4_config_t config_snapshot_if(uint32_t ifindex,
+                                             uint32_t local_address,
+                                             uint32_t *generation)
+{
+    net_ipv4_config_t config = {0};
+    spin_lock(&state_lock);
+    if (ifindex && ifindex <= device_count) {
+        net_if_state_t *iface = &ifaces[ifindex - 1];
+        config = iface->primary;
+        for (unsigned i = 0; i < iface->alias_count; i++) {
+            if (iface->aliases[i].address != local_address &&
+                !(~iface->aliases[i].netmask > 1U &&
+                  (iface->aliases[i].address |
+                   ~iface->aliases[i].netmask) == local_address)) continue;
+            config.address = iface->aliases[i].address;
+            config.netmask = iface->aliases[i].netmask;
+            config.gateway = 0;
+            config.lease_seconds = iface->aliases[i].lease_seconds;
+            break;
+        }
+        if (generation) *generation = iface->generation;
+    } else if (generation) *generation = 0;
+    spin_unlock(&state_lock);
+    return config;
+}
+
+static bool address_owned(uint32_t ifindex, uint32_t address)
+{
+    bool owned = false;
+    spin_lock(&state_lock);
+    if (ifindex && ifindex <= device_count) {
+        net_if_state_t *iface = &ifaces[ifindex - 1];
+        owned = iface->primary.address == address;
+        for (unsigned i = 0; i < iface->alias_count && !owned; i++)
+            owned = iface->aliases[i].address == address;
+    }
+    spin_unlock(&state_lock);
+    return owned;
+}
+
+typedef struct route_choice {
+    net_ipv4_config_t source;
+    net_device_t *device;
+    net_route_result_t route;
+    uint32_t generation;
+    unsigned prefix_bits;
+    bool found;
+} route_choice_t;
+
+static unsigned prefix_bits(uint32_t mask)
+{
+    unsigned bits = 0;
+    while (mask) { bits += mask & 1U; mask >>= 1; }
+    return bits;
+}
+
+/* Called under state_lock. A more specific route wins; metric and stable
+ * PCI enumeration order break ties. Explicit source binding restricts the
+ * search to the interface that owns that address. */
+static void consider_route(route_choice_t *best, net_if_state_t *iface,
+                           uint32_t source, uint32_t mask,
+                           uint32_t network, uint32_t route_mask,
+                           uint32_t gateway, uint32_t metric,
+                           uint32_t destination, uint32_t required_source)
+{
+    if (!source || destination == source ||
+        (required_source && source != required_source) ||
+        (destination & route_mask) != network || !iface->link_state)
+        return;
+    if (!gateway && route_mask == mask &&
+        network == (source & mask) && ~mask > 1U &&
+        ((destination & ~mask) == 0 ||
+         (destination & ~mask) == ~mask)) return;
+    unsigned bits = prefix_bits(route_mask);
+    if (best->found && (bits < best->prefix_bits ||
+        (bits == best->prefix_bits &&
+         (metric > best->route.metric ||
+          (metric == best->route.metric &&
+           iface->device->ifindex >= best->route.ifindex)))))
+        return;
+    best->found = true;
+    best->prefix_bits = bits;
+    best->device = iface->device;
+    best->generation = iface->generation;
+    best->source = (net_ipv4_config_t){
+        .address = source, .netmask = mask, .gateway = gateway,
+        .dns = iface->primary.dns
+    };
+    best->route = (net_route_result_t){
+        .ifindex = iface->device->ifindex, .source = source,
+        .next_hop = gateway ? gateway : destination,
+        .gateway = gateway,
+        .network = network, .netmask = route_mask, .metric = metric
+    };
+}
+
+static int route_lookup(uint32_t destination, uint32_t required_source,
+                        uint32_t required_ifindex, route_choice_t *result)
+{
+    if (!unicast_ip(destination) || !result) return -1;
+    route_choice_t best = {0};
+    spin_lock(&state_lock);
+    for (unsigned n = 0; n < device_count; n++) {
+        net_if_state_t *iface = &ifaces[n];
+        if (required_ifindex && required_ifindex != n + 1) continue;
+        net_if_address_t addresses[NET_ADDRESSES_PER_INTERFACE] = {
+            {.address = iface->primary.address,
+             .netmask = iface->primary.netmask}
+        };
+        for (unsigned i = 0; i < iface->alias_count; i++)
+            addresses[i + 1] = iface->aliases[i];
+        unsigned count = iface->primary.address ? iface->alias_count + 1 : 0;
+        for (unsigned i = 0; i < count; i++) {
+            net_if_address_t *addr = &addresses[i];
+            consider_route(&best, iface, addr->address, addr->netmask,
+                           addr->address & addr->netmask, addr->netmask,
+                           0, 0, destination, required_source);
+        }
+        for (unsigned r = 0; r < iface->route_count; r++) {
+            net_if_route_t *route = &iface->routes[r];
+            for (unsigned i = 0; i < count; i++) {
+                net_if_address_t *addr = &addresses[i];
+                if (route->gateway &&
+                    (route->gateway & addr->netmask) !=
+                    (addr->address & addr->netmask)) continue;
+                consider_route(&best, iface, addr->address, addr->netmask,
+                               route->network, route->netmask,
+                               route->gateway, route->metric,
+                               destination, required_source);
+            }
+        }
+        if (iface->primary.gateway)
+            consider_route(&best, iface, iface->primary.address,
+                           iface->primary.netmask, 0, 0,
+                           iface->primary.gateway, 100 + n,
+                           destination, required_source);
+    }
+    spin_unlock(&state_lock);
+    if (!best.found) return -1;
+    *result = best;
+    return 0;
 }
 
 static int on_link(const net_ipv4_config_t *config, uint32_t ip)
@@ -559,24 +783,21 @@ static redirect_route_t *redirect_find(uint32_t destination,
 static int next_hop(const net_ipv4_config_t *config, uint32_t generation,
                     uint32_t destination, uint32_t *hop)
 {
-    if (!config->address || !unicast_ip(destination) ||
-        destination == config->address)
+    route_choice_t choice;
+    if (!config->address || destination == config->address ||
+        route_lookup(destination, config->address, generation >> 24,
+                     &choice) ||
+        choice.generation != generation)
         return -1;
-    if ((destination & config->netmask) ==
-        (config->address & config->netmask)) {
-        if (!on_link(config, destination)) return -1;
-        *hop = destination;
-    } else if (config->gateway) {
-        *hop = config->gateway;
+    *hop = choice.route.next_hop;
+    if (choice.route.gateway) {
         spin_lock(&state_lock);
-        if (generation == config_generation) {
+        if (iface_from_generation(generation)) {
             redirect_route_t *route = redirect_find(destination, generation,
                                                     hpet_counter_now());
             if (route) *hop = route->gateway;
         }
         spin_unlock(&state_lock);
-    } else {
-        return -1;
     }
     return 0;
 }
@@ -601,6 +822,162 @@ static int valid_config(uint32_t ip, uint32_t mask, uint32_t gateway)
     return 0;
 }
 
+int net_if_get(uint32_t ifindex, net_if_info_t *user_info)
+{
+    if (!ifindex || ifindex > device_count) return OS_ERR_NOT_FOUND;
+    if (!user_buffer_accessible(get_current()->cr3, user_info,
+                                sizeof(*user_info), true))
+        return OS_ERR_BAD_ADDRESS;
+    net_if_info_t info = {0};
+    net_if_state_t *iface = &ifaces[ifindex - 1];
+    spin_lock(&state_lock);
+    info.ifindex = ifindex;
+    memcpy(info.mac, iface->device->mac, sizeof(info.mac));
+    info.link_up = iface->link_state;
+    if (iface->primary.address) {
+        info.config.addresses[0] = (net_if_address_t){
+            .address = iface->primary.address,
+            .netmask = iface->primary.netmask,
+            .lease_seconds = iface->primary.lease_seconds
+        };
+        info.config.address_count = iface->alias_count + 1;
+        for (unsigned i = 0; i < iface->alias_count; i++)
+            info.config.addresses[i + 1] = iface->aliases[i];
+    }
+    info.config.route_count = iface->route_count;
+    for (unsigned i = 0; i < iface->route_count; i++)
+        info.config.routes[i] = iface->routes[i];
+    if (iface->primary.gateway &&
+        info.config.route_count < NET_IF_ROUTE_CAP)
+        info.config.routes[info.config.route_count++] = (net_if_route_t){
+            .gateway = iface->primary.gateway, .metric = 100 + ifindex - 1
+        };
+    info.config.dns = iface->primary.dns;
+    spin_unlock(&state_lock);
+    *user_info = info;
+    return 0;
+}
+
+int net_if_replace(uint32_t ifindex, const net_if_config_t *user_config)
+{
+    if (!ifindex || ifindex > device_count) return OS_ERR_NOT_FOUND;
+    if (!user_buffer_accessible(get_current()->cr3, user_config,
+                                sizeof(*user_config), false))
+        return OS_ERR_BAD_ADDRESS;
+    net_if_config_t config = *user_config;
+    if (config.address_count > NET_ADDRESSES_PER_INTERFACE ||
+        config.route_count > NET_ROUTES_PER_INTERFACE ||
+        (!config.address_count && (config.route_count || config.dns)) ||
+        (config.dns && !unicast_ip(config.dns)))
+        return OS_ERR_INVALID;
+    for (unsigned i = 0; i < config.address_count; i++) {
+        net_if_address_t *addr = &config.addresses[i];
+        if (!addr->address || valid_config(addr->address, addr->netmask, 0))
+            return OS_ERR_INVALID;
+        for (unsigned j = 0; j < i; j++)
+            if (config.addresses[j].address == addr->address)
+                return OS_ERR_ADDR_IN_USE;
+    }
+    for (unsigned i = 0; i < config.route_count; i++) {
+        net_if_route_t *route = &config.routes[i];
+        uint32_t inv = ~route->netmask;
+        if ((inv & (inv + 1U)) ||
+            (route->network & inv) ||
+            (route->gateway && !unicast_ip(route->gateway)))
+            return OS_ERR_INVALID;
+        if (route->gateway) {
+            bool reachable = false;
+            for (unsigned j = 0; j < config.address_count; j++) {
+                net_if_address_t *addr = &config.addresses[j];
+                if ((route->gateway & addr->netmask) ==
+                    (addr->address & addr->netmask) &&
+                    route->gateway != addr->address)
+                    reachable = true;
+            }
+            if (!reachable) return OS_ERR_NET_UNREACH;
+        }
+    }
+    spin_lock(&state_lock);
+    for (unsigned n = 0; n < device_count; n++) {
+        if (n + 1 == ifindex) continue;
+        net_if_state_t *other = &ifaces[n];
+        for (unsigned i = 0; i < config.address_count; i++) {
+            uint32_t address = config.addresses[i].address;
+            if (other->primary.address == address) {
+                spin_unlock(&state_lock);
+                return OS_ERR_ADDR_IN_USE;
+            }
+            for (unsigned j = 0; j < other->alias_count; j++)
+                if (other->aliases[j].address == address) {
+                    spin_unlock(&state_lock);
+                    return OS_ERR_ADDR_IN_USE;
+                }
+        }
+    }
+    net_if_state_t *iface = &ifaces[ifindex - 1];
+    bool changed = iface->primary.address !=
+                   (config.address_count ? config.addresses[0].address : 0) ||
+                   iface->primary.netmask !=
+                   (config.address_count ? config.addresses[0].netmask : 0) ||
+                   iface->alias_count >
+                   (config.address_count ? config.address_count - 1 : 0);
+    if (!changed) {
+        for (unsigned i = 1; i <= iface->alias_count; i++)
+            if (iface->aliases[i - 1].address != config.addresses[i].address ||
+                iface->aliases[i - 1].netmask != config.addresses[i].netmask)
+                changed = true;
+    }
+    bool routes_changed = iface->primary.gateway != 0 ||
+                          iface->route_count != config.route_count;
+    if (!routes_changed)
+        for (unsigned i = 0; i < config.route_count; i++)
+            if (memcmp(&iface->routes[i], &config.routes[i],
+                       sizeof(net_if_route_t))) routes_changed = true;
+    uint32_t old_generation = iface->generation;
+    iface->primary = (net_ipv4_config_t){.dns = config.dns};
+    if (config.address_count) {
+        iface->primary.address = config.addresses[0].address;
+        iface->primary.netmask = config.addresses[0].netmask;
+        iface->primary.lease_seconds = config.addresses[0].lease_seconds;
+    }
+    iface->lease_started = hpet_counter_now();
+    iface->alias_count = config.address_count ? config.address_count - 1 : 0;
+    for (unsigned i = 0; i < iface->alias_count; i++)
+        iface->aliases[i] = config.addresses[i + 1];
+    iface->route_count = config.route_count;
+    for (unsigned i = 0; i < iface->route_count; i++)
+        iface->routes[i] = config.routes[i];
+    if (changed) {
+        iface->generation = (ifindex << 24) |
+            ((iface->generation + 1U) & 0x00ffffffU);
+        if (!(iface->generation & 0x00ffffffU)) iface->generation++;
+        for (unsigned i = 0; i < ARP_CACHE_ENTRIES; i++)
+            if (arp_cache[i].ifindex == ifindex)
+                memset(&arp_cache[i], 0, sizeof(arp_cache[i]));
+    }
+    if (changed || routes_changed)
+        for (unsigned i = 0; i < REDIRECT_ROUTES; i++)
+            if (redirect_routes[i].generation == old_generation)
+                redirect_routes[i].destination = 0;
+    spin_unlock(&state_lock);
+    if ((changed || routes_changed) && net_event_ready)
+        irq_event_signal(&net_event);
+    return 0;
+}
+
+int net_route_query(uint32_t destination, uint32_t local_address,
+                    net_route_result_t *user_result)
+{
+    if (!user_buffer_accessible(get_current()->cr3, user_result,
+                                sizeof(*user_result), true))
+        return OS_ERR_BAD_ADDRESS;
+    route_choice_t choice;
+    if (route_lookup(destination, local_address, 0, &choice))
+        return OS_ERR_NET_UNREACH;
+    *user_result = choice.route;
+    return 0;
+}
+
 int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
 {
     if (valid_config(ip, mask, gateway)) return -1;
@@ -608,7 +985,9 @@ int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
     spin_lock_init(&udp_lock);
     spin_lock_init(&tcp_lock);
     spin_lock_init(&control_lock);
-    ipv4 = (net_ipv4_config_t){
+    config_generation = 0x01000001U;
+    ifaces[0].previous_link = -1;
+    primary_config = (net_ipv4_config_t){
         .address = ip, .netmask = mask, .gateway = gateway
     };
     return 0;
@@ -634,7 +1013,7 @@ int net_get_info(net_interface_info_t *user_info)
             if (info.ipv4.lease_seconds == UINT32_MAX) {
                 info.lease_remaining_seconds = UINT32_MAX;
             } else if (info.ipv4.lease_seconds) {
-                uint64_t elapsed = hpet_elapsed_ms(lease_started,
+                uint64_t elapsed = hpet_elapsed_ms(primary_lease_started,
                                                    hpet_counter_now());
                 uint64_t lifetime = (uint64_t)info.ipv4.lease_seconds * 1000;
                 if (elapsed < lifetime)
@@ -655,6 +1034,9 @@ int net_get_info(net_interface_info_t *user_info)
 int net_set_config(const net_ipv4_config_t *user_config)
 {
     if (!active_device) return OS_ERR_UNAVAILABLE;
+    /* This legacy ABI describes exactly one NIC. Multi-NIC policy must use
+     * net_if_replace so it cannot erase another interface's socket state. */
+    if (device_count != 1) return OS_ERR_INVALID;
     if (!user_buffer_accessible(get_current()->cr3, user_config,
                                 sizeof(*user_config), false))
         return OS_ERR_BAD_ADDRESS;
@@ -664,11 +1046,11 @@ int net_set_config(const net_ipv4_config_t *user_config)
         valid_config(config.address, config.netmask, config.gateway))
         return OS_ERR_INVALID;
     spin_lock(&state_lock);
-    bool route_changed = ipv4.address != config.address ||
-                         ipv4.netmask != config.netmask ||
-                         ipv4.gateway != config.gateway;
-    ipv4 = config;
-    lease_started = hpet_counter_now();
+    bool route_changed = primary_config.address != config.address ||
+                         primary_config.netmask != config.netmask ||
+                         primary_config.gateway != config.gateway;
+    primary_config = config;
+    primary_lease_started = hpet_counter_now();
     /* A renewed lease or DNS change does not alter existing TCP tuples.
      * Invalidate them only when the address or route actually moves. */
     if (route_changed) config_generation++;
@@ -712,17 +1094,33 @@ int net_set_config(const net_ipv4_config_t *user_config)
 int net_register_device(net_device_t *device)
 {
     if (!device || !device->send || !device->poll ||
-        !device->link_up || active_device)
+        !device->link_up || device_count == NET_INTERFACES_MAX)
         return -1;
-    if (irq_event_init(&net_event))
-        return -1;
-    net_event_ready = 1;
-    if (!irq_event_init(&tcp_event))
-        tcp_event_ready = 1;
-    if (!irq_event_init(&udp_event))
-        udp_event_ready = 1;
-    active_device = device;
-    net_ipv4_config_t config = config_snapshot(NULL);
+    if (!active_device) {
+        if (irq_event_init(&net_event))
+            return -1;
+        net_event_ready = 1;
+        if (!irq_event_init(&tcp_event))
+            tcp_event_ready = 1;
+        if (!irq_event_init(&udp_event))
+            udp_event_ready = 1;
+        active_device = device;
+    }
+    device->ifindex = ++device_count;
+    net_if_state_t *iface = &ifaces[device->ifindex - 1];
+    iface->device = device;
+    iface->generation = device->ifindex << 24 | 1U;
+    iface->previous_link = -1;
+    iface->link_state = device->link_up(device->context) != 0;
+    device->next = NULL;
+    if (!devices) devices = device;
+    else {
+        net_device_t *tail = devices;
+        while (tail->next) tail = tail->next;
+        tail->next = device;
+    }
+    net_ipv4_config_t config =
+        config_snapshot_if(device->ifindex, 0, NULL);
     wb_printf("[  NET  ] IPv4 %d.%d.%d.%d mask %d.%d.%d.%d gateway %d.%d.%d.%d MAC %x:%x:%x:%x:%x:%x\n",
               config.address >> 24, (config.address >> 16) & 255,
               (config.address >> 8) & 255, config.address & 255,
@@ -736,10 +1134,11 @@ int net_register_device(net_device_t *device)
 }
 
 static void ethernet_header(uint8_t *frame, const uint8_t *destination,
-                            uint16_t type)
+                            uint16_t type, uint32_t generation)
 {
+    net_device_t *device = device_from_generation(generation);
     memcpy(frame, destination, 6);
-    memcpy(frame + 6, active_device->mac, 6);
+    if (device) memcpy(frame + 6, device->mac, 6);
     put16(frame + 12, type);
 }
 
@@ -751,27 +1150,28 @@ static int send_arp(uint16_t operation, const uint8_t *destination,
 /* The socket's MAC is a fallback while an updated route is unresolved.
  * Recheck ARP at transmit time so route changes also affect control frames
  * built earlier under tcp_lock. The RX worker must never wait for ARP. */
-static void refresh_frame_route(uint8_t *frame, size_t length,
+static bool refresh_frame_route(uint8_t *frame, size_t length,
                                 uint32_t generation)
 {
     if (length < 14 + 20 || be16(frame + 12) != ETH_IPV4 ||
         (frame[0] & 1))
-        return;
+        return true;
     const uint8_t *ip = frame + 14;
     if ((ip[0] >> 4) != 4 || (ip[0] & 15U) < 5 ||
         length < 14U + (size_t)(ip[0] & 15U) * 4U)
-        return;
-    net_ipv4_config_t config = config_snapshot(NULL);
-    if (!config.address || be32(ip + 12) != config.address) return;
+        return false;
+    net_ipv4_config_t config =
+        config_snapshot_if(generation >> 24, be32(ip + 12), NULL);
+    if (!config.address || be32(ip + 12) != config.address) return false;
     uint32_t hop;
-    if (next_hop(&config, generation, be32(ip + 16), &hop)) return;
+    if (next_hop(&config, generation, be32(ip + 16), &hop)) return false;
     uint8_t mac[6];
     uint64_t now = hpet_counter_now();
     spin_lock(&state_lock);
-    bool found = generation == config_generation &&
-                 arp_lookup(hop, mac, now);
-    bool request = !found && generation == config_generation &&
-                   arp_request_due(hop, now);
+    bool found = iface_from_generation(generation) &&
+                 arp_lookup(hop, mac, now, generation);
+    bool request = !found && iface_from_generation(generation) &&
+                   arp_request_due(hop, now, generation);
     spin_unlock(&state_lock);
     if (found) {
         memcpy(frame, mac, sizeof(mac));
@@ -779,6 +1179,7 @@ static void refresh_frame_route(uint8_t *frame, size_t length,
         static const uint8_t broadcast[6] = {255,255,255,255,255,255};
         send_arp(1, broadcast, hop, NULL, &config, generation, true);
     }
+    return true;
 }
 
 /* Control frames are generated from both the RX worker and user syscalls.
@@ -787,19 +1188,22 @@ static void refresh_frame_route(uint8_t *frame, size_t length,
 static int send_control_frame(const uint8_t *frame, size_t length,
                               uint32_t generation)
 {
-    if (!net_event_ready || length > NET_ETH_FRAME_MAX) return -1;
+    uint32_t ifindex = generation >> 24;
+    if (!net_event_ready || !ifindex || ifindex > device_count ||
+        length > NET_ETH_FRAME_MAX) return -1;
     spin_lock(&control_lock);
-    if (control_count == NET_CONTROL_QUEUE_DEPTH) {
+    net_control_ring_t *queue = &control_queues[ifindex - 1];
+    if (queue->count == NET_CONTROL_QUEUE_DEPTH) {
         spin_unlock(&control_lock);
         return -1;
     }
-    net_control_frame_t *item = &control_queue[
-        (control_head + control_count) % NET_CONTROL_QUEUE_DEPTH];
+    net_control_frame_t *item = &queue->frames[
+        (queue->head + queue->count) % NET_CONTROL_QUEUE_DEPTH];
     memcpy(item->bytes, frame, length);
     item->length = length;
     item->generation = generation;
     item->queued_at = hpet_counter_now();
-    control_count++;
+    queue->count++;
     spin_unlock(&control_lock);
     irq_event_signal(&net_event);
     return 0;
@@ -807,37 +1211,41 @@ static int send_control_frame(const uint8_t *frame, size_t length,
 
 static void drain_control_frames(void)
 {
-    for (unsigned done = 0; done < NET_CONTROL_QUEUE_DEPTH; done++) {
-        uint8_t frame[NET_ETH_FRAME_MAX];
-        size_t length;
-        uint32_t generation;
-        uint64_t queued_at;
-        spin_lock(&control_lock);
-        if (!control_count) {
+    for (unsigned ifindex = 1; ifindex <= device_count; ifindex++) {
+        net_control_ring_t *queue = &control_queues[ifindex - 1];
+        for (unsigned done = 0; done < NET_CONTROL_QUEUE_DEPTH; done++) {
+            uint8_t frame[NET_ETH_FRAME_MAX];
+            size_t length;
+            uint32_t generation;
+            uint64_t queued_at;
+            spin_lock(&control_lock);
+            if (!queue->count) {
+                spin_unlock(&control_lock);
+                break;
+            }
+            net_control_frame_t *item = &queue->frames[queue->head];
+            length = item->length;
+            generation = item->generation;
+            queued_at = item->queued_at;
+            memcpy(frame, item->bytes, length);
             spin_unlock(&control_lock);
-            return;
-        }
-        net_control_frame_t *item = &control_queue[control_head];
-        length = item->length;
-        generation = item->generation;
-        queued_at = item->queued_at;
-        memcpy(frame, item->bytes, length);
-        spin_unlock(&control_lock);
 
-        uint32_t current_generation;
-        (void)config_snapshot(&current_generation);
-        bool stale = generation != current_generation ||
-            !active_device->link_up(active_device->context) ||
-            hpet_elapsed_ms(queued_at, hpet_counter_now()) >=
-                NET_CONTROL_QUEUE_LIFETIME_MS;
-        if (!stale) refresh_frame_route(frame, length, generation);
-        if (!stale && active_device->send(active_device->context,
-                                          frame, length))
-            return;
-        spin_lock(&control_lock);
-        control_head = (control_head + 1) % NET_CONTROL_QUEUE_DEPTH;
-        control_count--;
-        spin_unlock(&control_lock);
+            net_device_t *device = device_from_generation(generation);
+            bool stale = !device || !generation_valid(generation) ||
+                !device->link_up(device->context) ||
+                hpet_elapsed_ms(queued_at, hpet_counter_now()) >=
+                    NET_CONTROL_QUEUE_LIFETIME_MS;
+            if (!stale && !refresh_frame_route(frame, length, generation))
+                stale = true;
+            if (!stale && !firewall_allow_egress(device->ifindex, frame, length))
+                stale = true;
+            if (!stale && device->send(device->context, frame, length))
+                break;
+            spin_lock(&control_lock);
+            queue->head = (queue->head + 1) % NET_CONTROL_QUEUE_DEPTH;
+            queue->count--;
+            spin_unlock(&control_lock);
+        }
     }
 }
 
@@ -850,13 +1258,15 @@ static int send_data_frame(uint8_t *frame, size_t length,
 {
     uint64_t started = hpet_counter_now();
     for (;;) {
-        uint32_t current_generation;
-        (void)config_snapshot(&current_generation);
-        if (!active_device || current_generation != generation ||
-            !active_device->link_up(active_device->context))
+        net_device_t *device = device_from_generation(generation);
+        if (!device || !generation_valid(generation) ||
+            !device->link_up(device->context))
             return OS_ERR_UNAVAILABLE;
-        refresh_frame_route(frame, length, generation);
-        if (!active_device->send(active_device->context, frame, length))
+        if (!refresh_frame_route(frame, length, generation))
+            return OS_ERR_NET_UNREACH;
+        if (!firewall_allow_egress(device->ifindex, frame, length))
+            return OS_ERR_NOT_PERMITTED;
+        if (!device->send(device->context, frame, length))
             return 0;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= 20)
             return OS_ERR_AGAIN;
@@ -870,14 +1280,16 @@ static int send_arp(uint16_t operation, const uint8_t *destination,
                     bool queued)
 {
     uint8_t frame[60] = {0};
-    ethernet_header(frame, destination, ETH_ARP);
+    ethernet_header(frame, destination, ETH_ARP, generation);
     uint8_t *arp = frame + 14;
     put16(arp, 1);
     put16(arp + 2, ETH_IPV4);
     arp[4] = 6;
     arp[5] = 4;
     put16(arp + 6, operation);
-    memcpy(arp + 8, active_device->mac, 6);
+    net_device_t *device = device_from_generation(generation);
+    if (!device) return OS_ERR_UNAVAILABLE;
+    memcpy(arp + 8, device->mac, 6);
     put32(arp + 14, config->address);
     if (target_mac)
         memcpy(arp + 18, target_mac, 6);
@@ -890,14 +1302,17 @@ static int send_arp(uint16_t operation, const uint8_t *destination,
 /* R1 negative advice: a failed redirected gateway falls back to the
  * configured gateway. Otherwise revalidate the current next-hop MAC.
  * Keep the old Ethernet MAC in already-built TCP frames until ARP replies. */
-static void route_negative_advice(uint32_t destination, uint32_t generation)
+static void route_negative_advice(uint32_t destination,
+                                  uint32_t local_address,
+                                  uint32_t generation)
 {
-    uint32_t current_generation, hop;
-    net_ipv4_config_t config = config_snapshot(&current_generation);
-    if (current_generation != generation ||
-        next_hop(&config, generation, destination, &hop)) return;
+    route_choice_t base;
+    if (route_lookup(destination, local_address, generation >> 24, &base) ||
+        base.generation != generation) return;
+    net_ipv4_config_t config = base.source;
+    uint32_t hop = base.route.next_hop;
     spin_lock(&state_lock);
-    if (generation != config_generation) {
+    if (!iface_from_generation(generation)) {
         spin_unlock(&state_lock);
         return;
     }
@@ -905,14 +1320,13 @@ static void route_negative_advice(uint32_t destination, uint32_t generation)
                                                hpet_counter_now());
     if (redirect) {
         redirect->destination = 0;
-        hop = config.gateway;
     }
-    arp_entry_t *entry = arp_find(hop);
+    arp_entry_t *entry = arp_find(hop, generation);
     if (entry) {
         entry->valid = 0;
         entry->requested = 0;
     }
-    bool request = arp_request_due(hop, hpet_counter_now());
+    bool request = arp_request_due(hop, hpet_counter_now(), generation);
     spin_unlock(&state_lock);
     if (request) {
         static const uint8_t broadcast[6] = {255,255,255,255,255,255};
@@ -920,7 +1334,8 @@ static void route_negative_advice(uint32_t destination, uint32_t generation)
     }
 }
 
-static void receive_arp(const uint8_t *frame, size_t length)
+static void receive_arp(net_device_t *device, const uint8_t *frame,
+                        size_t length)
 {
     if (length < 42)
         return;
@@ -935,31 +1350,32 @@ static void receive_arp(const uint8_t *frame, size_t length)
     if ((operation != 1 && operation != 2) ||
         !mac_equal(arp + 8, frame + 6) || (arp[8] & 1) ||
         mac_equal(arp + 8, zero_mac) ||
-        (operation == 2 && !mac_equal(arp + 18, active_device->mac)))
+        (operation == 2 && !mac_equal(arp + 18, device->mac)))
         return;
-    if (!mac_equal(arp + 8, active_device->mac)) {
+    if (!mac_equal(arp + 8, device->mac)) {
         spin_lock(&state_lock);
-        if (probe.active &&
+        if (probe.active && probe.ifindex == device->ifindex &&
             (sender == probe.address ||
              (operation == 1 && sender == 0 && target == probe.address)))
             probe.conflict = 1;
         spin_unlock(&state_lock);
     }
     uint32_t generation;
-    net_ipv4_config_t config = config_snapshot(&generation);
+    net_ipv4_config_t config =
+        config_snapshot_if(device->ifindex, target, &generation);
     if (!on_link(&config, sender))
         return;
     spin_lock(&state_lock);
     /* A peer's announcement can update an existing mapping even when its
      * ARP target is itself. Do not populate new entries from unrelated
      * unsolicited traffic. */
-    if (config_generation == generation &&
-        (target == config.address || arp_find(sender))) {
-        arp_learn(sender, arp + 8, hpet_counter_now());
+    if (iface_from_generation(generation) &&
+        (target == config.address || arp_find(sender, generation))) {
+        arp_learn(sender, arp + 8, hpet_counter_now(), generation);
     }
     spin_unlock(&state_lock);
     if (operation == 1 && target == config.address &&
-        config_snapshot(NULL).address == config.address)
+        generation_valid(generation))
         send_arp(2, arp + 8, sender, arp + 8, &config, generation, true);
 }
 
@@ -969,11 +1385,12 @@ static int wait_probe(uint32_t wait_ms, uint32_t generation)
     for (;;) {
         spin_lock(&state_lock);
         bool conflict = probe.conflict;
-        bool changed = config_generation != generation;
+        bool changed = !iface_from_generation(generation);
         spin_unlock(&state_lock);
         if (conflict) return 1;
         if (changed) return OS_ERR_AGAIN;
-        if (!active_device->link_up(active_device->context))
+        net_device_t *device = device_from_generation(generation);
+        if (!device || !device->link_up(device->context))
             return OS_ERR_NET_UNREACH;
         if (hpet_elapsed_ms(started, hpet_counter_now()) >= wait_ms)
             return 0;
@@ -981,23 +1398,27 @@ static int wait_probe(uint32_t wait_ms, uint32_t generation)
     }
 }
 
-int net_probe_address(uint32_t address, uint32_t netmask)
+int net_probe_address_if(uint32_t ifindex, uint32_t address,
+                          uint32_t netmask)
 {
     if (!address || valid_config(address, netmask, 0))
         return OS_ERR_INVALID;
-    if (!active_device) return OS_ERR_UNAVAILABLE;
-    if (!active_device->link_up(active_device->context))
+    if (!ifindex || ifindex > device_count)
+        return OS_ERR_UNAVAILABLE;
+    net_device_t *device = ifaces[ifindex - 1].device;
+    if (!device || !device->link_up(device->context))
         return OS_ERR_NET_UNREACH;
     uint32_t generation;
-    (void)config_snapshot(&generation);
+    (void)config_snapshot_if(ifindex, 0, &generation);
     spin_lock(&state_lock);
-    if (probe.active || config_generation != generation) {
+    if (probe.active || !iface_from_generation(generation)) {
         spin_unlock(&state_lock);
         return NET_PROBE_BUSY;
     }
     probe.active = 1;
     probe.conflict = 0;
     probe.address = address;
+    probe.ifindex = ifindex;
     spin_unlock(&state_lock);
 
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
@@ -1021,17 +1442,32 @@ int net_probe_address(uint32_t address, uint32_t netmask)
     return result;
 }
 
+int net_probe_address(uint32_t address, uint32_t netmask)
+{
+    return net_probe_address_if(1, address, netmask);
+}
+
 /* Called with udp_lock held. A unicast flow stays on one socket in a reuse
  * group; queue overflow drops that datagram instead of moving the flow. */
-static udp_socket_t *udp_unicast_socket(uint16_t port, uint32_t hash)
+static bool udp_matches(const udp_socket_t *sock, uint16_t port,
+                        uint32_t ifindex, uint32_t destination)
+{
+    return sock && sock->port == port &&
+           (!sock->bound_ifindex || sock->bound_ifindex == ifindex) &&
+           (!sock->bound_address || sock->bound_address == destination);
+}
+
+static udp_socket_t *udp_unicast_socket(uint16_t port, uint32_t hash,
+                                        uint32_t ifindex,
+                                        uint32_t destination)
 {
     unsigned count = 0;
     for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++)
-        if (udp_sockets[i] && udp_sockets[i]->port == port) count++;
+        if (udp_matches(udp_sockets[i], port, ifindex, destination)) count++;
     if (!count) return NULL;
     unsigned selected = hash % count;
     for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++)
-        if (udp_sockets[i] && udp_sockets[i]->port == port &&
+        if (udp_matches(udp_sockets[i], port, ifindex, destination) &&
             !selected--) return udp_sockets[i];
     return NULL;
 }
@@ -1045,7 +1481,8 @@ typedef enum udp_delivery_result {
 
 static udp_delivery_result_t receive_udp(const uint8_t *ip,
                                          size_t header_bytes, size_t total,
-                                         bool broadcast)
+                                         bool broadcast, uint32_t ifindex,
+                                         uint32_t generation)
 {
     const uint8_t *udp = ip + header_bytes;
     size_t available = total - header_bytes;
@@ -1069,12 +1506,13 @@ static udp_delivery_result_t receive_udp(const uint8_t *ip,
     if (broadcast) {
         for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
             udp_socket_t *sock = udp_sockets[i];
-            if (!sock || sock->port != port) continue;
+            if (!udp_matches(sock, port, ifindex, be32(ip + 16))) continue;
             listening = true;
             if (sock->count < UDP_QUEUE_DEPTH) space = true;
         }
     } else {
-        udp_socket_t *sock = udp_unicast_socket(port, hash);
+        udp_socket_t *sock = udp_unicast_socket(port, hash, ifindex,
+                                                be32(ip + 16));
         listening = sock != NULL;
         space = sock && sock->count < UDP_QUEUE_DEPTH;
     }
@@ -1087,6 +1525,7 @@ static udp_delivery_result_t receive_udp(const uint8_t *ip,
     packet->source.ip = source_ip;
     packet->source.port = be16(udp);
     packet->source.reserved = 0;
+    packet->generation = generation;
     packet->length = length - 8;
     memcpy(packet->data, udp + 8, packet->length);
     atomic_set(&packet->refs, 0);
@@ -1095,7 +1534,7 @@ static udp_delivery_result_t receive_udp(const uint8_t *ip,
     if (broadcast) {
         for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
             udp_socket_t *sock = udp_sockets[i];
-            if (!sock || sock->port != port ||
+            if (!udp_matches(sock, port, ifindex, be32(ip + 16)) ||
                 sock->count == UDP_QUEUE_DEPTH) continue;
             atomic_inc(&packet->refs);
             sock->queue[(sock->head + sock->count) % UDP_QUEUE_DEPTH] = packet;
@@ -1103,7 +1542,8 @@ static udp_delivery_result_t receive_udp(const uint8_t *ip,
             queued = true;
         }
     } else {
-        udp_socket_t *sock = udp_unicast_socket(port, hash);
+        udp_socket_t *sock = udp_unicast_socket(port, hash, ifindex,
+                                                be32(ip + 16));
         if (sock && sock->count < UDP_QUEUE_DEPTH) {
             atomic_inc(&packet->refs);
             sock->queue[(sock->head + sock->count) % UDP_QUEUE_DEPTH] = packet;
@@ -1142,7 +1582,7 @@ static size_t tcp_frame(uint8_t *frame, const tcp_socket_t *sock,
     size_t options = (flags & TCP_SYN) ?
         4 + (offer_scale ? 3 : 0) + (offer_sack ? 2 : 0) : 0;
     size_t tcp_header = 20 + ((options + 3) & ~3U);
-    ethernet_header(frame, sock->remote_mac, ETH_IPV4);
+    ethernet_header(frame, sock->remote_mac, ETH_IPV4, sock->generation);
     uint8_t *ip = frame + 14;
     memset(ip, 0, 20 + tcp_header);
     ip[0] = 0x45;
@@ -1626,10 +2066,11 @@ static void udp_lower_path_mtu_locked(uint32_t destination,
  * path or answer a received reset with another reset. */
 static size_t tcp_refuse_segment(uint8_t *frame, const uint8_t *ip,
                                  const uint8_t *incoming_tcp,
-                                 size_t incoming_header, size_t incoming_bytes)
+                                 size_t incoming_header, size_t incoming_bytes,
+                                 uint32_t generation)
 {
     uint32_t source_ip = be32(ip + 12), local_ip = be32(ip + 16);
-    ethernet_header(frame, ip - 8, ETH_IPV4);
+    ethernet_header(frame, ip - 8, ETH_IPV4, generation);
     uint8_t *out_ip = frame + 14;
     memset(out_ip, 0, 40);
     out_ip[0] = 0x45;
@@ -1768,7 +2209,8 @@ static tcp_time_wait_t *tcp_time_wait_find(uint32_t local_ip,
 static size_t tcp_record_reply(uint8_t *frame, const uint8_t *incoming_ip,
                                const tcp_time_wait_t *entry, uint8_t flags)
 {
-    ethernet_header(frame, incoming_ip - 8, ETH_IPV4);
+    ethernet_header(frame, incoming_ip - 8, ETH_IPV4,
+                    entry->generation);
     uint8_t *ip = frame + 14;
     memset(ip, 0, 40);
     ip[0] = 0x45;
@@ -1812,9 +2254,14 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
     tcp_socket_t *sock = NULL, *listener = NULL;
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
         tcp_socket_t *candidate = tcp_sockets[i];
-        if (!candidate || candidate->generation != generation ||
-            candidate->local_ip != local_ip ||
-            candidate->local_port != local_port) continue;
+        if (!candidate || candidate->local_port != local_port) continue;
+        if (candidate->state == TCP_LISTEN) {
+            if ((candidate->generation &&
+                 candidate->generation != generation) ||
+                (candidate->local_ip && candidate->local_ip != local_ip))
+                continue;
+        } else if (candidate->generation != generation ||
+                   candidate->local_ip != local_ip) continue;
         if (candidate->state == TCP_LISTEN) {
             listener = candidate;
             for (unsigned j = 0; j < TCP_LISTEN_BACKLOG; j++) {
@@ -1824,6 +2271,8 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                                     hpet_counter_now()) >= TCP_SYN_FAILURE_MS)
                     pending->state = TCP_CLOSED;
                 if (pending && pending->state != TCP_CLOSED &&
+                    pending->generation == generation &&
+                    pending->local_ip == local_ip &&
                     pending->remote_ip == source_ip &&
                     pending->remote_port == source_port) {
                     sock = pending;
@@ -1934,7 +2383,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
                                     TCP_SYN | TCP_ACK, NULL, 0);
         } else if (!listener && !(ip[-14] & 1))
             reply_bytes = tcp_refuse_segment(reply, ip, tcp,
-                                              tcp_header, bytes);
+                                              tcp_header, bytes, generation);
         goto tcp_received;
     }
     if (!sock || sock->state == TCP_CLOSED) {
@@ -1942,7 +2391,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         if (!(flags & TCP_RST) && !(ip[-14] & 1) &&
             (sock || !listener || (flags & TCP_ACK)))
             reply_bytes = tcp_refuse_segment(reply, ip, tcp,
-                                              tcp_header, bytes);
+                                              tcp_header, bytes, generation);
         goto tcp_received;
     }
     if (sock->state == TCP_SYN_RECEIVED) {
@@ -1963,7 +2412,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         if ((flags & TCP_ACK) && !(flags & (TCP_SYN | TCP_RST)) &&
             seq == sock->rcv_nxt && ack != sock->snd_nxt) {
             reply_bytes = tcp_refuse_segment(reply, ip, tcp,
-                                              tcp_header, bytes);
+                                              tcp_header, bytes, generation);
             goto tcp_received;
         }
         if (!(flags & TCP_ACK) || (flags & TCP_SYN) ||
@@ -1995,7 +2444,7 @@ static void receive_tcp(const uint8_t *ip, size_t header_bytes, size_t total,
         if ((flags & TCP_ACK) && ack != sock->snd_nxt) {
             if (!(flags & TCP_RST))
                 reply_bytes = tcp_refuse_segment(reply, ip, tcp,
-                                                  tcp_header, bytes);
+                                                  tcp_header, bytes, generation);
             goto tcp_received;
         }
         if ((flags & TCP_RST) && (flags & TCP_ACK) &&
@@ -2210,7 +2659,7 @@ static void send_icmp_error(const uint8_t *frame, size_t ip_header,
     if (!config->address || (frame[0] & 1)) return;
     uint64_t now = hpet_counter_now();
     spin_lock(&state_lock);
-    bool allowed = config_generation == generation &&
+    bool allowed = iface_from_generation(generation) &&
         (!icmp_error_sent ||
          hpet_elapsed_ms(last_icmp_error, now) >= ICMP_ERROR_INTERVAL_MS);
     if (allowed) {
@@ -2226,7 +2675,7 @@ static void send_icmp_error(const uint8_t *frame, size_t ip_header,
     if (quote > 8) quote = 8;
     quote += ip_header;
     uint8_t reply[14 + 20 + 8 + 60 + 8] = {0};
-    ethernet_header(reply, frame + 6, ETH_IPV4);
+    ethernet_header(reply, frame + 6, ETH_IPV4, generation);
     uint8_t *ip = reply + 14;
     ip[0] = 0x45;
     put16(ip + 2, 20 + 8 + quote);
@@ -2418,7 +2867,7 @@ static void receive_icmp_redirect(const uint8_t *icmp, size_t icmp_bytes,
                                   const net_ipv4_config_t *config,
                                   uint32_t generation)
 {
-    if (icmp[1] > 3 || icmp_bytes < 8 + 20 + 8 || !config->gateway)
+    if (icmp[1] > 3 || icmp_bytes < 8 + 20 + 8)
         return;
     const uint8_t *original = icmp + 8;
     size_t quoted = icmp_bytes - 8;
@@ -2436,23 +2885,27 @@ static void receive_icmp_redirect(const uint8_t *icmp, size_t icmp_bytes,
             (config->address & config->netmask) ||
         !on_link(config, gateway))
         return;
+    route_choice_t base;
+    if (route_lookup(destination, config->address, generation >> 24,
+                     &base) || base.generation != generation ||
+        !base.route.gateway) return;
 
     uint64_t now = hpet_counter_now();
     spin_lock(&state_lock);
-    if (generation != config_generation) {
+    if (!iface_from_generation(generation)) {
         spin_unlock(&state_lock);
         return;
     }
     redirect_route_t *route = redirect_find(destination, generation, now);
-    uint32_t first_hop = route ? route->gateway : config->gateway;
+    uint32_t first_hop = route ? route->gateway : base.route.gateway;
     if (source != first_hop) {
         spin_unlock(&state_lock);
         return;
     }
     uint8_t known_mac[6];
     bool request_arp = gateway != first_hop &&
-                       !arp_lookup(gateway, known_mac, now) &&
-                       arp_request_due(gateway, now);
+                       !arp_lookup(gateway, known_mac, now, generation) &&
+                       arp_request_due(gateway, now, generation);
     if (!route) {
         route = &redirect_routes[0];
         for (unsigned i = 0; i < REDIRECT_ROUTES; i++) {
@@ -2485,8 +2938,9 @@ static void report_fragment_timeout(const uint8_t *first_fragment,
                                      uint32_t generation)
 {
     uint32_t current_generation;
-    net_ipv4_config_t config = config_snapshot(&current_generation);
     const uint8_t *ip = first_fragment + 14;
+    net_ipv4_config_t config = config_snapshot_if(
+        generation >> 24, be32(ip + 16), &current_generation);
     if (current_generation == generation &&
         config.address == be32(ip + 16))
         send_icmp_error(first_fragment, (ip[0] & 15U) * 4U,
@@ -2517,7 +2971,8 @@ static bool accept_ipv4_options(const uint8_t *ip, size_t header_bytes)
     return true;
 }
 
-static void receive_ipv4(const uint8_t *frame, size_t length)
+static void receive_ipv4(net_device_t *device, const uint8_t *frame,
+                         size_t length)
 {
     if (length < 14 + 20)
         return;
@@ -2531,7 +2986,8 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     uint32_t source = be32(ip + 12);
     uint32_t destination = be32(ip + 16);
     uint32_t generation;
-    net_ipv4_config_t config = config_snapshot(&generation);
+    net_ipv4_config_t config =
+        config_snapshot_if(device->ifindex, destination, &generation);
     /* A peer on our subnet cannot use its network/broadcast address or
      * impersonate our own address as an IPv4 source. Reject before storing
      * fragments or delivering anything to a transport socket. */
@@ -2545,6 +3001,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         ((fragment & 0x4000) && (fragment & 0x3fff)) ||
         !unicast_ip(source))
         return;
+    if (!firewall_allow_ingress(device->ifindex, ip, total)) return;
     if (fragment & 0x3fff) {
         bool local = config.address && destination == config.address;
         bool possible_udp = ip[9] == IP_UDP &&
@@ -2553,7 +3010,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         if (!local && !possible_udp) return;
         ipv4_reassembled_t complete;
         if (ipv4_frag_push(frame, length, generation, &complete)) {
-            receive_ipv4(complete.frame, complete.length);
+            receive_ipv4(device, complete.frame, complete.length);
             ipv4_frag_release(complete.slot);
         }
         return;
@@ -2570,7 +3027,8 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         !udp_broadcast && !preconfigured_dhcp)
         return;
     if (ip[9] == IP_UDP) {
-        if (receive_udp(ip, header_bytes, total, udp_broadcast) ==
+        if (receive_udp(ip, header_bytes, total, udp_broadcast,
+                        device->ifindex, generation) ==
                 UDP_DELIVERY_UNBOUND &&
             destination == config.address)
             send_icmp_error(frame, header_bytes, total,
@@ -2605,7 +3063,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     if (icmp[1] != 0) return;
     if (icmp[0] == ICMP_ECHO_REPLY) {
         spin_lock(&state_lock);
-        if (echo.active && echo.generation == config_generation &&
+        if (echo.active && echo.generation == generation &&
             icmp_bytes == 16 &&
             memcmp(icmp + 8, "osx64net", 8) == 0 &&
             source == echo.destination &&
@@ -2620,7 +3078,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
         return;
     uint8_t reply[14 + 20 + 1472];
     size_t reply_bytes = 14 + 20 + icmp_bytes;
-    ethernet_header(reply, frame + 6, ETH_IPV4);
+    ethernet_header(reply, frame + 6, ETH_IPV4, generation);
     uint8_t *out_ip = reply + 14;
     memset(out_ip, 0, 20);
     out_ip[0] = 0x45;
@@ -2636,9 +3094,7 @@ static void receive_ipv4(const uint8_t *frame, size_t length)
     out_icmp[0] = ICMP_ECHO_REPLY;
     put16(out_icmp + 2, 0);
     put16(out_icmp + 2, checksum(out_icmp, icmp_bytes));
-    uint32_t now_generation;
-    (void)config_snapshot(&now_generation);
-    if (now_generation == generation)
+    if (generation_valid(generation))
         send_control_frame(reply, reply_bytes, generation);
 }
 
@@ -2675,11 +3131,16 @@ static udp_socket_t *udp_fd_socket(int fd)
     return file && file->file_ops == &udp_file_ops ? file->private_data : NULL;
 }
 
-int net_udp_open_ex(uint16_t port, uint32_t flags)
+int net_udp_open_bound(uint16_t port, uint32_t flags,
+                       uint32_t ifindex, uint32_t local_address)
 {
     if ((flags & ~UDP_OPEN_REUSE) || (!port && flags))
         return OS_ERR_INVALID;
     if (!active_device) return OS_ERR_UNAVAILABLE;
+    if ((ifindex && ifindex > device_count) ||
+        (local_address && (!ifindex ||
+                           !address_owned(ifindex, local_address))))
+        return OS_ERR_INVALID;
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
@@ -2709,10 +3170,16 @@ int net_udp_open_ex(uint16_t port, uint32_t flags)
         }
     }
     bool conflict = !port;
-    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++)
-        if (udp_sockets[i] && udp_sockets[i]->port == port &&
-            (!(flags & UDP_OPEN_REUSE) || !udp_sockets[i]->reuse))
+    for (unsigned i = 0; i < UDP_SOCKETS_MAX; i++) {
+        udp_socket_t *other = udp_sockets[i];
+        if (!other || other->port != port) continue;
+        bool overlaps = (!ifindex || !other->bound_ifindex ||
+                         ifindex == other->bound_ifindex) &&
+                        (!local_address || !other->bound_address ||
+                         local_address == other->bound_address);
+        if (overlaps && (!(flags & UDP_OPEN_REUSE) || !other->reuse))
             conflict = true;
+    }
     if (slot < 0 || conflict) {
         spin_unlock(&udp_lock);
         kfree(sock);
@@ -2721,6 +3188,8 @@ int net_udp_open_ex(uint16_t port, uint32_t flags)
     }
     sock->port = port;
     sock->reuse = (flags & UDP_OPEN_REUSE) != 0;
+    sock->bound_ifindex = ifindex;
+    sock->bound_address = local_address;
     udp_sockets[slot] = sock;
     spin_unlock(&udp_lock);
     file->file_ops = &udp_file_ops;
@@ -2733,6 +3202,11 @@ int net_udp_open_ex(uint16_t port, uint32_t flags)
     return fd;
 }
 
+int net_udp_open_ex(uint16_t port, uint32_t flags)
+{
+    return net_udp_open_bound(port, flags, 0, 0);
+}
+
 int net_udp_open(uint16_t port)
 {
     return net_udp_open_ex(port, 0);
@@ -2743,7 +3217,8 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
                        uint32_t generation, uint64_t call_started,
                        uint32_t timeout_ms)
 {
-    if (!active_device || !active_device->link_up(active_device->context))
+    net_device_t *device = device_from_generation(generation);
+    if (!device || !device->link_up(device->context))
         return OS_ERR_UNAVAILABLE;
     if (!on_link(config, destination)) return OS_ERR_NET_UNREACH;
     static const uint8_t broadcast[6] = {255,255,255,255,255,255};
@@ -2753,11 +3228,11 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
             hpet_elapsed_ms(call_started, now) >= timeout_ms)
             return NET_ERR_TIMEOUT;
         spin_lock(&state_lock);
-        bool found = config_generation == generation &&
-                     arp_lookup(destination, mac, now);
-        bool changed = config_generation != generation;
+        bool found = iface_from_generation(generation) &&
+                     arp_lookup(destination, mac, now, generation);
+        bool changed = !iface_from_generation(generation);
         bool request = !found && !changed &&
-                       arp_request_due(destination, now);
+                       arp_request_due(destination, now, generation);
         spin_unlock(&state_lock);
         if (changed) return OS_ERR_UNAVAILABLE;
         if (found) return 0;
@@ -2774,11 +3249,11 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
                 hpet_elapsed_ms(call_started, current) >= timeout_ms)
                 return NET_ERR_TIMEOUT;
             spin_lock(&state_lock);
-            found = config_generation == generation &&
-                    arp_lookup(destination, mac, current);
-            changed = config_generation != generation;
+            found = iface_from_generation(generation) &&
+                    arp_lookup(destination, mac, current, generation);
+            changed = !iface_from_generation(generation);
             spin_unlock(&state_lock);
-            if (changed || !active_device->link_up(active_device->context))
+            if (changed || !device->link_up(device->context))
                 return OS_ERR_UNAVAILABLE;
             if (found) return 0;
             sys_yield();
@@ -2788,8 +3263,8 @@ static int resolve_mac(uint32_t destination, uint8_t mac[6],
         hpet_elapsed_ms(call_started, hpet_counter_now()) >= timeout_ms)
         return NET_ERR_TIMEOUT;
     spin_lock(&state_lock);
-    bool found = config_generation == generation &&
-                 arp_lookup(destination, mac, hpet_counter_now());
+    bool found = iface_from_generation(generation) &&
+                 arp_lookup(destination, mac, hpet_counter_now(), generation);
     spin_unlock(&state_lock);
     return found ? 0 : OS_ERR_TIMEOUT;
 }
@@ -2806,20 +3281,35 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         !user_buffer_accessible(task->cr3, user_data, length, false))
         return OS_ERR_BAD_ADDRESS;
     udp_peer_t peer = *user_peer;
-    uint32_t generation;
-    net_ipv4_config_t config = config_snapshot(&generation);
+    uint32_t generation = 0, hop = 0;
+    net_ipv4_config_t config = {0};
     bool dhcp_broadcast = sock->port == 68 && peer.port == 67 &&
                           peer.ip == 0xffffffffU;
-    bool broadcast = local_broadcast(&config, peer.ip);
+    bool broadcast = peer.ip == 0xffffffffU;
     if (peer.reserved &&
         (!dhcp_broadcast || peer.reserved != UDP_SEND_SOURCE_ZERO))
         return OS_ERR_INVALID;
     if (!peer.port) return OS_ERR_INVALID;
+    if (broadcast) {
+        uint32_t ifindex = sock->bound_ifindex ? sock->bound_ifindex :
+                           device_count == 1 ? 1 : 0;
+        if (!ifindex) return OS_ERR_INVALID;
+        config = config_snapshot_if(ifindex, sock->bound_address,
+                                    &generation);
+        if (sock->bound_address && config.address != sock->bound_address)
+            return OS_ERR_UNAVAILABLE;
+    } else {
+        route_choice_t route;
+        if (route_lookup(peer.ip, sock->bound_address,
+                         sock->bound_ifindex, &route))
+            return OS_ERR_NET_UNREACH;
+        config = route.source;
+        generation = route.generation;
+        hop = route.route.next_hop;
+        broadcast = local_broadcast(&config, peer.ip);
+    }
     if (broadcast && !config.address && !dhcp_broadcast)
         return OS_ERR_UNAVAILABLE;
-    uint32_t hop;
-    if (!broadcast && next_hop(&config, generation, peer.ip, &hop))
-        return OS_ERR_NET_UNREACH;
     /* INIT uses 0.0.0.0, but REBINDING broadcasts from the leased address. */
     uint32_t source_ip = dhcp_broadcast && peer.reserved ? 0 : config.address;
     size_t udp_length = 8 + length;
@@ -2846,9 +3336,7 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
             return result;
         }
     }
-    uint32_t now_generation;
-    (void)config_snapshot(&now_generation);
-    if (now_generation != generation) {
+    if (!generation_valid(generation)) {
         kfree(udp);
         return OS_ERR_UNAVAILABLE;
     }
@@ -2879,7 +3367,7 @@ int net_udp_sendto(int fd, const udp_peer_t *user_peer,
         if (piece > fragment_bytes) piece = fragment_bytes;
         uint8_t frame[NET_ETH_FRAME_MAX] = {0};
         uint8_t *ip = frame + 14;
-        ethernet_header(frame, mac, ETH_IPV4);
+        ethernet_header(frame, mac, ETH_IPV4, generation);
         ip[0] = 0x45;
         put16(ip + 2, 20 + piece);
         put16(ip + 4, ip_id);
@@ -2913,13 +3401,11 @@ int net_udp_path_mtu(uint32_t destination)
 {
     if (!active_device) return OS_ERR_UNAVAILABLE;
     if (!unicast_ip(destination)) return OS_ERR_INVALID;
-    uint32_t generation, hop;
-    net_ipv4_config_t config = config_snapshot(&generation);
-    if (!config.address) return OS_ERR_UNAVAILABLE;
-    if (next_hop(&config, generation, destination, &hop))
+    route_choice_t route;
+    if (route_lookup(destination, 0, 0, &route))
         return OS_ERR_NET_UNREACH;
     spin_lock(&udp_lock);
-    uint16_t mtu = udp_path_mtu_locked(destination, generation,
+    uint16_t mtu = udp_path_mtu_locked(destination, route.generation,
                                        hpet_counter_now());
     spin_unlock(&udp_lock);
     return mtu;
@@ -2961,6 +3447,10 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
         }
         spin_unlock(&udp_lock);
         if (packet) {
+            if (!generation_valid(packet->generation)) {
+                if (atomic_dec_and_test(&packet->refs)) kfree(packet);
+                continue;
+            }
             int received = packet->length;
             if ((size_t)received > capacity) {
                 /* The data is discarded, but callers still need the peer
@@ -3041,33 +3531,32 @@ static int tcp_release(inode_t *inode, file_t *file)
     uint8_t pending_frames[TCP_LISTEN_BACKLOG][14 + 20 + 20];
     size_t pending_bytes[TCP_LISTEN_BACKLOG] = {0};
     uint8_t *tx_data = NULL;
-    uint32_t current_generation;
-    (void)config_snapshot(&current_generation);
+    bool current_generation = generation_valid(sock->generation);
     spin_lock(&tcp_lock);
     bool unread = tcp_unread_data(sock);
     bool compact = sock->graceful_close && sock->active_closer &&
         sock->fin_acked &&
         !sock->peer_fin && !unread && sock->state == TCP_FIN_WAIT &&
-        current_generation == sock->generation;
+        current_generation;
     /* Drop the large receive ring and keep only what a late peer FIN needs. */
     if (compact) tcp_fin_wait2_store(sock);
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
         if (tcp_sockets[i] == sock) tcp_sockets[i] = NULL;
     if (sock->active_closer && sock->fin_acked && sock->peer_fin && !unread &&
-        current_generation == sock->generation)
+        current_generation)
         tcp_time_wait_store(sock);
     if (sock->state == TCP_LISTEN) {
         for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++) {
             pending[i] = sock->pending[i];
             sock->pending[i] = NULL;
-            if (pending[i] && current_generation == pending[i]->generation &&
+            if (pending[i] &&
                 (pending[i]->state == TCP_SYN_RECEIVED ||
                  pending[i]->state == TCP_ESTABLISHED ||
                  pending[i]->state == TCP_CLOSE_WAIT))
                 pending_bytes[i] = tcp_frame(pending_frames[i], pending[i],
                     pending[i]->snd_nxt, TCP_RST | TCP_ACK, NULL, 0);
         }
-    } else if (!compact && current_generation == sock->generation &&
+    } else if (!compact && current_generation &&
         (unread || !(sock->fin_acked && sock->peer_fin)) &&
         (sock->state != TCP_CLOSED ||
          (sock->rcv_nxt && !sock->reset)))
@@ -3091,11 +3580,11 @@ static int tcp_release(inode_t *inode, file_t *file)
         if (!busy) break;
         tcp_wait_for_change(&seen);
     }
-    if (bytes) send_control_frame(frame, bytes, current_generation);
+    if (bytes) send_control_frame(frame, bytes, sock->generation);
     for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++)
         if (pending_bytes[i])
             send_control_frame(pending_frames[i], pending_bytes[i],
-                               current_generation);
+                               pending[i]->generation);
     if (tx_data) kfree(tx_data);
     for (unsigned i = 0; i < TCP_LISTEN_BACKLOG; i++)
         if (pending[i]) kfree(pending[i]);
@@ -3116,15 +3605,21 @@ static int tcp_closed_error(const tcp_socket_t *sock)
     return OS_ERR_UNCLASSIFIED;
 }
 
-int net_tcp_listen(uint16_t port)
+int net_tcp_listen_bound(uint16_t port, uint32_t local_address)
 {
     if (!port) return OS_ERR_INVALID;
     if (!active_device) return OS_ERR_UNAVAILABLE;
-    if (!active_device->link_up(active_device->context))
-        return OS_ERR_NET_UNREACH;
-    uint32_t generation;
-    net_ipv4_config_t config = config_snapshot(&generation);
-    if (!config.address) return OS_ERR_NET_UNREACH;
+    uint32_t generation = 0;
+    if (local_address) {
+        bool found = false;
+        for (unsigned i = 1; i <= device_count; i++)
+            if (address_owned(i, local_address)) {
+                generation = ifaces[i - 1].generation;
+                found = true;
+                break;
+            }
+        if (!found) return OS_ERR_INVALID;
+    }
     pcb_t *task = get_current();
     int fd = -1;
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
@@ -3137,7 +3632,11 @@ int net_tcp_listen(uint16_t port)
     bool available = false, already_bound = false;
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
         if (!tcp_sockets[i]) available = true;
-        else if (tcp_sockets[i]->local_port == port) already_bound = true;
+        else if (tcp_sockets[i]->state == TCP_LISTEN &&
+                 tcp_sockets[i]->local_port == port &&
+                 (!local_address || !tcp_sockets[i]->local_ip ||
+                  tcp_sockets[i]->local_ip == local_address))
+            already_bound = true;
     }
     spin_unlock(&tcp_lock);
     if (!available || already_bound)
@@ -3162,7 +3661,7 @@ int net_tcp_listen(uint16_t port)
         memset(listener->pending[i], 0, sizeof(tcp_socket_t));
         listener->pending[i]->state = TCP_CLOSED;
     }
-    listener->local_ip = config.address;
+    listener->local_ip = local_address;
     listener->local_port = port;
     listener->generation = generation;
     listener->state = TCP_LISTEN;
@@ -3171,7 +3670,10 @@ int net_tcp_listen(uint16_t port)
     bool occupied = false;
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
         if (!tcp_sockets[i] && slot < 0) slot = i;
-        if (tcp_sockets[i] && tcp_sockets[i]->local_port == port)
+        if (tcp_sockets[i] && tcp_sockets[i]->state == TCP_LISTEN &&
+            tcp_sockets[i]->local_port == port &&
+            (!local_address || !tcp_sockets[i]->local_ip ||
+             tcp_sockets[i]->local_ip == local_address))
             occupied = true;
     }
     if (slot < 0 || occupied) {
@@ -3194,6 +3696,11 @@ int net_tcp_listen(uint16_t port)
     return fd;
 }
 
+int net_tcp_listen(uint16_t port)
+{
+    return net_tcp_listen_bound(port, 0);
+}
+
 int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
@@ -3210,10 +3717,8 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     for (;;) {
-        uint32_t generation;
-        (void)config_snapshot(&generation);
-        if (generation != listener->generation ||
-            !active_device->link_up(active_device->context))
+        if (listener->generation &&
+            !generation_valid(listener->generation))
             return OS_ERR_NET_UNREACH;
         spin_lock(&tcp_lock);
         bool listening = listener->state == TCP_LISTEN;
@@ -3371,7 +3876,8 @@ int net_tcp_get_status(int fd, net_tcp_status_t *user_status)
     return 0;
 }
 
-int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
+int net_tcp_connect_bound(const udp_peer_t *user_peer,
+                           uint32_t local_address, uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
     task->last_connect_error_valid = 0;
@@ -3383,10 +3889,12 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     udp_peer_t peer = *user_peer;
     uint64_t started = hpet_counter_now();
     if (!peer.port || peer.reserved) return OS_ERR_INVALID;
-    uint32_t generation, hop;
-    net_ipv4_config_t config = config_snapshot(&generation);
-    if (next_hop(&config, generation, peer.ip, &hop))
+    route_choice_t route;
+    if (route_lookup(peer.ip, local_address, 0, &route))
         return OS_ERR_NET_UNREACH;
+    net_ipv4_config_t config = route.source;
+    uint32_t generation = route.generation;
+    uint32_t hop = route.route.next_hop;
     uint8_t mac[6];
     int arp_result = resolve_mac(hop, mac, &config, generation,
                                  started, timeout_ms);
@@ -3419,8 +3927,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     sock->rtt_seq = sock->snd_nxt;
     sock->rtt_sent_at = hpet_counter_now();
     sock->rtt_pending = 1;
-    uint32_t current_generation;
-    (void)config_snapshot(&current_generation);
+    bool current_generation = generation_valid(generation);
     spin_lock(&tcp_lock);
     int slot = -1;
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++)
@@ -3441,11 +3948,11 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         if (!used) { sock->local_port = candidate; break; }
     }
     if (slot < 0 || !sock->local_port ||
-        current_generation != generation) {
+        !current_generation) {
         spin_unlock(&tcp_lock);
         kfree(sock);
         kfree(file);
-        if (current_generation != generation) return OS_ERR_UNAVAILABLE;
+        if (!current_generation) return OS_ERR_UNAVAILABLE;
         return slot < 0 ? OS_ERR_TOO_MANY_FILES : OS_ERR_ADDR_IN_USE;
     }
     tcp_sockets[slot] = sock;
@@ -3465,8 +3972,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
     bool retransmitted = false;
     int failure = NET_ERR_TIMEOUT;
     for (;;) {
-        uint32_t current_generation;
-        (void)config_snapshot(&current_generation);
+        bool current_generation = generation_valid(generation);
         spin_lock(&tcp_lock);
         tcp_state_t before_send = sock->state;
         bool icmp_failed = sock->icmp_hard;
@@ -3487,7 +3993,7 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
         if ((timeout_ms != NET_TIMEOUT_INFINITE && elapsed >= timeout_ms) ||
             elapsed >= TCP_SYN_FAILURE_MS)
             break;
-        if (current_generation != generation) {
+        if (!current_generation) {
             failure = OS_ERR_UNAVAILABLE;
             break;
         }
@@ -3553,7 +4059,8 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
             retransmitted = true;
         }
         spin_unlock(&tcp_lock);
-        if (advise) route_negative_advice(peer.ip, generation);
+        if (advise)
+            route_negative_advice(peer.ip, config.address, generation);
     }
 failed:
     if (failure == NET_ERR_ICMP) {
@@ -3564,6 +4071,11 @@ failed:
     }
     sys_close(fd);
     return failure;
+}
+
+int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
+{
+    return net_tcp_connect_bound(user_peer, 0, timeout_ms);
 }
 
 /* The range is already reserved in snd_nxt. Retransmissions start at the
@@ -3761,9 +4273,11 @@ static int tcp_tx_step(tcp_socket_t *sock, bool *space_freed)
         if (advise && sock->r1_warnings != UINT32_MAX)
             sock->r1_warnings++;
         uint32_t destination = sock->remote_ip;
+        uint32_t local_address = sock->local_ip;
         uint32_t generation = sock->generation;
         spin_unlock(&tcp_lock);
-        if (advise) route_negative_advice(destination, generation);
+        if (advise)
+            route_negative_advice(destination, local_address, generation);
         if (!piece) return OS_ERR_IO;
         if (piece > next - unacked) piece = next - unacked;
         int result = tcp_send_range(sock, tx->data, unacked, unacked + piece,
@@ -3895,6 +4409,8 @@ static int tcp_send_internal(int fd, const void *user_data, size_t length,
     if (!sock) return OS_ERR_BAD_FD;
     if (!length || !timeout_ms) return OS_ERR_INVALID;
     if (length > TCP_SEND_MAX) return OS_ERR_TOO_LARGE;
+    if (sock->generation && !generation_valid(sock->generation))
+        return OS_ERR_UNAVAILABLE;
     if (!user_buffer_accessible(get_current()->cr3, user_data,
                                 length, false)) return OS_ERR_BAD_ADDRESS;
     uint8_t *data = kmalloc(length);
@@ -4055,10 +4571,9 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         if (count) { memcpy(user_data, data, count); return count; }
         if (eof) return 0;
         if (dead) return closed_error;
-        uint32_t generation;
-        (void)config_snapshot(&generation);
-        if (generation != sock->generation ||
-            !active_device->link_up(active_device->context))
+        net_device_t *device = device_from_generation(sock->generation);
+        if (!device || !generation_valid(sock->generation) ||
+            !device->link_up(device->context))
             return OS_ERR_UNAVAILABLE;
         if (timeout_ms != NET_TIMEOUT_INFINITE &&
             hpet_elapsed_ms(started, hpet_counter_now()) >= timeout_ms)
@@ -4191,15 +4706,16 @@ int net_tcp_close(int fd, uint32_t timeout_ms)
     return result;
 }
 
-void net_receive(const uint8_t *frame, size_t length)
+void net_receive(net_device_t *device, const uint8_t *frame, size_t length)
 {
-    if (!active_device || !frame || length < 14 || length > NET_ETH_FRAME_MAX)
+    if (!device || !frame || length < 14 ||
+        length > NET_ETH_FRAME_MAX)
         return;
     uint16_t type = be16(frame + 12);
     if (type == ETH_ARP)
-        receive_arp(frame, length);
+        receive_arp(device, frame, length);
     else if (type == ETH_IPV4)
-        receive_ipv4(frame, length);
+        receive_ipv4(device, frame, length);
 }
 
 /* Bounded send buffers that outlive a timed-out tcp_send are owned by the
@@ -4294,7 +4810,7 @@ static uint32_t tcp_retransmit_passive_syns(void)
         for (unsigned j = 0; j < TCP_LISTEN_BACKLOG; j++) {
             uint8_t frame[14 + 20 + 32];
             size_t bytes = 0;
-            uint32_t generation = 0, destination = 0;
+            uint32_t generation = 0, destination = 0, local_address = 0;
             bool advise = false;
             spin_lock(&tcp_lock);
             tcp_socket_t *listener = tcp_sockets[i];
@@ -4317,6 +4833,7 @@ static uint32_t tcp_retransmit_passive_syns(void)
                     pending->syn_last_sent_at = now;
                     generation = pending->generation;
                     destination = pending->remote_ip;
+                    local_address = pending->local_ip;
                     bytes = tcp_frame(frame, pending, pending->snd_una,
                                       TCP_SYN | TCP_ACK, NULL, 0);
                 }
@@ -4335,7 +4852,8 @@ static uint32_t tcp_retransmit_passive_syns(void)
                 }
             }
             spin_unlock(&tcp_lock);
-            if (advise) route_negative_advice(destination, generation);
+            if (advise)
+                route_negative_advice(destination, local_address, generation);
             if (bytes) send_control_frame(frame, bytes, generation);
         }
     }
@@ -4346,29 +4864,41 @@ void net_poll_thread(void)
 {
     uint64_t last_traffic = 0;
     uint64_t seen = net_event_ready ? irq_event_sequence(&net_event) : 0;
-    int previous_link = -1;
     for (;;) {
-        uint32_t generation;
-        (void)config_snapshot(&generation);
-        ipv4_frag_expire(generation, report_fragment_timeout);
-        unsigned received = active_device ?
-            active_device->poll(active_device->context) : 0;
+        ipv4_frag_expire(fragment_generation_valid,
+                         report_fragment_timeout);
+        unsigned received = 0;
+        for (net_device_t *dev = devices; dev; dev = dev->next)
+            received += dev->poll(dev->context);
         if (active_device) drain_control_frames();
         tcp_drain_accepted();
         tcp_flush_receive_windows();
         uint32_t next_syn_ms = tcp_retransmit_passive_syns();
-        int link = active_device ?
-            active_device->link_up(active_device->context) : 0;
-        if (previous_link >= 0 && link != previous_link) {
-            ipv4_frag_clear();
+        bool polling = false;
+        for (net_device_t *dev = devices; dev; dev = dev->next) {
+            int link = dev->link_up(dev->context) != 0;
+            if (!dev->irq_driven) polling = true;
+            net_if_state_t *iface = &ifaces[dev->ifindex - 1];
             spin_lock(&state_lock);
-            memset(arp_cache, 0, sizeof(arp_cache));
-            memset(redirect_routes, 0, sizeof(redirect_routes));
+            int previous = iface->previous_link;
+            uint32_t old_generation = iface->generation;
+            iface->previous_link = link;
+            iface->link_state = link;
+            if (previous >= 0 && previous != link) {
+                iface->generation++;
+                for (unsigned i = 0; i < ARP_CACHE_ENTRIES; i++)
+                    if (arp_cache[i].ifindex == dev->ifindex)
+                        memset(&arp_cache[i], 0, sizeof(arp_cache[i]));
+                for (unsigned i = 0; i < REDIRECT_ROUTES; i++)
+                    if (redirect_routes[i].generation == old_generation)
+                        redirect_routes[i].destination = 0;
+            }
             spin_unlock(&state_lock);
+            if (previous >= 0 && previous != link)
+                ipv4_frag_clear_generation(old_generation);
         }
-        previous_link = link;
         if (received) last_traffic = hpet_counter_now();
-        if (active_device && active_device->irq_driven) {
+        if (active_device && !polling) {
             uint64_t deadline = next_syn_ms == UINT32_MAX ? UINT64_MAX :
                                 hpet_time_ns() +
                                 (uint64_t)next_syn_ms * 1000000ULL;
@@ -4399,17 +4929,16 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
 {
     if (!timeout_ms) return OS_ERR_INVALID;
     if (!active_device) return OS_ERR_UNAVAILABLE;
-    if (!active_device->link_up(active_device->context))
+    route_choice_t route;
+    if (route_lookup(destination, 0, 0, &route))
         return OS_ERR_NET_UNREACH;
-    uint32_t generation;
-    net_ipv4_config_t config = config_snapshot(&generation);
-    uint32_t hop;
-    if (next_hop(&config, generation, destination, &hop))
-        return OS_ERR_NET_UNREACH;
+    net_ipv4_config_t config = route.source;
+    uint32_t generation = route.generation;
+    uint32_t hop = route.route.next_hop;
     uint8_t mac[6];
     uint8_t have_mac = 0;
     spin_lock(&state_lock);
-    if (echo.active || config_generation != generation) {
+    if (echo.active || !iface_from_generation(generation)) {
         int error = echo.active ? OS_ERR_BUSY : OS_ERR_AGAIN;
         spin_unlock(&state_lock);
         return error;
@@ -4420,7 +4949,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     echo.destination = destination;
     echo.generation = generation;
     echo.identifier = next_identifier++;
-    have_mac = arp_lookup(hop, mac, hpet_counter_now());
+    have_mac = arp_lookup(hop, mac, hpet_counter_now(), generation);
     spin_unlock(&state_lock);
 
     uint64_t started = hpet_counter_now();
@@ -4428,7 +4957,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
     int arp_error = 0;
     for (unsigned attempt = 0; !have_mac && attempt < 3; attempt++) {
         spin_lock(&state_lock);
-        bool request = arp_request_due(hop, hpet_counter_now());
+        bool request = arp_request_due(hop, hpet_counter_now(), generation);
         spin_unlock(&state_lock);
         if (request) {
             arp_error = send_arp(1, broadcast, hop, NULL, &config,
@@ -4441,19 +4970,17 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
                 hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms)) {
             sys_yield();
             spin_lock(&state_lock);
-            have_mac = arp_lookup(hop, mac, hpet_counter_now());
+            have_mac = arp_lookup(hop, mac, hpet_counter_now(), generation);
             spin_unlock(&state_lock);
             if (have_mac) break;
         }
     }
     int result = arp_error < 0 ? arp_error : NET_ERR_TIMEOUT;
-    uint32_t now_generation;
-    (void)config_snapshot(&now_generation);
-    if (have_mac && now_generation == generation &&
+    if (have_mac && generation_valid(generation) &&
         (timeout_ms == NET_TIMEOUT_INFINITE ||
          hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms)) {
         uint8_t frame[14 + 20 + 16] = {0};
-        ethernet_header(frame, mac, ETH_IPV4);
+        ethernet_header(frame, mac, ETH_IPV4, generation);
         uint8_t *ip = frame + 14;
         ip[0] = 0x45;
         put16(ip + 2, 36);
@@ -4479,7 +5006,7 @@ int net_ping(uint32_t destination, uint32_t timeout_ms)
                    hpet_elapsed_ms(started, hpet_counter_now()) < timeout_ms) {
                 sys_yield();
                 spin_lock(&state_lock);
-                if (config_generation != generation) {
+                if (!iface_from_generation(generation)) {
                     result = OS_ERR_AGAIN;
                     spin_unlock(&state_lock);
                     break;

@@ -266,6 +266,41 @@ extern __os_sys_net_set_config
 net_set_config:
     jmp __os_sys_net_set_config
 
+global net_if_get
+extern __os_sys_net_if_get
+net_if_get:
+    jmp __os_sys_net_if_get
+
+global net_if_replace
+extern __os_sys_net_if_replace
+net_if_replace:
+    jmp __os_sys_net_if_replace
+
+global net_route_query
+extern __os_sys_net_route_query
+net_route_query:
+    jmp __os_sys_net_route_query
+
+global udp_open_bound
+extern __os_sys_udp_open_bound
+udp_open_bound:
+    jmp __os_sys_udp_open_bound
+
+global tcp_connect_bound
+extern __os_sys_tcp_connect_bound
+tcp_connect_bound:
+    jmp __os_sys_tcp_connect_bound
+
+global tcp_listen_bound
+extern __os_sys_tcp_listen_bound
+tcp_listen_bound:
+    jmp __os_sys_tcp_listen_bound
+
+global net_probe_address_if
+extern __os_sys_net_probe_address_if
+net_probe_address_if:
+    jmp __os_sys_net_probe_address_if
+
 global net_probe_address
 extern __os_sys_net_probe_address
 net_probe_address:

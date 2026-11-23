@@ -100,6 +100,7 @@ typedef struct e1000_tx_desc {
 } __attribute__((packed)) e1000_tx_desc_t;
 
 typedef struct e1000e_device {
+    struct e1000e_device *next;
     volatile uint8_t *mmio;
     uint64_t rx_ring_phy;
     uint64_t tx_ring_phy;
@@ -113,7 +114,8 @@ typedef struct e1000e_device {
     net_device_t netdev;
 } e1000e_device_t;
 
-static e1000e_device_t nic;
+/* PCI discovery is serialized at boot. Devices stay registered for life. */
+static e1000e_device_t *nics;
 static uint32_t reg_read(e1000e_device_t *dev, uint32_t offset);
 
 static void e1000e_irq(void)
@@ -123,9 +125,10 @@ static void e1000e_irq(void)
                                          __ATOMIC_RELAXED);
     bool sample = (count & 63U) == 1;
     uint64_t started = sample ? hpet_counter_now() : 0;
-    uint32_t cause = nic.mmio ? reg_read(&nic, REG_ICR) : 0;
-    if (cause & E1000E_RX_IRQS)
-        net_irq_notify();
+    for (e1000e_device_t *dev = nics; dev; dev = dev->next) {
+        if (reg_read(dev, REG_ICR) & E1000E_RX_IRQS)
+            net_irq_notify();
+    }
     if (sample) {
         uint64_t delta = hpet_elapsed_ticks(started, hpet_counter_now());
         __atomic_fetch_add(&cpu->irq_net_sample_ticks, delta,
@@ -337,7 +340,7 @@ static unsigned e1000e_poll(void *context)
         uint8_t *frame = easy_phy2linear(dev->rx_pages[dev->rx_next]);
         if (!errors && (status & RX_EOP) && length >= 14 &&
             length <= NET_ETH_FRAME_MAX) {
-            net_receive(frame, length);
+            net_receive(&dev->netdev, frame, length);
         }
         desc->status = 0;
         desc->errors = 0;
@@ -354,8 +357,6 @@ static unsigned e1000e_poll(void *context)
 int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
                  uint16_t device_id)
 {
-    if (nic.mmio)
-        return -1;
     uint32_t pci = MAKE_PCIE_ADDR(bus, slot, function, 0);
     uint32_t bar = read_pcie(MAKE_PCIE_ADDR_2(pci, 0x10));
     if (bar == 0xffffffff || (bar & 1) || !(bar & ~15U))
@@ -363,115 +364,121 @@ int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
     uint64_t physical = bar & ~15U;
     if ((bar & 6) == 4)
         physical |= (uint64_t)read_pcie(MAKE_PCIE_ADDR_2(pci, 0x14)) << 32;
-    memset(&nic, 0, sizeof(nic));
-    nic.mmio = (volatile uint8_t *)(uintptr_t)io_remap(physical, E1000_MMIO_BYTES);
-    if (!nic.mmio)
+    e1000e_device_t *dev = kmalloc(sizeof(*dev));
+    if (!dev) return -1;
+    memset(dev, 0, sizeof(*dev));
+    dev->mmio = (volatile uint8_t *)(uintptr_t)io_remap(physical, E1000_MMIO_BYTES);
+    if (!dev->mmio) {
+        kfree(dev);
         return -1;
-    spin_lock_init(&nic.tx_lock);
+    }
+    spin_lock_init(&dev->tx_lock);
     uint32_t command = read_pcie(MAKE_PCIE_ADDR_2(pci, STATUS_COMMAND));
     write_pcie(MAKE_PCIE_ADDR_2(pci, STATUS_COMMAND),
                command | PCI_CMD_MEM_SPACE | PCI_CMD_BUS_MASTER);
     if (device_id == 0x1502) {
-        if (reset_pch2(&nic))
+        if (reset_pch2(dev))
             goto fail;
     } else {
-        reg_write(&nic, REG_IMC, UINT32_MAX);
-        reg_write(&nic, REG_RCTL, 0);
-        reg_write(&nic, REG_TCTL, TCTL_PSP);
-        (void)reg_read(&nic, REG_STATUS);
-        reg_write(&nic, REG_CTRL, reg_read(&nic, REG_CTRL) | CTRL_RST);
+        reg_write(dev, REG_IMC, UINT32_MAX);
+        reg_write(dev, REG_RCTL, 0);
+        reg_write(dev, REG_TCTL, TCTL_PSP);
+        (void)reg_read(dev, REG_STATUS);
+        reg_write(dev, REG_CTRL, reg_read(dev, REG_CTRL) | CTRL_RST);
         hpet_udelay(1000);
         for (unsigned i = 0; i < 200 &&
-             (reg_read(&nic, REG_CTRL) & CTRL_RST); i++)
+             (reg_read(dev, REG_CTRL) & CTRL_RST); i++)
             hpet_udelay(1000);
-        if (reg_read(&nic, REG_CTRL) & CTRL_RST)
+        if (reg_read(dev, REG_CTRL) & CTRL_RST)
             goto fail;
     }
-    reg_write(&nic, REG_IMC, UINT32_MAX);
-    uint32_t ctrl_ext = reg_read(&nic, REG_CTRL_EXT);
+    reg_write(dev, REG_IMC, UINT32_MAX);
+    uint32_t ctrl_ext = reg_read(dev, REG_CTRL_EXT);
     if (device_id == 0x1502)
         ctrl_ext |= (1U << 22) | CTRL_EXT_PHYPDEN | CTRL_EXT_RO_DIS;
-    reg_write(&nic, REG_CTRL_EXT, ctrl_ext | CTRL_EXT_DRV_LOAD);
-    reg_write(&nic, REG_CTRL, reg_read(&nic, REG_CTRL) | CTRL_SLU);
-    uint32_t ral = reg_read(&nic, REG_RAL0);
-    uint32_t rah = reg_read(&nic, REG_RAH0);
+    reg_write(dev, REG_CTRL_EXT, ctrl_ext | CTRL_EXT_DRV_LOAD);
+    reg_write(dev, REG_CTRL, reg_read(dev, REG_CTRL) | CTRL_SLU);
+    uint32_t ral = reg_read(dev, REG_RAL0);
+    uint32_t rah = reg_read(dev, REG_RAH0);
     if (!(rah & 0x80000000U))
         goto fail;
     for (unsigned i = 0; i < 4; i++)
-        nic.netdev.mac[i] = (ral >> (i * 8)) & 255;
-    nic.netdev.mac[4] = rah & 255;
-    nic.netdev.mac[5] = (rah >> 8) & 255;
-    if ((nic.netdev.mac[0] & 1) ||
+        dev->netdev.mac[i] = (ral >> (i * 8)) & 255;
+    dev->netdev.mac[4] = rah & 255;
+    dev->netdev.mac[5] = (rah >> 8) & 255;
+    if ((dev->netdev.mac[0] & 1) ||
         (ral == 0 && !(rah & 0xffff)))
         goto fail;
-    if (allocate_dma(&nic))
+    if (allocate_dma(dev))
         goto fail;
 
-    reg_write(&nic, REG_RDBAL, (uint32_t)nic.rx_ring_phy);
-    reg_write(&nic, REG_RDBAH, 0);
-    reg_write(&nic, REG_RDLEN, E1000_RING_COUNT * sizeof(*nic.rx_ring));
-    reg_write(&nic, REG_RDH, 0);
-    reg_write(&nic, REG_RDT, E1000_RING_COUNT - 1);
-    reg_write(&nic, REG_TDBAL, (uint32_t)nic.tx_ring_phy);
-    reg_write(&nic, REG_TDBAH, 0);
-    reg_write(&nic, REG_TDLEN, E1000_RING_COUNT * sizeof(*nic.tx_ring));
-    reg_write(&nic, REG_TDH, 0);
-    reg_write(&nic, REG_TDT, 0);
+    reg_write(dev, REG_RDBAL, (uint32_t)dev->rx_ring_phy);
+    reg_write(dev, REG_RDBAH, 0);
+    reg_write(dev, REG_RDLEN, E1000_RING_COUNT * sizeof(*dev->rx_ring));
+    reg_write(dev, REG_RDH, 0);
+    reg_write(dev, REG_RDT, E1000_RING_COUNT - 1);
+    reg_write(dev, REG_TDBAL, (uint32_t)dev->tx_ring_phy);
+    reg_write(dev, REG_TDBAH, 0);
+    reg_write(dev, REG_TDLEN, E1000_RING_COUNT * sizeof(*dev->tx_ring));
+    reg_write(dev, REG_TDH, 0);
+    reg_write(dev, REG_TDT, 0);
     if (device_id == 0x1502) {
         /* PCH2 needs the MAC TX setup used by Intel's e1000e driver. */
         uint32_t txdctl = 0x0101011fU | (1U << 22);
-        reg_write(&nic, REG_TXDCTL, txdctl);
-        reg_write(&nic, REG_TXDCTL1, txdctl);
-        reg_write(&nic, REG_TARC,
-                  reg_read(&nic, REG_TARC) | (1U << 10) | (1U << 23) | (1U << 24) |
+        reg_write(dev, REG_TXDCTL, txdctl);
+        reg_write(dev, REG_TXDCTL1, txdctl);
+        reg_write(dev, REG_TARC,
+                  reg_read(dev, REG_TARC) | (1U << 10) | (1U << 23) | (1U << 24) |
                   (1U << 26) | (1U << 27));
-        reg_write(&nic, REG_TARC1,
-                  reg_read(&nic, REG_TARC1) | (1U << 24) | (1U << 26) |
+        reg_write(dev, REG_TARC1,
+                  reg_read(dev, REG_TARC1) | (1U << 24) | (1U << 26) |
                   (1U << 28) | (1U << 30));
     }
-    reg_write(&nic, REG_TIPG,
+    reg_write(dev, REG_TIPG,
               device_id == 0x1502 ? 0x00702008 : 0x0060200a);
     /* Preserve chipset-specific reset bits (including RRTHRESH). Linux's
      * e1000e_configure_tx also updates CT/COLD without replacing TCTL. */
-    uint32_t tctl = reg_read(&nic, REG_TCTL);
+    uint32_t tctl = reg_read(dev, REG_TCTL);
     tctl &= ~(TCTL_EN | TCTL_CT_MASK | TCTL_COLD_MASK);
     tctl |= TCTL_PSP | TCTL_RTLC | (15U << 4) | (63U << 12);
-    reg_write(&nic, REG_TCTL, tctl);
-    reg_write(&nic, REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
-    (void)reg_read(&nic, REG_STATUS);
+    reg_write(dev, REG_TCTL, tctl);
+    reg_write(dev, REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+    (void)reg_read(dev, REG_STATUS);
 
-    nic.netdev.context = &nic;
-    nic.netdev.send = e1000e_send;
-    nic.netdev.poll = e1000e_poll;
-    nic.netdev.link_up = e1000e_link_up;
-    if (net_register_device(&nic.netdev))
+    dev->netdev.context = dev;
+    dev->netdev.send = e1000e_send;
+    dev->netdev.poll = e1000e_poll;
+    dev->netdev.link_up = e1000e_link_up;
+    if (net_register_device(&dev->netdev))
         goto fail_dma;
+    dev->next = nics;
+    nics = dev;
     uint32_t target_cpu = irq_cpu_for_device(IRQ_DEVICE_NET);
     int irq = pci_enable_msi(pci, e1000e_irq, target_cpu);
     if (irq >= 0) {
-        (void)reg_read(&nic, REG_ICR);
-        nic.netdev.irq_driven = 1;
-        reg_write(&nic, REG_IMS, E1000E_RX_IRQS);
-        (void)reg_read(&nic, REG_IMS);
+        (void)reg_read(dev, REG_ICR);
+        dev->netdev.irq_driven = 1;
+        reg_write(dev, REG_IMS, E1000E_RX_IRQS);
+        (void)reg_read(dev, REG_IMS);
         wb_printf("[ E1000E] MSI vector %#x CPU %u, event-driven RX\n",
                   irq, target_cpu);
     } else {
         wb_printf("[ E1000E] MSI unavailable; polling fallback\n");
     }
     wb_printf("[ E1000E] PCI %d:%d.%d device %x link %s\n", bus, slot,
-              function, device_id, e1000e_link_up(&nic) ? "up" : "down");
+              function, device_id, e1000e_link_up(dev) ? "up" : "down");
     return 0;
 
 fail_dma:
-    reg_write(&nic, REG_RCTL, 0);
-    reg_write(&nic, REG_TCTL, 0);
-    reg_write(&nic, REG_CTRL, reg_read(&nic, REG_CTRL) | CTRL_RST);
+    reg_write(dev, REG_RCTL, 0);
+    reg_write(dev, REG_TCTL, 0);
+    reg_write(dev, REG_CTRL, reg_read(dev, REG_CTRL) | CTRL_RST);
     hpet_udelay(1000);
 fail:
     wb_printf("[ E1000E] PCI %d:%d.%d initialization failed\n",
               bus, slot, function);
-    free_dma(&nic);
-    io_unmap((uintptr_t)nic.mmio, E1000_MMIO_BYTES);
-    nic.mmio = NULL;
+    free_dma(dev);
+    io_unmap((uintptr_t)dev->mmio, E1000_MMIO_BYTES);
+    kfree(dev);
     return -1;
 }
