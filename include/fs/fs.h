@@ -304,6 +304,7 @@ int sys_chdir(const char *path);
 int sys_ftruncate(int fd, off_t length);
 int sys_truncate(const char *path, off_t length);
 int sys_rename(const char *oldpath, const char *newpath);
+int sys_sync(void);
 int sys_dup(int oldfd);
 int sys_dup2(int oldfd, int newfd);
 int sys_getcwd(char *buf, size_t size);

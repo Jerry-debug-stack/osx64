@@ -326,7 +326,7 @@ static int absent(const char *path)
 }
 
 /* Keep the disk layout at /root/os. The old tree exists only during the
- * directory switch, so a failed second rename can restore it immediately. */
+ * switch; early boot restores it if power is lost between the renames. */
 static int install_root(void)
 {
     const char *root = getenv("OS_ROOT");
@@ -354,6 +354,13 @@ static int install_root(void)
     if (rename(DISK_ROOT, PREVIOUS_ROOT) != 0) {
         dprintf(2, "osctl: cannot move current disk root\n");
         (void)remove_tree(NEXT_ROOT, 0);
+        return -1;
+    }
+    /* Make the recovery tree durable before moving the new tree into place. */
+    if (sync() != 0) {
+        dprintf(2, "osctl: cannot sync previous root\n");
+        if (rename(PREVIOUS_ROOT, DISK_ROOT) != 0)
+            dprintf(2, "osctl: boot will try to restore %s\n", DISK_ROOT);
         return -1;
     }
     if (rename(NEXT_ROOT, DISK_ROOT) != 0) {

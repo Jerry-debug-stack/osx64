@@ -8,6 +8,36 @@
 
 static char disk_user_root[48] = DISK_USER_ROOT;
 
+/* install-root first moves the old tree aside, then moves the staged tree
+ * into place. If power is lost between those renames, repair the missing
+ * default path before starting user services. */
+static void recover_disk_user_root(void)
+{
+    int fd = sys_open(DISK_USER_ROOT "/bin/bash", O_RDONLY, 0);
+    if (fd >= 0) {
+        sys_close(fd);
+        return;
+    }
+    const char *previous = RELEASE_META "/install-previous";
+    fd = sys_open(RELEASE_META "/install-previous/bin/bash", O_RDONLY, 0);
+    if (fd < 0) return;
+    stat_t st;
+    int ready = kernel_fstat(fd, &st) == 0 && S_ISREG(st.mode);
+    sys_close(fd);
+    if (!ready) return;
+    if (sys_rename(previous, DISK_USER_ROOT) == 0) {
+        if (sys_sync() != 0)
+            wb_printf("[  BOOT ] restored disk user root; sync failed\n");
+        else
+            wb_printf("[  BOOT ] restored interrupted user install\n");
+    } else {
+        /* A read-only or damaged root may still be able to run the old
+         * userspace, leaving repair to the operator. */
+        memcpy(disk_user_root, previous, strlen(previous) + 1);
+        wb_printf("[  BOOT ] disk root missing; using %s\n", previous);
+    }
+}
+
 const char *boot_user_root(void)
 {
     return boot_user_module ? MODULE_USER_ROOT : disk_user_root;
@@ -66,6 +96,7 @@ static int release_ready(const char *id, char root[48])
 
 void boot_user_release_init(void)
 {
+    recover_disk_user_root();
     release_record_t record[2];
     int valid[2] = {
         read_record(RELEASE_SELECT_0, &record[0]) == 0,
