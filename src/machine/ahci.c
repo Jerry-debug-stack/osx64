@@ -47,7 +47,8 @@ extern uint64_t *vir_ptable4;
 #define AHCI_RECOVERY_POLL_US 100
 #define AHCI_RECOVERY_POLLS 10000
 #define AHCI_IDENTIFY_POLLS 100000
-#define AHCI_REQUEST_TIMEOUT_NS UINT64_C(5000000000)
+#define AHCI_REQUEST_TIMEOUT_NS UINT64_C(15000000000)
+#define AHCI_QUEUE_RECHECK_NS UINT64_C(1000000000)
 #define AHCI_REQUEST_ATTEMPTS 2
 #define AHCI_PORT_IRQS ((1U << 0) | AHCI_PORT_FATAL_IS)
 #define AHCI_PORT_PIO_IRQ (1U << 1)
@@ -450,6 +451,7 @@ static int ahci_issue_locked(ahci_device_t *dev, ahci_request_t *req, int slot)
         dev->active[slot] = NULL;
         return -1;
     }
+    __atomic_store_n(&req->issued_ns, hpet_time_ns(), __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -508,9 +510,8 @@ static void ahci_wake_completed_irq_locked(ahci_device_t *dev)
     }
 }
 
-/* Runs in the waiting task, after its deadline. A queued request can simply
- * be removed. For an issued request, quiesce the whole port before releasing
- * any caller-owned memory; no other request can enter during recovery. */
+/* Runs in the waiting task after an issued command's deadline. Quiesce the
+ * whole port before releasing buffers; no command can enter during recovery. */
 static void ahci_timeout_request(ahci_device_t *dev, ahci_request_t *req)
 {
     uint8_t intr = io_cli();
@@ -528,10 +529,7 @@ static void ahci_timeout_request(ahci_device_t *dev, ahci_request_t *req)
         return;
     }
     if (req->slot < 0) {
-        list_del_init(&req->list);
-        ahci_finish_request(req, OS_ERR_TIMEOUT);
-        if (!dev->recovering && !dev->failed)
-            ahci_refill_locked(dev);
+        /* The command is still queued, so its execution clock has not begun. */
         spin_unlock(&dev->lock);
         io_set_intr(intr);
         return;
@@ -631,9 +629,14 @@ static int ahci_submit_once(ahci_device_t *dev, uint64_t lba, uint32_t count,
     if (queued && ahci_mgr.event_ready)
         irq_event_signal(&ahci_mgr.event);
 
-    uint64_t deadline = hpet_time_ns() + AHCI_REQUEST_TIMEOUT_NS;
     int status;
     for (;;) {
+        /* Queued requests only wake periodically to recheck their issue time
+         * and nudge the worker. The 15-second command deadline starts when
+         * PxCI is written, regardless of how long the queue has waited. */
+        uint64_t issued_ns = __atomic_load_n(&req->issued_ns, __ATOMIC_ACQUIRE);
+        uint64_t deadline = issued_ns ? issued_ns + AHCI_REQUEST_TIMEOUT_NS :
+                                        hpet_time_ns() + AHCI_QUEUE_RECHECK_NS;
         /* Completion and timed sleep share the wait lock, so an IRQ cannot
          * complete between the finished check and the scheduler handoff. */
         uint8_t wait_intr = io_cli();
@@ -646,8 +649,14 @@ static int ahci_submit_once(ahci_device_t *dev, uint64_t lba, uint32_t count,
         }
         wait_result_t result = wait_on_timeout_locked(&req->wq, deadline, false);
         io_set_intr(wait_intr);
-        if (result == WAIT_TIMEOUT)
-            ahci_timeout_request(dev, req);
+        if (result == WAIT_TIMEOUT) {
+            issued_ns = __atomic_load_n(&req->issued_ns, __ATOMIC_ACQUIRE);
+            if (issued_ns && hpet_time_ns() >=
+                             issued_ns + AHCI_REQUEST_TIMEOUT_NS)
+                ahci_timeout_request(dev, req);
+            else if (!issued_ns && ahci_mgr.event_ready)
+                irq_event_signal(&ahci_mgr.event);
+        }
     }
 
     if (!status && !flush && !write)

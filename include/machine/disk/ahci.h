@@ -374,6 +374,7 @@ typedef struct {
 
 typedef struct ahci_request {
     uint64_t lba;
+    uint64_t issued_ns;       // Zero while queued; deadline starts at PxCI issue
     uint32_t count;
     void* buffer;             // Driver-owned DMA buffer, never caller memory
     uint32_t dma_pages;
