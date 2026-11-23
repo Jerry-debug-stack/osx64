@@ -50,6 +50,7 @@ typedef struct block_device {
     uint64_t writes_completed; // 完成的整盘/分区写入尝试，含可能部分写入的失败请求
     uint64_t writes_flushed;   // 最近一次成功 flush 前完成的写入尝试
     uint32_t open_files;      // 已打开的块设备 file 对象数；共享 FD 只计一次
+    rwlock_t write_gate;      // 整盘/分区共享；裸设备的扇区 RMW 独占
     rwlock_t cache_gate;      // 写入共享；flush 独占，确保已进入块层的写完成
     uint8_t removable_usb;    // USB 拓扑线程拥有的整盘
     atomic_t refcount;        // 注册所有者、devfs inode、子分区持有的引用

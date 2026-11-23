@@ -16,10 +16,12 @@ extern vfs_manager_t vfs_mgr;
 
 static int block_file_open(UNUSED struct inode *inode,UNUSED struct file *file);
 static int block_file_release(UNUSED struct inode *inode,UNUSED struct file *file);
-/* Byte-stream file I/O is the POSIX layer above the sector/LBA block core.
- * Raw block access is privileged and exclusive; no device-wide RMW lock is
- * taken here. */
+/* Byte-stream file I/O is the POSIX layer above the sector/LBA block core. */
 #define BLOCK_BOUNCE_MAX (1024U * 1024U)
+
+/* Caller holds the physical disk's write_gate, shared or exclusive. */
+static int partition_write_locked(block_device_t *dev, uint64_t lba,
+                                  uint32_t cnt, const void *buf);
 
 static block_device_t *block_file_device(struct file *file)
 {
@@ -159,16 +161,23 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
         if (round_end < end || span / bs > UINT32_MAX)
             return OS_ERR_TOO_LARGE;
 
+        /* Both /dev/sdX and /dev/sdXN address the same physical sectors.
+         * Keep every writer out between the read and the matching write. */
+        block_device_t *disk = dev->type == BLOCK_PARTITION ?
+                               ((partition_t *)dev)->parent : dev;
+        if (!disk) return OS_ERR_UNAVAILABLE;
+        write_lock(&disk->write_gate);
+
         if (span <= BLOCK_BOUNCE_MAX) {
             /* One bounded read-modify-write transaction. */
             uint8_t *bounce = kmalloc((size_t)span);
-            if (!bounce) return OS_ERR_NO_MEMORY;
+            if (!bounce) { result = OS_ERR_NO_MEMORY; goto rmw_out; }
             result = partition_read(dev, start / bs, (uint32_t)(span / bs),
                                     bounce);
             if (result == 0) {
                 memcpy(bounce + (off - start), buf, len);
-                result = partition_write(dev, start / bs,
-                                         (uint32_t)(span / bs), bounce);
+                result = partition_write_locked(dev, start / bs,
+                                                (uint32_t)(span / bs), bounce);
             }
             kfree(bounce);
         } else {
@@ -180,11 +189,11 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
             uint8_t *boundary = NULL;
             if (first != bs) {
                 boundary = kmalloc((size_t)bs);
-                if (!boundary) return OS_ERR_NO_MEMORY;
+                if (!boundary) { result = OS_ERR_NO_MEMORY; goto large_out; }
                 result = partition_read(dev, pos / bs, 1, boundary);
                 if (result) goto large_out;
                 memcpy(boundary + (pos % bs), buf, first);
-                result = partition_write(dev, pos / bs, 1, boundary);
+                result = partition_write_locked(dev, pos / bs, 1, boundary);
                 if (result) goto large_out;
                 pos += first;
                 left -= first;
@@ -194,9 +203,9 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
                 size_t aligned = left / bs;
                 if (aligned) {
                     if (aligned > UINT32_MAX) aligned = UINT32_MAX;
-                    result = partition_write(dev, current_lba,
-                                             (uint32_t)aligned,
-                                             (const uint8_t *)buf + (pos - off));
+                    result = partition_write_locked(dev, current_lba,
+                                                    (uint32_t)aligned,
+                                                    (const uint8_t *)buf + (pos - off));
                     if (result) goto large_out;
                     pos += aligned * bs;
                     left -= aligned * bs;
@@ -209,7 +218,7 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
                 result = partition_read(dev, current_lba, 1, boundary);
                 if (result) goto large_out;
                 memcpy(boundary, (const uint8_t *)buf + (pos - off), left);
-                result = partition_write(dev, current_lba, 1, boundary);
+                result = partition_write_locked(dev, current_lba, 1, boundary);
                 if (result) goto large_out;
                 pos += left;
                 left = 0;
@@ -217,6 +226,8 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
 large_out:
             if (boundary) kfree(boundary);
         }
+rmw_out:
+        write_unlock(&disk->write_gate);
     }
 
     if (result < 0)
@@ -269,6 +280,7 @@ int block_register(block_device_t *dev,bool locked)
     __atomic_store_n(&dev->open_files, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&dev->writes_completed, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&dev->writes_flushed, 0, __ATOMIC_SEQ_CST);
+    rwlock_init(&dev->write_gate);
     rwlock_init(&dev->cache_gate);
     atomic_set(&dev->refcount, 1); /* registering owner */
     INIT_LIST_HEAD(&dev->global_list);
@@ -630,7 +642,8 @@ int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
     return ret;
 }
 
-int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *buf)
+static int partition_write_locked(block_device_t *dev, uint64_t lba,
+                                  uint32_t cnt, const void *buf)
 {
     if (!dev)
         return OS_ERR_INVALID;
@@ -658,6 +671,19 @@ int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *bu
         __atomic_add_fetch(&disk->writes_completed, 1, __ATOMIC_SEQ_CST);
     read_unlock(&disk->cache_gate);
     block_disk_end_io(disk);
+    return ret;
+}
+
+int partition_write(block_device_t *dev, uint64_t lba, uint32_t cnt,
+                    const void *buf)
+{
+    if (!dev) return OS_ERR_INVALID;
+    block_device_t *disk = dev->type == BLOCK_PARTITION ?
+                           ((partition_t *)dev)->parent : dev;
+    if (!disk) return OS_ERR_UNAVAILABLE;
+    read_lock(&disk->write_gate);
+    int ret = partition_write_locked(dev, lba, cnt, buf);
+    read_unlock(&disk->write_gate);
     return ret;
 }
 
