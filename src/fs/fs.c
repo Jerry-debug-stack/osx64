@@ -1461,13 +1461,14 @@ found:
         mutex_lock(&inode->i_data_lock);
         write_lock(&inode->i_meta_lock);
         ret = inode->inode_ops->setattr(inode, &attr);
+        if (ret == 0)
+            file_cache_invalidate(inode);
         write_unlock(&inode->i_meta_lock);
         mutex_unlock(&inode->i_data_lock);
         if (ret < 0) {
             *error = ret;
             goto open_fail;
         }
-        file_cache_invalidate(inode);
         file->pos = 0;
     }
 
@@ -3116,11 +3117,11 @@ int sys_ftruncate(int fd, off_t length)
 
     // 调用具体文件系统的 setattr
     int ret = inode->inode_ops->setattr(inode, &attr);
+    if (ret == 0)
+        file_cache_invalidate(inode);
 
     write_unlock(&inode->i_meta_lock);
     mutex_unlock(&inode->i_data_lock);
-    if (ret == 0)
-        file_cache_invalidate(inode);
     return ret;
 }
 
@@ -3187,10 +3188,10 @@ int sys_truncate(const char *path, off_t length)
     mutex_lock(&inode->i_data_lock);
     write_lock(&inode->i_meta_lock);
     ret = inode->inode_ops->setattr(inode, &attr);
-    write_unlock(&inode->i_meta_lock);
-    mutex_unlock(&inode->i_data_lock);
     if (ret == 0)
         file_cache_invalidate(inode);
+    write_unlock(&inode->i_meta_lock);
+    mutex_unlock(&inode->i_data_lock);
 
 out:
     dentry_put(dentry);
