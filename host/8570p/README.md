@@ -202,13 +202,13 @@ The DHCP configuration advertises both legacy `i386-pc/core.0` and
 and `user-update.tar`.  Use the firmware boot-menu/order to select PXE; the
 host cannot change the laptop firmware boot order.
 
-The active `disk-v00000001` PXE menu first finds the AHCI BOOT partition by
-`osx64-boot.marker` and loads its `/grub/grub.cfg`; its second entry loads the
-PXE kernel and RAM user bundle. This keeps the installed disk release active
-while firmware prefers PXE. Normal `devnet publish` releases instead default
-to the RAM user bundle; check the release menu before changing the active
-release. The selected SYSTEM partition must match `PXE_ROOT_UUID` in
-`pxe/8570p.env`.
+The active `disk-v00000001` PXE menu defaults to the PXE kernel and RAM user
+bundle. Its second entry finds the AHCI BOOT partition by
+`osx64-boot.marker` and loads its `/grub/grub.cfg`. The source for this menu is
+`host/8570p/pxe-network-default.grub.cfg`. Normal `devnet publish` releases
+also default to the RAM user bundle; check the release menu before changing
+the active release. The selected SYSTEM partition must match `PXE_ROOT_UUID`
+in `pxe/8570p.env`.
 
 The current PXE user bundle is 59,002,880 bytes. The kernel limit is 96 MiB
 (`USER_BUNDLE_MAX_BYTES`); do not reduce it back to 16 MiB or the bundle is
