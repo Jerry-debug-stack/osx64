@@ -40,7 +40,7 @@ static unsigned file_ready(file_t *file)
 
 int sys_poll(os_pollfd_t *user_fds, uint32_t count, int timeout_ms)
 {
-    if (count > NR_OPEN_DEFAULT || timeout_ms < -1)
+    if (count > NR_OPEN_DEFAULT)
         return OS_ERR_INVALID;
     pcb_t *task = get_current();
     size_t bytes = (size_t)count * sizeof(*user_fds);
