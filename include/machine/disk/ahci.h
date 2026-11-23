@@ -397,7 +397,6 @@ typedef struct {
     uint8_t port_no;
     uint8_t failed;                 // Port could not be restarted after an error
     uint8_t recovering;             // Recovery owns the port; no new commands
-    uint8_t timeout_streak;         // Repeated timeouts take the port offline
     uint8_t dma_supported;          // IDENTIFY word 49 bit 8
     uint32_t pending_is;             // IRQ top half latches PxIS without taking lock
     void *command_pages[3];         // Command list/FIS page and two table pages

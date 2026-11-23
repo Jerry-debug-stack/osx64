@@ -544,25 +544,20 @@ static void ahci_timeout_request(ahci_device_t *dev, ahci_request_t *req)
         return;
     }
     dev->recovering = 1;
-    if (dev->timeout_streak < AHCI_REQUEST_ATTEMPTS)
-        dev->timeout_streak++;
-    bool offline = dev->timeout_streak >= AHCI_REQUEST_ATTEMPTS;
     spin_unlock(&dev->lock);
     io_set_intr(intr);
 
-    int restarted = offline ? ahci_stop_port_data(dev->port) :
-                              ahci_restart_port(dev->port);
+    int restarted = ahci_restart_port(dev->port);
     intr = io_cli();
     spin_lock(&dev->lock);
-    dev->failed = offline || restarted != 0;
+    dev->failed = restarted != 0;
     ahci_fail_outstanding_locked(dev, OS_ERR_TIMEOUT, restarted == -2);
     __atomic_store_n(&dev->pending_is, 0, __ATOMIC_RELEASE);
     dev->recovering = 0;
     spin_unlock(&dev->lock);
     io_set_intr(intr);
-    wb_printf("[ AHCI  ] port %d command timeout; %s\n", dev->port_no,
-              offline ? "port offline" :
-              restarted == 0 ? "recovery succeeded" : "recovery failed");
+    wb_printf("[ AHCI  ] port %d command timeout; recovery %s\n",
+              dev->port_no, restarted == 0 ? "succeeded" : "failed");
 }
 
 static int ahci_submit_once(ahci_device_t *dev, uint64_t lba, uint32_t count,
@@ -672,14 +667,8 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
     int result = OS_ERR_IO;
     for (int attempt = 0; attempt < AHCI_REQUEST_ATTEMPTS; attempt++) {
         result = ahci_submit_once(dev, lba, count, buf, write, flush);
-        if (result == 0) {
-            uint8_t intr = io_cli();
-            spin_lock(&dev->lock);
-            dev->timeout_streak = 0;
-            spin_unlock(&dev->lock);
-            io_set_intr(intr);
+        if (result == 0)
             break;
-        }
         if (result != OS_ERR_IO && result != OS_ERR_TIMEOUT)
             break;
         if (dev->failed || dev->recovering)
