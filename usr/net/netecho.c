@@ -35,10 +35,19 @@ int main(char *argv[])
         if (fd == NET_ERR_TIMEOUT || fd == NET_TCP_ERR_ACCEPT_RETRY)
             continue;
         if (fd < 0) break;
-        net_interface_info_t info;
-        if (net_get_info(&info) || !info.ipv4.address ||
-            (peer.ip & info.ipv4.netmask) !=
-            (info.ipv4.address & info.ipv4.netmask)) {
+        int direct = 0;
+        for (uint32_t index = 1; index <= NET_IF_COUNT_CAP; index++) {
+            net_if_info_t info;
+            if (net_if_get(index, &info)) break;
+            if (!info.link_up) continue;
+            for (unsigned i = 0; i < info.config.address_count; i++) {
+                net_if_address_t *addr = &info.config.addresses[i];
+                if (addr->netmask &&
+                    (peer.ip & addr->netmask) ==
+                    (addr->address & addr->netmask)) direct = 1;
+            }
+        }
+        if (!direct) {
             close(fd);
             continue;
         }

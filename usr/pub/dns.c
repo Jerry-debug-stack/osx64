@@ -1,4 +1,5 @@
 #include "sysapi.h"
+#include "uconst.h"
 #include "udns.h"
 #include "ustring.h"
 #include "mem.h"
@@ -332,6 +333,19 @@ int dns_resolve_ipv4_at(const char *name, uint32_t server, uint32_t *address)
 
 int dns_resolve_ipv4(const char *name, uint32_t *address)
 {
+    /* netmanager publishes the resolver chosen by the active default route. */
+    int fd = open("/run/network/resolver", O_RDONLY, 0);
+    if (fd >= 0) {
+        char text[32];
+        ssize_t n = read(fd, text, sizeof(text) - 1);
+        close(fd);
+        if (n > 1 && n < (ssize_t)sizeof(text) && text[n - 1] == '\n') {
+            uint32_t server;
+            text[n - 1] = 0;
+            if (!dns_parse_ipv4(text, &server))
+                return dns_resolve_ipv4_at(name, server, address);
+        }
+    }
     net_interface_info_t info;
     int info_error = net_get_info(&info);
     if (info_error < 0) return info_error;

@@ -320,9 +320,9 @@ static int put_file(int sock, udp_peer_t server, const char *remote,
 int main(char *argv[])
 {
     if (!argv || !argv[0] || !argv[1] || !argv[2] || !argv[3] ||
-        (argv[4] && argv[5]) ||
+        (argv[4] && argv[5] && argv[6]) ||
         (strcmp(argv[0], "get") && strcmp(argv[0], "put"))) {
-        dprintf(2, "usage: tftp get|put IPv4|hostname remote-path local-path [port]\n");
+        dprintf(2, "usage: tftp get|put IPv4|hostname remote-path local-path [port] [source-IPv4]\n");
         exit(2);
     }
     udp_peer_t server = {.port = 69};
@@ -334,7 +334,25 @@ int main(char *argv[])
         exit(2);
     }
     if (argv[4]) server.port = port;
-    int sock = udp_open(0);
+    uint32_t source = 0, ifindex = 0;
+    if (argv[4] && argv[5]) {
+        if (dns_parse_ipv4(argv[5], &source)) {
+            dprintf(2, "tftp: invalid source address\n");
+            exit(2);
+        }
+        for (uint32_t index = 1; index <= NET_IF_COUNT_CAP; index++) {
+            net_if_info_t info;
+            if (net_if_get(index, &info)) break;
+            for (unsigned i = 0; i < info.config.address_count; i++)
+                if (info.config.addresses[i].address == source)
+                    ifindex = index;
+        }
+        if (!ifindex) {
+            dprintf(2, "tftp: source address is not configured\n");
+            exit(2);
+        }
+    }
+    int sock = source ? udp_open_bound(0, 0, ifindex, source) : udp_open(0);
     if (sock < 0) {
         dprintf(2, "tftp: cannot open UDP port\n");
         exit(1);

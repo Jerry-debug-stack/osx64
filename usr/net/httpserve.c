@@ -23,11 +23,18 @@ static int port_number(const char *text, uint16_t *port)
 
 static int direct_peer(const udp_peer_t *peer)
 {
-    net_interface_info_t info;
-    if (net_get_info(&info) || !info.ipv4.address ||
-        !info.ipv4.netmask) return 0;
-    return (peer->ip & info.ipv4.netmask) ==
-           (info.ipv4.address & info.ipv4.netmask);
+    for (uint32_t index = 1; index <= NET_IF_COUNT_CAP; index++) {
+        net_if_info_t info;
+        if (net_if_get(index, &info)) break;
+        if (!info.link_up) continue;
+        for (unsigned i = 0; i < info.config.address_count; i++) {
+            net_if_address_t *addr = &info.config.addresses[i];
+            if (addr->netmask &&
+                (peer->ip & addr->netmask) ==
+                (addr->address & addr->netmask)) return 1;
+        }
+    }
+    return 0;
 }
 
 static int send_all(int fd, const char *data, size_t length)

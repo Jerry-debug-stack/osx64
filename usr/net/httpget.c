@@ -29,8 +29,8 @@ int main(char *argv[])
         output = argv[argc - 1];
         argc -= 2;
     }
-    if (argc < 1 || argc > 4) {
-        dprintf(2, "usage: httpget hostname|IPv4 [path] [port] [connect-IPv4] [-o file]\n");
+    if (argc < 1 || argc > 5) {
+        dprintf(2, "usage: httpget hostname|IPv4 [path] [port] [connect-IPv4] [source-IPv4] [-o file]\n");
         exit(2);
     }
     const char *host = argv[0];
@@ -48,11 +48,11 @@ int main(char *argv[])
     udp_peer_t peer = {.port = port};
     /* The optional address changes only the TCP destination. Keep the Host
      * header intact for a local relay or a specific virtual host. */
-    if (argc == 4 && dns_parse_ipv4(argv[3], &peer.ip)) {
+    if (argc >= 4 && dns_parse_ipv4(argv[3], &peer.ip)) {
         dprintf(2, "httpget: invalid connect address\n");
         exit(2);
     }
-    if (argc != 4 && dns_parse_ipv4(host, &peer.ip) &&
+    if (argc < 4 && dns_parse_ipv4(host, &peer.ip) &&
         dns_resolve_ipv4(host, &peer.ip)) {
         dprintf(2, "httpget: cannot resolve %s\n", host);
         exit(1);
@@ -65,7 +65,13 @@ int main(char *argv[])
         printf("httpget: request too long\n");
         exit(1);
     }
-    int fd = tcp_connect(&peer, 8000);
+    uint32_t source = 0;
+    if (argc == 5 && dns_parse_ipv4(argv[4], &source)) {
+        dprintf(2, "httpget: invalid source address\n");
+        exit(2);
+    }
+    int fd = source ? tcp_connect_bound(&peer, source, 8000) :
+                      tcp_connect(&peer, 8000);
     if (fd < 0) {
         dprintf(2, "httpget: connect failed (%d)\n", fd);
         if (fd == NET_ERR_ICMP) {

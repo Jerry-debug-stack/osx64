@@ -120,9 +120,13 @@ static int configured_server(char server[256])
 
 static int synchronized_once(const char *server, int daemon)
 {
-    net_interface_info_t info;
-    if (net_get_info(&info) || !info.link_up || !info.ipv4.address)
-        return -1;
+    int available = 0;
+    for (uint32_t index = 1; index <= NET_IF_COUNT_CAP; index++) {
+        net_if_info_t info;
+        if (net_if_get(index, &info)) break;
+        if (info.link_up && info.config.address_count) available = 1;
+    }
+    if (!available) return -1;
     uint32_t address;
     uint16_t port;
     if (server_address(server, &address, &port)) return -1;

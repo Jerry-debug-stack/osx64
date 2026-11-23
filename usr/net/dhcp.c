@@ -4,6 +4,7 @@
 #include "ustring.h"
 #include "uenv.h"
 #include "usignal.h"
+#include "network_control.h"
 
 #define DHCP_CLIENT_PORT 68
 #define DHCP_SERVER_PORT 67
@@ -53,6 +54,7 @@ typedef struct dhcp_lease {
 
 static int managed_parent;
 static uint32_t dns_override;
+static uint32_t interface_index = 1;
 
 static int parse_ip(const char *text, uint32_t *out)
 {
@@ -78,10 +80,29 @@ static int parse_ip(const char *text, uint32_t *out)
 static int owner_alive(void)
 {
     if (!managed_parent) return 1;
-    if (getppid() != managed_parent) return 0;
-    int manual = open("/run/network/manual", O_RDONLY, 0);
-    if (manual < 0) return 1;
-    close(manual);
+    return getppid() == managed_parent;
+}
+
+static int report_lease(unsigned operation, const net_ipv4_config_t *config)
+{
+    net_request_t request = {0};
+    request.operation = operation;
+    request.ifindex = interface_index;
+    if (config) request.lease = *config;
+    return net_request_submit(&request);
+}
+
+static int parse_index(const char *text, uint32_t *out)
+{
+    uint32_t value = 0;
+    if (!text || !*text) return -1;
+    for (; *text; text++) {
+        if (*text < '0' || *text > '9' || value > 100)
+            return -1;
+        value = value * 10 + *text - '0';
+    }
+    if (!value || value > NET_IF_ADDRESS_CAP) return -1;
+    *out = value;
     return 0;
 }
 
@@ -303,7 +324,8 @@ static int bind_reply(const dhcp_reply_t *ack, const dhcp_lease_t *old,
     if (!remaining) return -1;
     config.lease_seconds = ack->lease == UINT32_MAX ? UINT32_MAX :
                            (uint32_t)remaining;
-    if (!owner_alive() || net_set_config(&config)) return -1;
+    if (!owner_alive() || report_lease(NET_REQ_DHCP_LEASE, &config))
+        return -1;
 
     uint64_t t1 = ack->has_t1 ? (uint64_t)ack->t1 * 1000 : duration / 2;
     uint64_t t2 = ack->has_t2 ? (uint64_t)ack->t2 * 1000 : duration * 7 / 8;
@@ -334,7 +356,8 @@ static int acquire(int socket_fd, const uint8_t mac[6], uint32_t *xid,
                           offer.address, offer.server, &ack, &sent_ms);
         if (result == DHCP_EXCHANGE_NAK) continue;
         if (result || ack.address != offer.address) return -1;
-        int conflict = net_probe_address(ack.address, ack.mask);
+        int conflict = net_probe_address_if(interface_index,
+                                            ack.address, ack.mask);
         if (conflict == NET_PROBE_CONFLICT) {
             uint8_t decline[DHCP_PACKET_BYTES];
             udp_peer_t broadcast = {
@@ -392,20 +415,19 @@ static void manage_lease(int socket_fd, const uint8_t mac[6],
     uint64_t next_request = lease.t1_ms;
     for (;;) {
         uint64_t now;
-        net_interface_info_t info;
+        net_if_info_t info;
         if (!owner_alive()) break;
-        if (uptime_ms(&now) || net_get_info(&info)) break;
-        if (info.ipv4.address == lease.config.address &&
-            !info.ipv4.lease_seconds) break;
+        if (uptime_ms(&now) || net_if_get(interface_index, &info)) break;
+        if (info.config.address_count &&
+            info.config.addresses[0].address == lease.config.address &&
+            !info.config.addresses[0].lease_seconds) break;
         if (now >= lease.expiry_ms) {
-            if (info.ipv4.address == lease.config.address) {
-                net_ipv4_config_t empty = {0};
-                if (owner_alive()) net_set_config(&empty);
-            }
+            if (owner_alive())
+                (void)report_lease(NET_REQ_DHCP_EXPIRE, NULL);
             printf("dhcp: lease expired; requesting a new address\n");
             for (;;) {
-                if (!owner_alive() || net_get_info(&info) ||
-                    info.ipv4.address) goto done;
+                if (!owner_alive() || net_if_get(interface_index, &info))
+                    goto done;
                 if (info.link_up && !acquire(socket_fd, mac, &xid, &lease)) {
                     print_lease(&lease, "reacquired");
                     next_request = lease.t1_ms;
@@ -415,9 +437,10 @@ static void manage_lease(int socket_fd, const uint8_t mac[6],
             }
             continue;
         }
-        /* netctl clear/static or another owner supersedes this daemon. */
-        if (info.ipv4.address != lease.config.address ||
-            !info.ipv4.lease_seconds) break;
+        /* A manual mode switch or another lease owner supersedes us. */
+        if (!info.config.address_count ||
+            info.config.addresses[0].address != lease.config.address ||
+            !info.config.addresses[0].lease_seconds) break;
         if (now < next_request) {
             uint64_t until = next_request < lease.expiry_ms ?
                              next_request : lease.expiry_ms;
@@ -434,8 +457,8 @@ static void manage_lease(int socket_fd, const uint8_t mac[6],
             continue;
         }
         if (result == DHCP_EXCHANGE_NAK) {
-            net_ipv4_config_t empty = {0};
-            if (owner_alive()) net_set_config(&empty);
+            if (owner_alive())
+                (void)report_lease(NET_REQ_DHCP_EXPIRE, NULL);
             lease.expiry_ms = 0;
             continue;
         }
@@ -472,21 +495,23 @@ int main(char *argv[])
     if (argv && argv[0] && !strcmp(argv[0], "--foreground") && !argv[1])
         foreground = 1;
     else if (argv && argv[0] && !strcmp(argv[0], "--managed") &&
-             (!argv[1] || (argv[1] && !argv[2] &&
-              !parse_ip(argv[1], &dns_override) && dns_override))) {
+             argv[1] && !parse_index(argv[1], &interface_index) &&
+             (!argv[2] || (!argv[3] &&
+              !parse_ip(argv[2], &dns_override) && dns_override))) {
         foreground = 1;
         managed_parent = getppid();
         if (managed_parent <= 1) exit(1);
     } else if (argv && argv[0]) {
-        dprintf(2, "usage: dhcp [--foreground|--managed [DNS]]\n");
+        dprintf(2, "usage: dhcp [--foreground|--managed IFINDEX [DNS]]\n");
         exit(2);
     }
-    net_interface_info_t info;
-    if (net_get_info(&info) || !info.link_up) {
+    net_if_info_t info;
+    if (net_if_get(interface_index, &info) || !info.link_up) {
         dprintf(2, "dhcp: Ethernet interface unavailable\n");
         exit(1);
     }
-    int socket_fd = udp_open(DHCP_CLIENT_PORT);
+    int socket_fd = udp_open_bound(DHCP_CLIENT_PORT, 0,
+                                   interface_index, 0);
     if (socket_fd < 0) {
         dprintf(2, "dhcp: client port busy\n");
         exit(1);
