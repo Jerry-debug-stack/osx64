@@ -1,6 +1,11 @@
 #ifndef OS_NEWLIB_TIME_H
 #define OS_NEWLIB_TIME_H
 
+/* newlib's time.h gates timer_* on this target macro. */
+#ifndef _POSIX_TIMERS
+#define _POSIX_TIMERS 1
+#endif
+
 #include_next <time.h>
 
 /*

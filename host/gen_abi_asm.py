@@ -23,7 +23,7 @@ def main():
                               header, re.M)
     numbers = {name: int(value) for name, value in number_pairs}
     require(len(numbers) == len(number_pairs), "duplicate syscall name")
-    require(numbers.get("OS_SYS_LIMIT") == 128, "syscall table limit changed")
+    require(numbers.get("OS_SYS_LIMIT") == 136, "syscall table limit changed")
     calls = {name: value for name, value in numbers.items()
              if name != "OS_SYS_LIMIT"}
     require(sorted(calls.values()) == list(range(len(calls))),

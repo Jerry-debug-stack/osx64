@@ -89,7 +89,7 @@ PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
 
 # Bootstrap newlib install kept outside the osx64 repository so `make clean`
 # cannot delete it.  A reproducible build script will replace it later.
-NEWLIB_PREFIX ?= ../newlib/x86_64-elf-c99-osx64
+NEWLIB_PREFIX ?= ../newlib/x86_64-elf-c99
 NEWLIB_INCLUDE := $(NEWLIB_PREFIX)/include
 GCC_INCLUDE := $(shell gcc -print-file-name=include)
 NEWLIB_LIBC := $(NEWLIB_PREFIX)/lib/libc.a

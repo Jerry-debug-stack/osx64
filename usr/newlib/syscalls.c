@@ -110,6 +110,13 @@ extern int __os_sys_tty_setattr(int, const void *);
 extern int __os_sys_clock_gettime(void *);
 extern int __os_sys_clock_getmonotonic(void *);
 extern int __os_sys_clock_settime(const void *);
+extern int __os_sys_timer_create(int, int, int, uint64_t *);
+extern int __os_sys_timer_settime(uint64_t, int, const void *, void *);
+extern int __os_sys_timer_gettime(uint64_t, void *);
+extern int __os_sys_timer_delete(uint64_t);
+extern int __os_sys_timer_getoverrun(uint64_t);
+extern int __os_sys_setitimer(int, const void *, void *);
+extern int __os_sys_getitimer(int, void *);
 extern int __os_sys_get_cpu_time(uint64_t *, uint64_t *, uint64_t *, uint64_t *);
 extern int __os_sys_mknodat(int, const char *, int, uint32_t);
 extern int __os_sys_fchmodat(int, const char *, int, int);
@@ -149,6 +156,23 @@ typedef struct {
     uint64_t tv_sec;
     uint64_t tv_nsec;
 } raw_timespec_t;
+
+typedef struct {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+} raw_os_timespec_t;
+
+typedef struct {
+    raw_os_timespec_t it_value;
+    raw_os_timespec_t it_interval;
+} raw_os_itimerspec_t;
+
+typedef struct {
+    int64_t it_value_sec;
+    int64_t it_value_usec;
+    int64_t it_interval_sec;
+    int64_t it_interval_usec;
+} raw_os_itimerval_t;
 
 typedef struct {
     uint32_t c_iflag;
@@ -2057,4 +2081,166 @@ int chroot(const char *path)
 {
     int result = __os_sys_chroot(path);
     return result < 0 ? failed(result) : result;
+}
+
+
+static int raw_timespec_from_newlib(const struct timespec *in,
+                                    raw_os_timespec_t *out)
+{
+    if (!in || in->tv_sec < 0 || in->tv_nsec < 0 ||
+        in->tv_nsec >= 1000000000L) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    out->tv_sec = in->tv_sec;
+    out->tv_nsec = in->tv_nsec;
+    return 0;
+}
+
+static void timedate_from_raw(const raw_os_timespec_t *in,
+                              struct timespec *out)
+{
+    out->tv_sec = in->tv_sec;
+    out->tv_nsec = in->tv_nsec;
+}
+
+int timer_create(clockid_t clock_id, struct sigevent *__restrict evp,
+                 timer_t *__restrict timerid)
+{
+    if (!evp || !timerid) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    if (evp->sigev_notify == SIGEV_THREAD) {
+        set_errno(ENOTSUP);
+        return -1;
+    }
+    int result = __os_sys_timer_create((int)clock_id, evp->sigev_notify,
+                                       evp->sigev_signo, (uint64_t *)timerid);
+    return result < 0 ? failed(result) : result;
+}
+
+int timer_settime(timer_t timerid, int flags,
+                  const struct itimerspec *__restrict new_value,
+                  struct itimerspec *__restrict old_value)
+{
+    if (!new_value) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    raw_os_itimerspec_t n, o;
+    if (raw_timespec_from_newlib(&new_value->it_value, &n.it_value) < 0 ||
+        raw_timespec_from_newlib(&new_value->it_interval, &n.it_interval) < 0)
+        return -1;
+    int result = __os_sys_timer_settime((uint64_t)timerid, flags,
+                                        &n, old_value ? &o : NULL);
+    if (result < 0)
+        return failed(result);
+    if (old_value) {
+        timedate_from_raw(&o.it_value, &old_value->it_value);
+        timedate_from_raw(&o.it_interval, &old_value->it_interval);
+    }
+    return 0;
+}
+
+int timer_gettime(timer_t timerid, struct itimerspec *value)
+{
+    if (!value) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    raw_os_itimerspec_t raw;
+    int result = __os_sys_timer_gettime((uint64_t)timerid, &raw);
+    if (result < 0)
+        return failed(result);
+    timedate_from_raw(&raw.it_value, &value->it_value);
+    timedate_from_raw(&raw.it_interval, &value->it_interval);
+    return 0;
+}
+
+int timer_delete(timer_t timerid)
+{
+    int result = __os_sys_timer_delete((uint64_t)timerid);
+    return result < 0 ? failed(result) : result;
+}
+
+int timer_getoverrun(timer_t timerid)
+{
+    int result = __os_sys_timer_getoverrun((uint64_t)timerid);
+    return result < 0 ? failed(result) : result;
+}
+
+static void itimerval_from_raw(const raw_os_itimerval_t *raw,
+                               struct itimerval *out)
+{
+    out->it_value.tv_sec = raw->it_value_sec;
+    out->it_value.tv_usec = raw->it_value_usec;
+    out->it_interval.tv_sec = raw->it_interval_sec;
+    out->it_interval.tv_usec = raw->it_interval_usec;
+}
+
+int setitimer(int which, const struct itimerval *new_value,
+              struct itimerval *old_value)
+{
+    if (!new_value) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    raw_os_itimerval_t n = {
+        .it_value_sec = new_value->it_value.tv_sec,
+        .it_value_usec = new_value->it_value.tv_usec,
+        .it_interval_sec = new_value->it_interval.tv_sec,
+        .it_interval_usec = new_value->it_interval.tv_usec,
+    };
+    raw_os_itimerval_t o;
+    int result = __os_sys_setitimer(which, &n, old_value ? &o : NULL);
+    if (result < 0)
+        return failed(result);
+    if (old_value)
+        itimerval_from_raw(&o, old_value);
+    return 0;
+}
+
+int getitimer(int which, struct itimerval *value)
+{
+    if (!value) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    raw_os_itimerval_t raw;
+    int result = __os_sys_getitimer(which, &raw);
+    if (result < 0)
+        return failed(result);
+    itimerval_from_raw(&raw, value);
+    return 0;
+}
+
+unsigned int alarm(unsigned int seconds)
+{
+    struct itimerval new_value = {
+        .it_interval = { .tv_sec = 0, .tv_usec = 0 },
+        .it_value = { .tv_sec = (time_t)seconds, .tv_usec = 0 },
+    };
+    struct itimerval old_value;
+    if (setitimer(ITIMER_REAL, &new_value, &old_value) < 0)
+        return 0;
+    unsigned int remaining = (unsigned int)old_value.it_value.tv_sec;
+    if (old_value.it_value.tv_usec)
+        remaining++;
+    return remaining;
+}
+
+useconds_t ualarm(useconds_t usec, useconds_t interval)
+{
+    struct itimerval new_value = {
+        .it_interval = { .tv_sec = interval / 1000000,
+                         .tv_usec = interval % 1000000 },
+        .it_value = { .tv_sec = usec / 1000000,
+                      .tv_usec = usec % 1000000 },
+    };
+    struct itimerval old_value;
+    if (setitimer(ITIMER_REAL, &new_value, &old_value) < 0)
+        return 0;
+    return (useconds_t)old_value.it_value.tv_sec * 1000000U +
+           (useconds_t)old_value.it_value.tv_usec;
 }

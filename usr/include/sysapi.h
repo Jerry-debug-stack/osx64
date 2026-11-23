@@ -24,6 +24,23 @@ typedef struct utimespec {
     uint64_t   tv_nsec; // 纳秒
 } utimespec_t;
 
+typedef struct os_timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+} os_timespec_t;
+
+typedef struct os_itimerspec {
+    os_timespec_t it_value;
+    os_timespec_t it_interval;
+} os_itimerspec_t;
+
+typedef struct os_itimerval {
+    int64_t it_value_sec;
+    int64_t it_value_usec;
+    int64_t it_interval_sec;
+    int64_t it_interval_usec;
+} os_itimerval_t;
+
 typedef struct stat {
     /* Existing fields keep their old meaning; new fields are appended. */
     uint64_t block_size;

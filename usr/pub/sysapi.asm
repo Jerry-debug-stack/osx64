@@ -99,6 +99,13 @@ global __os_sys_net_probe_address_if
 global __os_sys_net_probe_address
 global __os_sys_sleep_ms
 global __os_sys_sleep_ns
+global __os_sys_timer_create
+global __os_sys_timer_settime
+global __os_sys_timer_gettime
+global __os_sys_timer_delete
+global __os_sys_timer_getoverrun
+global __os_sys_setitimer
+global __os_sys_getitimer
 global __os_sys_timer_test
 global __os_sys_timer_lazy_test
 global __os_sys_wait_test
@@ -724,6 +731,41 @@ section .text
 
     __os_sys_tcp_send_urgent:
         mov rax,OS_SYS_TCP_SEND_URGENT
+        int 0x80
+        ret
+
+    __os_sys_timer_create:
+        mov eax,OS_SYS_TIMER_CREATE
+        int 0x80
+        ret
+
+    __os_sys_timer_settime:
+        mov eax,OS_SYS_TIMER_SETTIME
+        int 0x80
+        ret
+
+    __os_sys_timer_gettime:
+        mov eax,OS_SYS_TIMER_GETTIME
+        int 0x80
+        ret
+
+    __os_sys_timer_delete:
+        mov eax,OS_SYS_TIMER_DELETE
+        int 0x80
+        ret
+
+    __os_sys_timer_getoverrun:
+        mov eax,OS_SYS_TIMER_GETOVERRUN
+        int 0x80
+        ret
+
+    __os_sys_setitimer:
+        mov eax,OS_SYS_SETITIMER
+        int 0x80
+        ret
+
+    __os_sys_getitimer:
+        mov eax,OS_SYS_GETITIMER
         int 0x80
         ret
 

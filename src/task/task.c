@@ -107,6 +107,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     INIT_LIST_HEAD(&new_task->wait_list_item);
     wait_queue_init(&new_task->wait_queue);
     spin_list_init(&new_task->timers);
+    posix_timers_init(new_task);
     new_task->cr3 = (uint64_t)vir_ptable4;
     new_task->user_brk = USER_HEAP_START;
     new_task->cpuid = 0;
@@ -642,6 +643,13 @@ static void discard_task_timers(CPU_ITEM *cpu, pcb_t *task)
         timer_t *timer = container_of(pos, timer_t, in_task_item);
         list_del_init(&timer->in_task_item);
         list_del_init(&timer->list_item);
+        if (timer->timer_type == TIMER_POSIX) {
+            /* The timer is embedded in pcb->posix_timers/real_timer and
+             * must not be kfree()d here. */
+            posix_timer_t *pt = container_of(timer, posix_timer_t, timer);
+            pt->armed = false;
+            continue;
+        }
         list_add_tail(&timer->list_item, &retired);
     }
     spin_unlock(&cpu->timer_list.lock);
@@ -1190,6 +1198,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     cr0 |= CR0_TS;
     write_cr0(cr0);
     
+    posix_timers_discard(current);
     syscall_account_exit();
     asm_execv_out(
         (uint64_t)current + DEFAULT_PCB_SIZE - sizeof(registers_t),

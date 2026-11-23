@@ -81,6 +81,10 @@ extension. Standard `sync()` remains the POSIX `void` interface.
   implement output drain/flush ordering beyond its existing input flush.
 - `select()` is implemented in the adapter as a conversion to the kernel
   `poll` path; `pselect()` is still absent.
+- POSIX interval timers are implemented: `alarm`, `ualarm`,
+  `getitimer`/`setitimer(ITIMER_REAL)`, and
+  `timer_create/timer_settime/timer_gettime/timer_delete/
+  timer_getoverrun` for `SIGEV_SIGNAL`/`SIGEV_NONE`.
 
 ## P1 result
 

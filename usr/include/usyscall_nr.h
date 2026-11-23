@@ -127,7 +127,14 @@
 #define OS_SYS_SOCKET_SHUTDOWN        122
 #define OS_SYS_SOCKET_NAME            123
 #define OS_SYS_SOCKET_OPTION          124
+#define OS_SYS_TIMER_CREATE           125
+#define OS_SYS_TIMER_SETTIME          126
+#define OS_SYS_TIMER_GETTIME          127
+#define OS_SYS_TIMER_DELETE           128
+#define OS_SYS_TIMER_GETOVERRUN       129
+#define OS_SYS_SETITIMER              130
+#define OS_SYS_GETITIMER              131
 
-#define OS_SYS_LIMIT                 128
+#define OS_SYS_LIMIT                 136
 
 #endif

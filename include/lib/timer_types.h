@@ -10,7 +10,8 @@ enum timer_type_enum {
     TIMER_SYS_PERIODIC,
     TIMER_SLEEP,
     TIMER_WAIT,
-    TIMER_MAINTENANCE
+    TIMER_MAINTENANCE,
+    TIMER_POSIX
 };
 typedef struct timer {
     uint64_t deadline_ns;

@@ -11,6 +11,7 @@
 #include "unet.h"
 #include "usignal.h"
 #include "fs/fs.h"
+#include "os_timer.h"
 
 struct pty_pair;
 
@@ -83,6 +84,8 @@ typedef struct pcb
     list_head_t wait_list_item;
     wait_queue_t wait_queue;
     wait_ctx_t io_wait;
+    posix_timer_t posix_timers[POSIX_TIMER_MAX];
+    posix_timer_t real_timer;
     uint32_t preempt_num;
     uint64_t io_wakeup_stamp;
     uint8_t io_wakeup_sampled;

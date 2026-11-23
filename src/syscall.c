@@ -75,6 +75,16 @@ int sys_sleep_ms(uint32_t milliseconds);
 int sys_sleep_ns(uint64_t nanoseconds);
 int sys_timer_test(uint64_t nanoseconds, uint32_t signal);
 int sys_timer_lazy_test(uint64_t nanoseconds);
+int sys_timer_create(int clockid, int notify, int signo, uint64_t *timerid);
+int sys_timer_settime(uint64_t timerid, int flags,
+                      const os_itimerspec_t *new_value,
+                      os_itimerspec_t *old_value);
+int sys_timer_gettime(uint64_t timerid, os_itimerspec_t *value);
+int sys_timer_delete(uint64_t timerid);
+int sys_timer_getoverrun(uint64_t timerid);
+int sys_setitimer(int which, const os_itimerval_t *new_value,
+                  os_itimerval_t *old_value);
+int sys_getitimer(int which, os_itimerval_t *value);
 int sys_wait_test(uint64_t nanoseconds);
 int sys_wait_test_wake(void);
 int sys_pipe(int pipe[2]);
@@ -704,6 +714,13 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_SOCKET_SHUTDOWN] = net_socket_shutdown,
     [OS_SYS_SOCKET_NAME] = net_socket_name,
     [OS_SYS_SOCKET_OPTION] = net_socket_option,
+    [OS_SYS_TIMER_CREATE] = sys_timer_create,
+    [OS_SYS_TIMER_SETTIME] = sys_timer_settime,
+    [OS_SYS_TIMER_GETTIME] = sys_timer_gettime,
+    [OS_SYS_TIMER_DELETE] = sys_timer_delete,
+    [OS_SYS_TIMER_GETOVERRUN] = sys_timer_getoverrun,
+    [OS_SYS_SETITIMER] = sys_setitimer,
+    [OS_SYS_GETITIMER] = sys_getitimer,
     [OS_SYS_FSTAT] = sys_fstat,
     [OS_SYS_UUID_CONFIG] = user_uuid_config,
     [OS_SYS_USB_SCAN] = sys_usb_scan,
