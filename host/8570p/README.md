@@ -12,15 +12,15 @@ PXE host address:    192.168.77.1/24 on enp0s13f0u1u4
 Target MAC:          a0:d3:c1:6f:64:58
 Host USB NIC:        6c:1f:f7:d1:b1:fb (ASIX AX88179)
 Serial bridge:       067b:23a3 ATEN/Prolific, sysfs ttyUSB0 = 188:0
-Active PXE release:  pxe-probe-1
+Active PXE release:  disk-v00000001
 TFTP root:           /var/lib/tftp/osx64
 Root UUID:           64034b95-dae9-4691-b1d0-59aed7d4f10a
 Controller requests: /run/osx64-8570p/requests
 ```
 
-`/dev/ttyUSB0` is not currently present even though the device is in sysfs;
-use SSH while that node is missing.  `devnet bootstrap` contains a udev rule
-and an `mknod` fallback.
+`/dev/ttyUSB0` and `/dev/osx64-serial` are currently present. If the tty node
+disappears, use SSH; `devnet bootstrap` installs a udev rule and an `mknod`
+fallback.
 
 ## One systemd unit
 
@@ -202,12 +202,15 @@ The DHCP configuration advertises both legacy `i386-pc/core.0` and
 and `user-update.tar`.  Use the firmware boot-menu/order to select PXE; the
 host cannot change the laptop firmware boot order.
 
-The first menu entry uses the RAM user bundle (`user=module`); the second uses
-the installed disk userspace.  The selected SYSTEM partition must match
-`PXE_ROOT_UUID` in `pxe/8570p.env`.
+The active `disk-v00000001` PXE menu first finds the AHCI BOOT partition by
+`osx64-boot.marker` and loads its `/grub/grub.cfg`; its second entry loads the
+PXE kernel and RAM user bundle. This keeps the installed disk release active
+while firmware prefers PXE. Normal `devnet publish` releases instead default
+to the RAM user bundle; check the release menu before changing the active
+release. The selected SYSTEM partition must match `PXE_ROOT_UUID` in
+`pxe/8570p.env`.
 
-The target user bundle is currently about 54 MiB (exact current tar is
-56,084,480 bytes).  The kernel limit is 96 MiB
+The current PXE user bundle is 59,002,880 bytes. The kernel limit is 96 MiB
 (`USER_BUNDLE_MAX_BYTES`); do not reduce it back to 16 MiB or the bundle is
 rejected as invalid.
 
