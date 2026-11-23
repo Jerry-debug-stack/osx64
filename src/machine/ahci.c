@@ -47,6 +47,8 @@ extern uint64_t *vir_ptable4;
 #define AHCI_RECOVERY_POLL_US 100
 #define AHCI_RECOVERY_POLLS 10000
 #define AHCI_IDENTIFY_POLLS 100000
+#define AHCI_REQUEST_TIMEOUT_NS UINT64_C(5000000000)
+#define AHCI_REQUEST_ATTEMPTS 2
 #define AHCI_PORT_IRQS ((1U << 0) | AHCI_PORT_FATAL_IS)
 #define AHCI_PORT_PIO_IRQ (1U << 1)
 
@@ -80,7 +82,8 @@ static void ahci_irq(void)
             if (dev->hba != hba || !(ports & (1U << dev->port_no)) ||
                 !spin_trylock(&dev->lock))
                 continue;
-            if (!((__atomic_load_n(&dev->pending_is, __ATOMIC_ACQUIRE) |
+            if (!dev->failed && !dev->recovering &&
+                !((__atomic_load_n(&dev->pending_is, __ATOMIC_ACQUIRE) |
                    dev->port->is) & AHCI_PORT_FATAL_IS)) {
                 ahci_collect_completed_locked(dev, dev->port->ci);
                 ahci_refill_locked(dev);
@@ -119,6 +122,13 @@ static void ahci_finish_request(ahci_request_t *req, int status)
     }
 }
 
+static void ahci_free_request(ahci_request_t *req)
+{
+    if (req->dma_pages)
+        free_n_pages_4k(req->dma_pages, (uint64_t)easy_linear2phy(req->buffer));
+    kfree(req);
+}
+
 /* A single waiter can be published from hard IRQ without blocking on either
  * its wait-queue lock or its CPU's ready-list lock. */
 static bool ahci_finish_request_irq(ahci_request_t *req, int status)
@@ -149,7 +159,7 @@ static bool ahci_finish_request_irq(ahci_request_t *req, int status)
 }
 
 /* -2 means DMA could still be active; callers must retain its buffers. */
-static int ahci_restart_port(hba_port_t *port)
+static int ahci_stop_port_data(hba_port_t *port)
 {
     port->cmd &= ~HBA_PxCMD_ST;
     int poll = 0;
@@ -157,9 +167,21 @@ static int ahci_restart_port(hba_port_t *port)
         hpet_udelay(AHCI_RECOVERY_POLL_US);
     if (port->cmd & HBA_PxCMD_CR)
         return -2;
+    return 0;
+}
+
+static int ahci_restart_port(hba_port_t *port)
+{
+    int stopped = ahci_stop_port_data(port);
+    if (stopped)
+        return stopped;
 
     port->serr = UINT32_MAX;
     port->is = UINT32_MAX;
+    /* ST=0 and CR=0 make DMA buffers safe to release, but outstanding CI
+     * bits could execute again if ST is set. A port reset is needed first. */
+    if (port->ci || port->sact)
+        return -1;
     /* A busy device needs COMRESET, which is not yet supported here. */
     if (port->tfd & (ATA_DEV_BUSY | ATA_DEV_DRQ))
         return -1;
@@ -167,6 +189,30 @@ static int ahci_restart_port(hba_port_t *port)
         return -1;
     port->cmd |= HBA_PxCMD_ST;
     return 0;
+}
+
+/* The caller has stopped command DMA, or owns the failed port permanently.
+ * When CR remains set, active requests keep their private DMA buffers alive
+ * after their waiting tasks receive an error. */
+static void ahci_fail_outstanding_locked(ahci_device_t *dev, int status,
+                                         bool dma_may_run)
+{
+    ahci_wake_completed_locked(dev);
+    for (int s = 0; s < 32; s++) {
+        ahci_request_t *req = dev->active[s];
+        if (!req) continue;
+        if (dma_may_run)
+            req->retained_dma = 1;
+        else
+            dev->active[s] = NULL;
+        if (!req->finished)
+            ahci_finish_request(req, status);
+    }
+    while (!list_empty(&dev->req_queue)) {
+        list_head_t *first = dev->req_queue.next;
+        list_del_init(first);
+        ahci_finish_request(container_of(first, ahci_request_t, list), status);
+    }
 }
 
 static void ahci_register_device(hba_mem_t *hba, int port_no,
@@ -283,6 +329,11 @@ void ahci_kernel_thread(void) {
             spin_lock(&dev->lock);
             ahci_wake_completed_locked(dev);
 
+            if (dev->recovering) {
+                spin_unlock(&dev->lock);
+                continue;
+            }
+
             if (dev->failed) {
                 /* A stop can finish after the bounded recovery poll. Keep
                  * request buffers pinned until both ST and CR are clear. */
@@ -291,7 +342,8 @@ void ahci_kernel_thread(void) {
                         ahci_request_t *req = dev->active[s];
                         if (!req) continue;
                         dev->active[s] = NULL;
-                        ahci_finish_request(req, OS_ERR_IO);
+                        if (!req->finished)
+                            ahci_finish_request(req, OS_ERR_IO);
                     }
                     if (dev->command_pages[0]) {
                         /* The FIS receive engine may still write to page 0. */
@@ -326,6 +378,7 @@ void ahci_kernel_thread(void) {
             uint32_t issued = dev->port->ci;
             if (port_status & AHCI_PORT_FATAL_IS) {
                 uint32_t error_slot = (dev->port->cmd >> 8) & 31;
+                dev->recovering = 1;
                 spin_unlock(&dev->lock);
                 wb_printf("[ AHCI  ] port %d error (is=%#x ci=%#x slot=%d)\n",
                           dev->port_no, port_status, issued, error_slot);
@@ -334,16 +387,10 @@ void ahci_kernel_thread(void) {
                 int restarted = ahci_restart_port(dev->port);
                 spin_lock(&dev->lock);
                 dev->failed = restarted != 0;
-                for (int s = 0; s < 32; s++) {
-                    ahci_request_t *req = dev->active[s];
-                    if (!req) continue;
-                    if (restarted == -2)
-                        continue;
-                    dev->active[s] = NULL;
-                    ahci_finish_request(req,
-                        req->flush || (issued & (1U << s)) ||
-                        (uint32_t)s == error_slot ? OS_ERR_IO : 0);
-                }
+                ahci_fail_outstanding_locked(dev, OS_ERR_IO,
+                                             restarted == -2);
+                __atomic_store_n(&dev->pending_is, 0, __ATOMIC_RELEASE);
+                dev->recovering = 0;
                 spin_unlock(&dev->lock);
                 if (restarted)
                     wb_printf("[ AHCI  ] port %d recovery failed (is=%#x tfd=%#x)\n",
@@ -369,7 +416,7 @@ void ahci_kernel_thread(void) {
  * both the software owner and the HBA issue bits must say the slot is free. */
 static int ahci_available_slot(ahci_device_t *dev, bool flush)
 {
-    if (dev->failed ||
+    if (dev->failed || dev->recovering ||
         ((__atomic_load_n(&dev->pending_is, __ATOMIC_ACQUIRE) |
           dev->port->is) & AHCI_PORT_FATAL_IS))
         return -1;
@@ -461,11 +508,71 @@ static void ahci_wake_completed_irq_locked(ahci_device_t *dev)
     }
 }
 
-int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
-                void *buf, int write, int flush) {
-    if ((!flush && (!count || !dev->logical_sector_bytes ||
-                    (uint64_t)count * dev->logical_sector_bytes +
-                    ((uint64_t)buf & 0xfff) > AHCI_PRDT_BYTES)) ||
+/* Runs in the waiting task, after its deadline. A queued request can simply
+ * be removed. For an issued request, quiesce the whole port before releasing
+ * any caller-owned memory; no other request can enter during recovery. */
+static void ahci_timeout_request(ahci_device_t *dev, ahci_request_t *req)
+{
+    uint8_t intr = io_cli();
+    spin_lock(&dev->lock);
+    if (!dev->recovering && !dev->failed &&
+        !((__atomic_load_n(&dev->pending_is, __ATOMIC_ACQUIRE) |
+           dev->port->is) & AHCI_PORT_FATAL_IS))
+        ahci_collect_completed_locked(dev, dev->port->ci);
+    ahci_wake_completed_locked(dev);
+    if (req->finished) {
+        if (!dev->recovering && !dev->failed)
+            ahci_refill_locked(dev);
+        spin_unlock(&dev->lock);
+        io_set_intr(intr);
+        return;
+    }
+    if (req->slot < 0) {
+        list_del_init(&req->list);
+        ahci_finish_request(req, OS_ERR_TIMEOUT);
+        if (!dev->recovering && !dev->failed)
+            ahci_refill_locked(dev);
+        spin_unlock(&dev->lock);
+        io_set_intr(intr);
+        return;
+    }
+    if (dev->recovering || dev->failed) {
+        /* Another task owns recovery, or the engine is already unsafe. Keep
+         * this request's DMA pages until reboot rather than risk a late DMA. */
+        req->retained_dma = 1;
+        ahci_finish_request(req, OS_ERR_TIMEOUT);
+        spin_unlock(&dev->lock);
+        io_set_intr(intr);
+        return;
+    }
+    dev->recovering = 1;
+    if (dev->timeout_streak < AHCI_REQUEST_ATTEMPTS)
+        dev->timeout_streak++;
+    bool offline = dev->timeout_streak >= AHCI_REQUEST_ATTEMPTS;
+    spin_unlock(&dev->lock);
+    io_set_intr(intr);
+
+    int restarted = offline ? ahci_stop_port_data(dev->port) :
+                              ahci_restart_port(dev->port);
+    intr = io_cli();
+    spin_lock(&dev->lock);
+    dev->failed = offline || restarted != 0;
+    ahci_fail_outstanding_locked(dev, OS_ERR_TIMEOUT, restarted == -2);
+    __atomic_store_n(&dev->pending_is, 0, __ATOMIC_RELEASE);
+    dev->recovering = 0;
+    spin_unlock(&dev->lock);
+    io_set_intr(intr);
+    wb_printf("[ AHCI  ] port %d command timeout; %s\n", dev->port_no,
+              offline ? "port offline" :
+              restarted == 0 ? "recovery succeeded" : "recovery failed");
+}
+
+static int ahci_submit_once(ahci_device_t *dev, uint64_t lba, uint32_t count,
+                            void *buf, int write, int flush)
+{
+    uint64_t bytes = (uint64_t)count * dev->logical_sector_bytes;
+    if ((!flush && (!count || !buf || !dev->logical_sector_bytes ||
+                    bytes > AHCI_PRDT_BYTES)) ||
         (flush && (count || buf)))
         return OS_ERR_INVALID;
     ahci_request_t *req = kmalloc(sizeof(*req));
@@ -474,27 +581,38 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
 
     req->lba = lba;
     req->count = count;
-    req->buffer = buf;
     req->write = write;
     req->flush = flush;
+    req->slot = -1;
     req->finished = 0;
     init_wait_queue(&req->wq);
     INIT_LIST_HEAD(&req->list);
-    if (!flush && ahci_prepare_prdt(req->prdt, &req->prdtl, buf, count,
-                                    dev->logical_sector_bytes,
-                                    get_current()->cr3)) {
-        kfree(req);
-        return OS_ERR_INVALID;
+    if (!flush) {
+        req->dma_pages = (bytes + 4095) / 4096;
+        uint64_t dma_phy = alloc_n_pages_4k(req->dma_pages);
+        if (!dma_phy) {
+            kfree(req);
+            return OS_ERR_NO_MEMORY;
+        }
+        req->buffer = easy_phy2linear(dma_phy);
+        if (write)
+            memcpy(req->buffer, buf, bytes);
+        if (ahci_prepare_prdt(req->prdt, &req->prdtl, req->buffer, count,
+                              dev->logical_sector_bytes,
+                              (uint64_t)vir_ptable4)) {
+            ahci_free_request(req);
+            return OS_ERR_INVALID;
+        }
     }
 
     /* The short issue path needs IRQ exclusion for its device lock. A fast
      * completion may run before this caller reaches its wait queue. */
     uint8_t intr = io_cli();
     spin_lock(&dev->lock);
-    if (dev->failed) {
+    if (dev->failed || dev->recovering) {
         spin_unlock(&dev->lock);
         io_set_intr(intr);
-        kfree(req);
+        ahci_free_request(req);
         return OS_ERR_IO;
     }
     int slot = list_empty(&dev->req_queue) ?
@@ -505,7 +623,7 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
     else if (ahci_issue_locked(dev, req, slot)) {
         spin_unlock(&dev->lock);
         io_set_intr(intr);
-        kfree(req);
+        ahci_free_request(req);
         return OS_ERR_INVALID;
     }
     spin_unlock(&dev->lock);
@@ -513,20 +631,52 @@ int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
     if (queued && ahci_mgr.event_ready)
         irq_event_signal(&ahci_mgr.event);
 
-    /* Completion sets finished while holding this same lock. If it ran
-     * before the waiter arrived, do not sleep. Otherwise scheduling releases
-     * the lock only after this task is on the wait list. */
-    uint8_t wait_intr = io_cli();
-    spin_lock(&req->wq.lock);
-    if (!req->finished)
-        sleep_on_locked(&req->wq);
-    else
-        spin_unlock(&req->wq.lock);
-    int status = req->status;
-    io_set_intr(wait_intr);
+    uint64_t deadline = hpet_time_ns() + AHCI_REQUEST_TIMEOUT_NS;
+    int status;
+    for (;;) {
+        /* Completion and timed sleep share the wait lock, so an IRQ cannot
+         * complete between the finished check and the scheduler handoff. */
+        uint8_t wait_intr = io_cli();
+        spin_lock(&req->wq.lock);
+        if (req->finished) {
+            status = req->status;
+            spin_unlock(&req->wq.lock);
+            io_set_intr(wait_intr);
+            break;
+        }
+        wait_result_t result = wait_on_timeout_locked(&req->wq, deadline, false);
+        io_set_intr(wait_intr);
+        if (result == WAIT_TIMEOUT)
+            ahci_timeout_request(dev, req);
+    }
 
-    kfree(req);
+    if (!status && !flush && !write)
+        memcpy(buf, req->buffer, bytes);
+    if (!req->retained_dma)
+        ahci_free_request(req);
     return status;
+}
+
+int ahci_submit(ahci_device_t *dev, uint64_t lba, uint32_t count,
+                void *buf, int write, int flush)
+{
+    int result = OS_ERR_IO;
+    for (int attempt = 0; attempt < AHCI_REQUEST_ATTEMPTS; attempt++) {
+        result = ahci_submit_once(dev, lba, count, buf, write, flush);
+        if (result == 0) {
+            uint8_t intr = io_cli();
+            spin_lock(&dev->lock);
+            dev->timeout_streak = 0;
+            spin_unlock(&dev->lock);
+            io_set_intr(intr);
+            break;
+        }
+        if (result != OS_ERR_IO && result != OS_ERR_TIMEOUT)
+            break;
+        if (dev->failed || dev->recovering)
+            break;
+    }
+    return result;
 }
 
 // Check device type
