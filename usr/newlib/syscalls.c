@@ -6,6 +6,10 @@
  */
 
 #include <errno.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <pwd.h>
 #include <grp.h>
@@ -53,6 +57,19 @@ extern int __os_sys_readlinkat(int, const char *, char *, size_t);
 extern long __os_sys_read(int, void *, size_t);
 extern long __os_sys_write(int, const void *, size_t);
 extern int __os_sys_close(int);
+extern int __os_sys_poll(struct pollfd *, unsigned int, int);
+extern int __os_sys_socket(int, int, int);
+extern int __os_sys_socket_bind(int, const struct sockaddr *, socklen_t);
+extern int __os_sys_socket_listen(int, int);
+extern int __os_sys_socket_connect(int, const struct sockaddr *, socklen_t);
+extern int __os_sys_socket_accept(int, struct sockaddr *, socklen_t *);
+extern int __os_sys_socket_sendto(int, const void *, size_t, int,
+                                   const struct sockaddr *, socklen_t);
+extern int __os_sys_socket_recvfrom(int, void *, size_t, int,
+                                     struct sockaddr *, socklen_t *);
+extern int __os_sys_socket_shutdown(int, int);
+extern int __os_sys_socket_name(int, struct sockaddr *, socklen_t *, int);
+extern int __os_sys_socket_option(int, int, int, void *, socklen_t *, int);
 extern long __os_sys_lseek(int, long, int);
 extern int __os_sys_ftruncate(int, long);
 extern int __os_sys_truncate(const char *, long);
@@ -189,6 +206,8 @@ static int os_errno(int result)
     case OS_ERR_SPIPE: return ESPIPE;
     case OS_ERR_NO_PROCESS: return ESRCH;
     case OS_ERR_SYMLINK_LOOP: return ELOOP;
+    case OS_ERR_IN_PROGRESS: return EINPROGRESS;
+    case OS_ERR_ALREADY: return EALREADY;
     case OS_ERR_BROKEN_PIPE: return EPIPE;
     default: return EIO;
     }
@@ -204,6 +223,145 @@ static int failed(int result)
 {
     set_errno(os_errno(result));
     return -1;
+}
+
+int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
+{
+    if (count > 64) { set_errno(EINVAL); return -1; }
+    int result = __os_sys_poll(fds, (unsigned int)count, timeout_ms);
+    return result < 0 ? failed(result) : result;
+}
+
+int socket(int domain, int type, int protocol)
+{
+    int result = __os_sys_socket(domain, type, protocol);
+    return result < 0 ? failed(result) : result;
+}
+
+int bind(int fd, const struct sockaddr *address, socklen_t length)
+{
+    int result = __os_sys_socket_bind(fd, address, length);
+    return result < 0 ? failed(result) : result;
+}
+
+int listen(int fd, int backlog)
+{
+    int result = __os_sys_socket_listen(fd, backlog);
+    return result < 0 ? failed(result) : result;
+}
+
+int connect(int fd, const struct sockaddr *address, socklen_t length)
+{
+    int result = __os_sys_socket_connect(fd, address, length);
+    return result < 0 ? failed(result) : result;
+}
+
+int accept(int fd, struct sockaddr *address, socklen_t *length)
+{
+    int result = __os_sys_socket_accept(fd, address, length);
+    return result < 0 ? failed(result) : result;
+}
+
+ssize_t sendto(int fd, const void *data, size_t length, int flags,
+               const struct sockaddr *address, socklen_t address_length)
+{
+    int result = __os_sys_socket_sendto(fd, data, length, flags,
+                                        address, address_length);
+    return result < 0 ? failed(result) : result;
+}
+
+ssize_t send(int fd, const void *data, size_t length, int flags)
+{
+    return sendto(fd, data, length, flags, NULL, 0);
+}
+
+ssize_t recvfrom(int fd, void *data, size_t length, int flags,
+                 struct sockaddr *address, socklen_t *address_length)
+{
+    int result = __os_sys_socket_recvfrom(fd, data, length, flags,
+                                          address, address_length);
+    return result < 0 ? failed(result) : result;
+}
+
+ssize_t recv(int fd, void *data, size_t length, int flags)
+{
+    return recvfrom(fd, data, length, flags, NULL, NULL);
+}
+
+int shutdown(int fd, int how)
+{
+    int result = __os_sys_socket_shutdown(fd, how);
+    return result < 0 ? failed(result) : result;
+}
+
+int getsockname(int fd, struct sockaddr *address, socklen_t *length)
+{
+    int result = __os_sys_socket_name(fd, address, length, 0);
+    return result < 0 ? failed(result) : result;
+}
+
+int getpeername(int fd, struct sockaddr *address, socklen_t *length)
+{
+    int result = __os_sys_socket_name(fd, address, length, 1);
+    return result < 0 ? failed(result) : result;
+}
+
+int setsockopt(int fd, int level, int option, const void *value,
+               socklen_t length)
+{
+    int result = __os_sys_socket_option(fd, level, option, (void *)value,
+                                        &length, 1);
+    return result < 0 ? failed(result) : result;
+}
+
+int getsockopt(int fd, int level, int option, void *value,
+               socklen_t *length)
+{
+    int result = __os_sys_socket_option(fd, level, option, value, length, 0);
+    if (result < 0) return failed(result);
+    if (level == SOL_SOCKET && option == SO_ERROR) {
+        int code = *(int *)value;
+        if (code < 0) *(int *)value = os_errno(code);
+    }
+    return 0;
+}
+
+uint16_t htons(uint16_t value) { return __builtin_bswap16(value); }
+uint16_t ntohs(uint16_t value) { return __builtin_bswap16(value); }
+uint32_t htonl(uint32_t value) { return __builtin_bswap32(value); }
+uint32_t ntohl(uint32_t value) { return __builtin_bswap32(value); }
+
+int inet_pton(int family, const char *text, void *address)
+{
+    if (family != AF_INET) { set_errno(EAFNOSUPPORT); return -1; }
+    if (!text || !address) { set_errno(EFAULT); return -1; }
+    unsigned char bytes[4];
+    const char *p = text;
+    for (int part = 0; part < 4; part++) {
+        unsigned value = 0, digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            value = value * 10U + (unsigned)(*p++ - '0');
+            if (++digits > 3 || value > 255) return 0;
+        }
+        if (!digits) return 0;
+        bytes[part] = (unsigned char)value;
+        if (part < 3) {
+            if (*p++ != '.') return 0;
+        } else if (*p) return 0;
+    }
+    memcpy(address, bytes, sizeof(bytes));
+    return 1;
+}
+
+char *inet_ntop(int family, const void *address, char *text,
+                socklen_t length)
+{
+    if (family != AF_INET) { set_errno(EAFNOSUPPORT); return NULL; }
+    if (!address || !text) { set_errno(EFAULT); return NULL; }
+    if (length < INET_ADDRSTRLEN) { set_errno(ENOSPC); return NULL; }
+    const unsigned char *p = address;
+    snprintf(text, length, "%u.%u.%u.%u", p[0], p[1], p[2], p[3]);
+    return text;
 }
 
 static int map_open_flags(int flags)
