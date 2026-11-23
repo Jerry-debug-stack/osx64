@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "unet.h"
+#include "usocket.h"
 
 #define NET_ETH_FRAME_MAX 1514
 
@@ -85,5 +86,20 @@ int net_probe_address_if(uint32_t ifindex, uint32_t address,
                          uint32_t netmask);
 /* Return 0 if unused, 1 on an ARP conflict, negative on failure. */
 int net_probe_address(uint32_t address, uint32_t netmask);
+
+int net_socket_open(int domain, int type, int protocol);
+int net_socket_bind(int fd, const os_sockaddr_in_t *address, uint32_t length);
+int net_socket_listen(int fd, int backlog);
+int net_socket_connect(int fd, const os_sockaddr_in_t *address, uint32_t length);
+int net_socket_accept(int fd, os_sockaddr_in_t *address, uint32_t *length);
+int net_socket_sendto(int fd, const void *data, size_t size, int flags,
+                      const os_sockaddr_in_t *address, uint32_t length);
+int net_socket_recvfrom(int fd, void *data, size_t size, int flags,
+                        os_sockaddr_in_t *address, uint32_t *length);
+int net_socket_shutdown(int fd, int how);
+int net_socket_name(int fd, os_sockaddr_in_t *address, uint32_t *length,
+                    int peer);
+int net_socket_option(int fd, int level, int option, void *value,
+                      uint32_t *length, int set);
 
 #endif

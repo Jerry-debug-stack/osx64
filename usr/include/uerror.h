@@ -52,6 +52,8 @@ enum os_error {
     OS_ERR_SPIPE = -141,
     OS_ERR_NO_PROCESS = -142,
     OS_ERR_SYMLINK_LOOP = -138,
+    OS_ERR_IN_PROGRESS = -143,
+    OS_ERR_ALREADY = -144,
 };
 
 #endif

@@ -20,6 +20,7 @@
 #include "fs/pipe.h"
 
 void init_block(void);
+void poll_init(void);
 
 extern void init_cwd_for_started_tasks(struct dentry *root);
 
@@ -72,6 +73,7 @@ static dentry_t *task_root(void)
 
 
 void init_fs_mem(void){
+    poll_init();
     init_block();
     (void)locks_init();
     (void)file_cache_init();
@@ -1493,6 +1495,7 @@ static struct file *vfs_open(const char *path, int flags, int mode, int *error)
 
 static bool vfs_stream_io(const struct file *file)
 {
+    if (!file->inode) return true;
     /* devfs records the device kind on its dentry, not in inode->mode. */
     return (file->dentry &&
             (file->dentry->flags & DENTRY_CHARACTER_DEV)) ||
@@ -1509,6 +1512,8 @@ ssize_t vfs_read(struct file *file, char *buf, size_t count)
      * the same open file (dup/fork), so holding the offset lock would also
      * block that peer's write. These streams do not use file->pos. */
     bool stream = vfs_stream_io(file);
+    if (!file->inode)
+        return file->file_ops->read(file, buf, count, NULL);
     if (!stream)
         mutex_lock(&file->lock);
     read_lock(&file->inode->i_meta_lock);
@@ -1535,6 +1540,8 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
         return file && file->inode && S_ISDIR(file->inode->mode) ?
                OS_ERR_IS_DIR : OS_ERR_UNSUPPORTED;
     bool stream = vfs_stream_io(file);
+    if (!file->inode)
+        return file->file_ops->write(file, buf, count, NULL);
     if (!stream)
         mutex_lock(&file->lock);
     mutex_lock(&file->inode->i_data_lock);

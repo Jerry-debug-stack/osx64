@@ -10,6 +10,7 @@
 #include "machine/usb/scan.h"
 #include "uterminal.h"
 #include "net/net.h"
+#include "upoll.h"
 
 uint64_t sys_time(void);
 int sys_open(const char *path, int flags, int mode);
@@ -77,6 +78,7 @@ int sys_timer_lazy_test(uint64_t nanoseconds);
 int sys_wait_test(uint64_t nanoseconds);
 int sys_wait_test_wake(void);
 int sys_pipe(int pipe[2]);
+int sys_poll(os_pollfd_t *fds, uint32_t count, int timeout_ms);
 int sys_fstat(int fd, stat_t *stat);
 int sys_brk(uint64_t new_break);
 int sys_fcntl(int fd, int command, uintptr_t argument);
@@ -691,6 +693,17 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_REBOOT] = sys_reboot,
     [OS_SYS_CLOCK_GETTIME] = sys_clock_gettime,
     [OS_SYS_PIPE] = sys_pipe,
+    [OS_SYS_POLL] = sys_poll,
+    [OS_SYS_SOCKET] = net_socket_open,
+    [OS_SYS_SOCKET_BIND] = net_socket_bind,
+    [OS_SYS_SOCKET_LISTEN] = net_socket_listen,
+    [OS_SYS_SOCKET_CONNECT] = net_socket_connect,
+    [OS_SYS_SOCKET_ACCEPT] = net_socket_accept,
+    [OS_SYS_SOCKET_SENDTO] = net_socket_sendto,
+    [OS_SYS_SOCKET_RECVFROM] = net_socket_recvfrom,
+    [OS_SYS_SOCKET_SHUTDOWN] = net_socket_shutdown,
+    [OS_SYS_SOCKET_NAME] = net_socket_name,
+    [OS_SYS_SOCKET_OPTION] = net_socket_option,
     [OS_SYS_FSTAT] = sys_fstat,
     [OS_SYS_UUID_CONFIG] = user_uuid_config,
     [OS_SYS_USB_SCAN] = sys_usb_scan,

@@ -57,6 +57,17 @@ global __os_sys_clock_getmonotonic
 global __os_sys_clock_settime
 global __os_sys_getrandom
 global __os_sys_pipe
+global __os_sys_poll
+global __os_sys_socket
+global __os_sys_socket_bind
+global __os_sys_socket_listen
+global __os_sys_socket_connect
+global __os_sys_socket_accept
+global __os_sys_socket_sendto
+global __os_sys_socket_recvfrom
+global __os_sys_socket_shutdown
+global __os_sys_socket_name
+global __os_sys_socket_option
 global __os_sys_fstat
 global __os_sys_brk
 global __os_sys_fcntl
@@ -116,6 +127,51 @@ global __os_sys_tcsetpgrp
 
 section .text
     bits 64
+    __os_sys_poll:
+        mov eax,OS_SYS_POLL
+        int 0x80
+        ret
+
+    __os_sys_socket:
+        mov eax,OS_SYS_SOCKET
+        int 0x80
+        ret
+    __os_sys_socket_bind:
+        mov eax,OS_SYS_SOCKET_BIND
+        int 0x80
+        ret
+    __os_sys_socket_listen:
+        mov eax,OS_SYS_SOCKET_LISTEN
+        int 0x80
+        ret
+    __os_sys_socket_connect:
+        mov eax,OS_SYS_SOCKET_CONNECT
+        int 0x80
+        ret
+    __os_sys_socket_accept:
+        mov eax,OS_SYS_SOCKET_ACCEPT
+        int 0x80
+        ret
+    __os_sys_socket_sendto:
+        mov eax,OS_SYS_SOCKET_SENDTO
+        int 0x80
+        ret
+    __os_sys_socket_recvfrom:
+        mov eax,OS_SYS_SOCKET_RECVFROM
+        int 0x80
+        ret
+    __os_sys_socket_shutdown:
+        mov eax,OS_SYS_SOCKET_SHUTDOWN
+        int 0x80
+        ret
+    __os_sys_socket_name:
+        mov eax,OS_SYS_SOCKET_NAME
+        int 0x80
+        ret
+    __os_sys_socket_option:
+        mov eax,OS_SYS_SOCKET_OPTION
+        int 0x80
+        ret
     __os_sys_signal:
         lea rdx,[rel .signal_trampoline]
         mov eax,OS_SYS_SIGNAL_ACTION

@@ -3,6 +3,8 @@
 #include "fs/pty.h"
 #include "fs/devfs.h"
 #include "fs/fcntl.h"
+#include "fs/poll.h"
+#include "upoll.h"
 #include "mm/mm.h"
 #include "lib/io.h"
 #include "lib/string.h"
@@ -324,6 +326,7 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
     if (new_lines){
         wake_up_all(&pair->wq_s_r);
     }
+    poll_notify();
     spin_unlock(&ld->lock);
     if (signal_group > 0 && signal_number)
         sys_kill(-signal_group, signal_number);
@@ -420,6 +423,7 @@ static ssize_t pty_master_read(struct file *file, char *buf, size_t len, UNUSED 
     }
     if (count){
         wake_up_all(&pair->wq_s_w);
+        poll_notify();
     }
     spin_unlock(&pair->lock);
 
@@ -466,6 +470,7 @@ static int pty_master_release(UNUSED struct inode *inode, struct file *file)
     if (last_master) {
         wake_up_all(&pair->wq_s_r);
         wake_up_all(&pair->wq_s_w);
+        poll_notify();
     }
     spin_unlock(&pair->lock);
     for (size_t i = 0; i < retired_count; i++)
@@ -473,11 +478,24 @@ static int pty_master_release(UNUSED struct inode *inode, struct file *file)
     return 0;
 }
 
+static unsigned pty_master_poll(struct file *file)
+{
+    pty_pair_t *pair = file->private_data;
+    unsigned ready = OS_POLLOUT;
+    spin_lock(&pair->lock);
+    if (pair->s2m_head != pair->s2m_tail || !pair->slave_ref)
+        ready |= OS_POLLIN;
+    if (!pair->slave_ref) ready |= OS_POLLHUP;
+    spin_unlock(&pair->lock);
+    return ready;
+}
+
 static struct file_operations pty_master_fops = {
     .open   = pty_master_open,
     .read   = pty_master_read,
     .write  = pty_master_write,
     .release = pty_master_release,
+    .poll = pty_master_poll,
     .readdir = NULL
 };
 
@@ -486,6 +504,7 @@ static struct file_operations pty_clone_fops = {
     .read = pty_master_read,
     .write = pty_master_write,
     .release = pty_master_release,
+    .poll = pty_master_poll,
 };
 
 static int pty_slave_open(struct inode *inode, struct file *file)
@@ -620,6 +639,7 @@ static ssize_t pty_slave_write(struct file *file, const char *buf, size_t len, U
         }
         spin_unlock(&pair->lock);
         count += copied;
+        if (copied) poll_notify();
         if (copied < chunk)
             break;
     }
@@ -645,9 +665,29 @@ static int pty_slave_release(UNUSED struct inode *inode, struct file *file)
     retired_count += pty_release_if_unused(pair, retired + retired_count);
     spin_unlock(&pair->lock);
     spin_unlock(&pair->ldisc.lock);
+    poll_notify();
     for (size_t i = 0; i < retired_count; i++)
         kfree(retired[i]);
     return 0;
+}
+
+static unsigned pty_slave_poll(struct file *file)
+{
+    pty_pair_t *pair = file->private_data;
+    unsigned ready = 0;
+    spin_lock(&pair->ldisc.lock);
+    bool input = pair->ldisc.completed_head != pair->ldisc.completed_tail ||
+                 (!(pair->ldisc.termios.c_lflag & ICANON) &&
+                  pair->m2s_head != pair->m2s_tail);
+    spin_lock(&pair->lock);
+    bool peer = pair->master_ref != 0;
+    if (input || !peer) ready |= OS_POLLIN;
+    if (!peer) ready |= OS_POLLHUP;
+    else if ((pair->s2m_head + 2) % PTY_BUFSIZE != pair->s2m_tail)
+        ready |= OS_POLLOUT;
+    spin_unlock(&pair->lock);
+    spin_unlock(&pair->ldisc.lock);
+    return ready;
 }
 
 static struct file_operations pty_slave_fops = {
@@ -655,6 +695,7 @@ static struct file_operations pty_slave_fops = {
     .read   = pty_slave_read,
     .write  = pty_slave_write,
     .release = pty_slave_release,
+    .poll = pty_slave_poll,
 };
 
 int pty_getattr(struct file *file, termios_t *settings)
@@ -692,6 +733,7 @@ int pty_setattr(struct file *file, const termios_t *settings)
     pair->ldisc.termios = *settings;
     task->tty_restore_version = ++pair->mode_version;
     wake_up_all(&pair->wq_s_r);
+    poll_notify();
     spin_unlock(&pair->ldisc.lock);
     for (size_t i = 0; i < retired_count; i++)
         kfree(retired[i]);
@@ -714,6 +756,7 @@ void pty_restore_task_mode(struct pcb *task)
         pair->ldisc.termios = task->tty_restore_settings;
         pair->mode_version++;
         wake_up_all(&pair->wq_s_r);
+        poll_notify();
     }
     spin_unlock(&pair->ldisc.lock);
     for (size_t i = 0; i < retired_count; i++)

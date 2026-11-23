@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include "uterminal.h"
 #include "unet.h"
+#include "upoll.h"
 
 typedef int64_t ssize_t;
 typedef int64_t loff_t; 
@@ -51,6 +52,7 @@ int open(const char *path, int flags, int mode);
 ssize_t read(int fd, char *buf, size_t count);
 ssize_t write(int fd, const char *buf, size_t count);
 int close(int fd);
+int os_poll(os_pollfd_t *fds, uint32_t count, int timeout_ms);
 off_t lseek(int fd, off_t offset, int whence);
 int mkdir(const char *path, int mode);
 int rmdir(const char *path);

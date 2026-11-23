@@ -1,5 +1,7 @@
 #include "fs/fs.h"
 #include "fs/pipe.h"
+#include "fs/poll.h"
+#include "upoll.h"
 #include "fs/fcntl.h"
 #include "const.h"
 #include "mm/mm.h"
@@ -72,6 +74,7 @@ ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_
         }
         if (copied) {
             wake_up_all(&pipe->write_wq);
+            poll_notify();
             spin_unlock(&pipe->lock);
             memcpy(buf + count, staged, copied);
             count += copied;
@@ -120,8 +123,10 @@ ssize_t pipe_write(struct file *file, const char __user *buf, size_t len, UNUSED
                 break;
             uint32_t next = (pipe->buf_head + 1) % PIPE_BUFSIZE;
             if (next == pipe->buf_tail) {
-                if (newly_written)
+                if (newly_written) {
                     wake_up_all(&pipe->read_wq);
+                    poll_notify();
+                }
                 newly_written = 0;
                 if (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_NONBLOCK) {
                     spin_unlock(&pipe->lock);
@@ -143,8 +148,10 @@ ssize_t pipe_write(struct file *file, const char __user *buf, size_t len, UNUSED
             pipe->buf_head = next;
             newly_written++;
         }
-        if (newly_written)
+        if (newly_written) {
             wake_up_all(&pipe->read_wq);
+            poll_notify();
+        }
         spin_unlock(&pipe->lock);
         count += copied;
         if (copied < chunk) {
@@ -178,6 +185,7 @@ static int pipe_release(struct inode *inode, struct file *file)
     wake_up_all(&pipe->read_wq);
     wake_up_all(&pipe->write_wq);
     wake_up_all(&pipe->open_wq);
+    poll_notify();
     spin_unlock(&pipe->lock);
     return 0;
 }
@@ -222,12 +230,14 @@ static int fifo_open(struct inode *inode, struct file *file)
             if (sleep_on_interruptible_locked(&pipe->open_wq)) {
                 spin_lock(&pipe->lock);
                 wake_up_all(&pipe->open_wq);
+                poll_notify();
                 spin_unlock(&pipe->lock);
                 return OS_ERR_INTERRUPTED;
             }
             spin_lock(&pipe->lock);
         }
         wake_up_all(&pipe->open_wq);
+        poll_notify();
         spin_unlock(&pipe->lock);
         return 0;
     }
@@ -245,6 +255,7 @@ static int fifo_open(struct inode *inode, struct file *file)
             if (sleep_on_interruptible_locked(&pipe->open_wq)) {
                 spin_lock(&pipe->lock);
                 wake_up_all(&pipe->open_wq);
+                poll_notify();
                 spin_unlock(&pipe->lock);
                 return OS_ERR_INTERRUPTED;
             }
@@ -252,10 +263,12 @@ static int fifo_open(struct inode *inode, struct file *file)
         }
         if (pipe->readers == 0 && nonblock) {
             wake_up_all(&pipe->open_wq);
+            poll_notify();
             spin_unlock(&pipe->lock);
             return OS_ERR_NO_DEVICE;
         }
         wake_up_all(&pipe->open_wq);
+        poll_notify();
         spin_unlock(&pipe->lock);
         return 0;
     }
@@ -274,12 +287,34 @@ static inode_operations_t pipe_inode_ops = {
     .unlink = NULL  
 };
 
+static unsigned pipe_poll(struct file *file)
+{
+    pipe_t *pipe = pipe_state(file->inode);
+    if (!pipe) return OS_POLLERR;
+    unsigned ready = 0;
+    int access = __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_ACCMODE;
+    spin_lock(&pipe->lock);
+    if (access != O_WRONLY) {
+        if (pipe->buf_head != pipe->buf_tail || !pipe->writers)
+            ready |= OS_POLLIN;
+        if (!pipe->writers) ready |= OS_POLLHUP;
+    }
+    if (access != O_RDONLY) {
+        if (!pipe->readers) ready |= OS_POLLERR;
+        else if ((pipe->buf_head + 1) % PIPE_BUFSIZE != pipe->buf_tail)
+            ready |= OS_POLLOUT;
+    }
+    spin_unlock(&pipe->lock);
+    return ready;
+}
+
 static file_operations_t pipe_file_ops = {
     .fsync = NULL,
     .open = NULL,
     .read = pipe_read,
     .readdir = NULL,
     .release = pipe_release,
+    .poll = pipe_poll,
     .write = pipe_write
 };
 
@@ -289,6 +324,7 @@ file_operations_t fifo_file_ops = {
     .read = pipe_read,
     .readdir = NULL,
     .release = pipe_release,
+    .poll = pipe_poll,
     .write = pipe_write
 };
 

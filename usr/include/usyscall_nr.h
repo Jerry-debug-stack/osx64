@@ -116,6 +116,17 @@
 #define OS_SYS_TCP_CONNECT_BOUND      111
 #define OS_SYS_TCP_LISTEN_BOUND       112
 #define OS_SYS_NET_PROBE_ADDRESS_IF   113
+#define OS_SYS_POLL                   114
+#define OS_SYS_SOCKET                 115
+#define OS_SYS_SOCKET_BIND            116
+#define OS_SYS_SOCKET_LISTEN          117
+#define OS_SYS_SOCKET_CONNECT         118
+#define OS_SYS_SOCKET_ACCEPT          119
+#define OS_SYS_SOCKET_SENDTO          120
+#define OS_SYS_SOCKET_RECVFROM        121
+#define OS_SYS_SOCKET_SHUTDOWN        122
+#define OS_SYS_SOCKET_NAME            123
+#define OS_SYS_SOCKET_OPTION          124
 
 #define OS_SYS_LIMIT                 128
 
