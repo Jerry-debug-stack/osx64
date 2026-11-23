@@ -13,8 +13,12 @@ import time
 
 
 # The line editor redraws an incomplete prompt after each typed character.
-# Match only a fresh line so the next command waits for the previous one.
-PROMPT = re.compile(rb"(?:^|\n)\x1b7?\[root[^\r\n]*\]\$ ?")
+# A completed prompt starts on a fresh line, possibly after ANSI cursor and
+# erase sequences; cursor-only redraws on the current line must not match.
+PROMPT = re.compile(
+    rb"(?:^|[\r\n])(?:\x1b(?:\[[0-?]*[ -/]*[@-~]|[78]))*"
+    rb"\[root[^\r\n]*\]\$ ?"
+)
 
 
 def digest(path):
