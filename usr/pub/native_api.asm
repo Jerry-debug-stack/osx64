@@ -366,6 +366,21 @@ extern __os_sys_setpgid
 setpgid:
     jmp __os_sys_setpgid
 
+global readlink
+extern __os_sys_readlink
+readlink:
+    jmp __os_sys_readlink
+
+global symlink
+extern __os_sys_symlink
+symlink:
+    jmp __os_sys_symlink
+
+global lstat
+extern __os_sys_lstat
+lstat:
+    jmp __os_sys_lstat
+
 global tcgetpgrp
 extern __os_sys_tcgetpgrp
 tcgetpgrp:
