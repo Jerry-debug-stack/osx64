@@ -4,12 +4,13 @@ set -euo pipefail
 
 (( EUID == 0 )) || { echo 'control.sh must run as root' >&2; exit 1; }
 base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-repo=$(cd -- "$base/../.." && pwd)
+repo=${OSX64_REPO:?missing installed checkout path}
+operator=${OSX64_OPERATOR:?missing installed operator}
+[[ $repo == /* && -d $repo ]] || { echo 'Invalid checkout path' >&2; exit 1; }
 state=/run/osx64-8570p
 control_dir=$repo/.pxe-control
 requests=$control_dir/requests
 result=$control_dir/result
-operator=${OSX64_OPERATOR:-jerry}
 dnsmasq_pid=
 cleaned=0
 
@@ -37,7 +38,8 @@ run() {
     rm -rf -- "$control_dir"
     mkdir -p -- "$requests"
     chmod 755 -- "$control_dir"
-    chmod 777 -- "$requests"
+    chown "$operator" -- "$requests"
+    chmod 700 -- "$requests"
     rm -f -- "$result"
 
     "$base/network.sh" prepare
@@ -60,7 +62,8 @@ run() {
     while :; do
         handled=0
         for request in "$requests"/*.req; do
-            [[ -f $request ]] || continue
+            [[ -f $request && ! -L $request &&
+               $(stat -c %U -- "$request") == "$operator" ]] || continue
             handled=1
             action= id= token=
             IFS=' ' read -r action id token < "$request" || true

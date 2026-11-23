@@ -10,7 +10,7 @@ operator=$1
 }
 base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$base/../.." && pwd)
-[[ $(stat -c %U "$repo") == "$operator" ]] || {
+[[ $repo != *[$'\n\r\t ']* && $(stat -c %U "$repo") == "$operator" ]] || {
     echo 'The operator must own the osx64 checkout used for PXE staging.' >&2
     exit 2
 }
@@ -24,23 +24,23 @@ module=${2:-$repo/../notes/net/driver/ax_usb_nic-$(uname -r).ko}
     echo 'The ASIX module does not match the running host kernel.' >&2
     exit 1
 }
-bash -n "$base/link.sh" "$base/network.sh" "$base/devnet"
+bash -n "$base/link.sh" "$base/network.sh" "$base/control.sh" "$base/devnet"
 dnsmasq --test --conf-file="$base/dnsmasq.conf"
 
 libexec=/usr/local/libexec/osx64-8570p
 config=/etc/osx64-8570p
 install -d -o root -g root -m 0755 "$libexec" "$libexec/driver" "$config" \
     /etc/polkit-1/rules.d
-sed "s/@OPERATOR@/$operator/g" "$base/control.sh" > "$base/control.sh.installed"
-install -o root -g root -m 0755 "$base/link.sh" "$base/network.sh" \
+install -o root -g root -m 0755 "$base/link.sh" "$base/network.sh" "$base/control.sh" \
     "$libexec/"
-install -o root -g root -m 0755 "$base/control.sh.installed" \
-    "$libexec/control.sh"
-rm -f -- "$base/control.sh.installed"
 rm -f -- "$libexec/adopt.sh"
 install -o root -g root -m 0644 "$base/router.nft" "$libexec/router.nft"
 install -o root -g root -m 0644 "$module" "$libexec/driver/ax_usb_nic-$(uname -r).ko"
 install -o root -g root -m 0644 "$base/dnsmasq.conf" "$config/dnsmasq.conf"
+env_file=$(mktemp)
+trap 'rm -f -- "$env_file"' EXIT
+printf 'OSX64_REPO=%s\nOSX64_OPERATOR=%s\n' "$repo" "$operator" > "$env_file"
+install -o root -g root -m 0644 "$env_file" "$config/controller.env"
 install -o root -g root -m 0644 "$base/osx64-8570p.service" \
     /etc/systemd/system/
 install -o root -g root -m 0644 "$base/99-osx64-serial.rules" \

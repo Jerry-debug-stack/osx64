@@ -8,7 +8,9 @@ The live design has one unit:
 osx64-8570p.service
 ```
 
-It runs `/home/jerry/Develop/osdev/osx64/host/8570p/control.sh run`.  The unit reads the controller from the checkout, so controller changes only need `systemctl restart osx64-8570p.service`; only unit/polkit changes need another bootstrap.  The controller owns
+It runs `/usr/local/libexec/osx64-8570p/control.sh run` with a root-owned
+environment file at `/etc/osx64-8570p/controller.env`. Changes to the
+controller need `devnet bootstrap` to install the new copy. The controller owns
 dnsmasq, the Mihomo policy route, and a small `osx64/.pxe-control/requests`
 directory.  `devnet publish`, `use` and `delete` drop explicit request files
 there; they do not install or start extra systemd units.

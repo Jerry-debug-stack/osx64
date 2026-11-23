@@ -33,7 +33,7 @@ request() {
     token="$$-$(date +%s%N)"
     tmp=$requests/.$token.tmp
     printf '%s %s %s\n' "$action" "$release" "$token" > "$tmp"
-    chmod 0666 "$tmp"
+    chmod 0600 "$tmp"
     mv -f -- "$tmp" "$requests/$token.req"
     for _ in $(seq 1 600); do
         if [[ -r $result ]] && read -r got status < "$result" && [[ $got == "$token" ]]; then

@@ -7,8 +7,9 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
-ExecStart=/home/jerry/Develop/osdev/osx64/host/8570p/control.sh run
-ExecStop=/home/jerry/Develop/osdev/osx64/host/8570p/control.sh stop
+EnvironmentFile=/etc/osx64-8570p/controller.env
+ExecStart=/usr/local/libexec/osx64-8570p/control.sh run
+ExecStop=/usr/local/libexec/osx64-8570p/control.sh stop
 KillMode=mixed
 TimeoutStopSec=15s
 Restart=on-failure

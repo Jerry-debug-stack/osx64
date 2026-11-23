@@ -24,8 +24,9 @@ and an `mknod` fallback.
 
 ## One systemd unit
 
-The controller reads the versioned `host/8570p/dnsmasq.conf` directly, so
-legacy/EFI boot-file selection changes do not depend on a stale `/etc` copy.
+The controller reads the root-owned `/etc/osx64-8570p/dnsmasq.conf` copy.
+Run `devnet bootstrap` after changing the versioned controller, network or
+dnsmasq configuration.
 The host uses one controller unit:
 
 ```text
@@ -35,7 +36,7 @@ osx64-8570p.service
 It runs:
 
 ```text
-/home/jerry/Develop/osdev/osx64/host/8570p/control.sh run
+/usr/local/libexec/osx64-8570p/control.sh run
 ```
 
 The controller owns:
@@ -48,7 +49,7 @@ osx64/.pxe-control/requests
 
 `devnet publish` and `devnet use` drop an explicit request file into that
 directory.  The controller picks it up, runs the operation as the checkout
-owner and writes `/run/osx64-8570p/result`.  They do not create extra
+owner and writes `.pxe-control/result`. They do not create extra
 systemd units, do not need a new approval, and do not write `/var/lib` from
 the agent workspace.
 
@@ -75,9 +76,8 @@ One authorization installs:
 
 It enables and starts the controller.  It does **not** install a timer and it
 does **not** publish automatically.  After this migration the controller is
-run directly from `host/8570p/control.sh`; ordinary controller changes only
-need `systemctl restart osx64-8570p.service`.  Only unit or polkit changes
-need another bootstrap.
+run from root-owned copies in `/usr/local/libexec/osx64-8570p/`; changes to
+controller scripts, unit or polkit rules require another bootstrap.
 
 ## Explicit PXE releases
 
