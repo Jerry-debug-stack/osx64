@@ -196,6 +196,7 @@ static int os_errno(int result)
     case OS_ERR_ADDR_IN_USE: return EADDRINUSE;
     case OS_ERR_NO_CHILD: return ECHILD;
     case OS_ERR_UNSUPPORTED: return ENOTSUP;
+    case OS_ERR_AF_UNSUPPORTED: return EAFNOSUPPORT;
     case OS_ERR_TOO_MANY_FILES: return EMFILE;
     case OS_ERR_NOT_EMPTY: return ENOTEMPTY;
     case OS_ERR_CROSS_DEVICE: return EXDEV;

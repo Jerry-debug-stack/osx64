@@ -5420,7 +5420,7 @@ static int socket_input_address(const os_sockaddr_in_t *user, uint32_t length,
     if (!user_buffer_accessible(get_current()->cr3, user, sizeof(*user), false))
         return OS_ERR_BAD_ADDRESS;
     os_sockaddr_in_t address = *user;
-    if (address.family != OS_AF_INET) return OS_ERR_UNSUPPORTED;
+    if (address.family != OS_AF_INET) return OS_ERR_AF_UNSUPPORTED;
     *peer = (udp_peer_t){.ip = be32((const uint8_t *)&address.address),
                          .port = be16((const uint8_t *)&address.port)};
     return 0;
@@ -5522,8 +5522,8 @@ static file_operations_t posix_socket_ops = {
 
 int net_socket_open(int domain, int type, int protocol)
 {
-    if (domain != OS_AF_INET ||
-        (type != OS_SOCK_STREAM && type != OS_SOCK_DGRAM) ||
+    if (domain != OS_AF_INET) return OS_ERR_AF_UNSUPPORTED;
+    if ((type != OS_SOCK_STREAM && type != OS_SOCK_DGRAM) ||
         (protocol && protocol != (type == OS_SOCK_STREAM ?
                                   OS_IPPROTO_TCP : OS_IPPROTO_UDP)))
         return OS_ERR_UNSUPPORTED;

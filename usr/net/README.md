@@ -1,5 +1,9 @@
 # IPv4 interface configuration
 
+The network stack currently supports IPv4 only. `AF_INET6` is reserved in
+the socket headers, but `socket(AF_INET6, ...)` returns `EAFNOSUPPORT`;
+IPv6 address parsing and network configuration are unavailable.
+
 `netmanager` is the only normal writer of kernel interface configurations.
 It starts one DHCP child per interface whose policy is `Mode=dhcp`. The
 packaged `os/etc/network/default.conf` applies to every interface. A file

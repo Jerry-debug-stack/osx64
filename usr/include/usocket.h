@@ -4,6 +4,8 @@
 #include <stdint.h>
 
 #define OS_AF_INET 2
+/* Reserved for a future dual-stack kernel; socket(AF_INET6) fails explicitly. */
+#define OS_AF_INET6 10
 #define OS_SOCK_STREAM 1
 #define OS_SOCK_DGRAM 2
 #define OS_IPPROTO_TCP 6

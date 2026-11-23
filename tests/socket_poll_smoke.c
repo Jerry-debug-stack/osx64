@@ -30,6 +30,14 @@ static void require(int condition, const char *step)
 int main(int argc, char **argv)
 {
     require(argc == 3, "args");
+    struct sockaddr_in6 ipv6 = {.sin6_family = AF_INET6};
+    require(sizeof(ipv6) == 28, "ipv6-placeholder-layout");
+    errno = 0;
+    require(socket(AF_INET6, SOCK_DGRAM, 0) == -1 &&
+            errno == EAFNOSUPPORT, "ipv6-unavailable");
+    errno = 0;
+    require(inet_pton(AF_INET6, "::1", &ipv6.sin6_addr) == -1 &&
+            errno == EAFNOSUPPORT, "ipv6-parser-unavailable");
     int pipefd[2];
     require(pipe(pipefd) == 0, "pipe");
     int regular = open("/run/os/bin/bash", O_RDONLY);

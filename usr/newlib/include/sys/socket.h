@@ -15,6 +15,9 @@ struct sockaddr {
 
 #define AF_INET 2
 #define PF_INET AF_INET
+/* API placeholder: the current kernel returns EAFNOSUPPORT for AF_INET6. */
+#define AF_INET6 10
+#define PF_INET6 AF_INET6
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
 #define SOL_SOCKET 1
