@@ -22,3 +22,18 @@ checks that shell input preserves a byte >= 0x80.
 
 `keymap_test.sh` is a host-side unit test for the local key encoder
 (control characters, arrows, Home/End/Delete, function keys, and Alt).
+
+## Multi-NIC IPv4
+
+`multinic_qemu.py` needs KVM (`/dev/kvm`) because the kernel requires a
+TSC-deadline timer. It boots disposable qcow2 overlays with two independent
+e1000e user networks, then a single-NIC regression guest. It checks DHCP,
+TFTP, HTTP, source binding, routes, link failover, MAC-specific persistent
+configuration, DNS, and the SSH banner. Logs and overlays remain in the
+chosen output directory.
+
+```sh
+python3 tests/multinic_qemu.py \
+  --image target/images/<配置>/default/hdd.img \
+  --out-dir "$(mktemp -d)"
+```
