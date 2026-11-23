@@ -32,6 +32,17 @@ static dentry_t *sysfs_usb_controllers_dir;
 static dentry_t *sysfs_usb_disks_dir;
 static uint64_t next_ino = 1;
 
+static void snapshot_task_name(char *dest, size_t capacity, const char *name)
+{
+    size_t i = 0;
+    if (!name) name = "?";
+    while (i + 1 < capacity && name[i]) {
+        dest[i] = name[i];
+        i++;
+    }
+    dest[i] = '\0';
+}
+
 static int deny_create(UNUSED inode_t *dir, UNUSED dentry_t *dentry,
                        UNUSED int mode) { return OS_ERR_READ_ONLY; }
 static int deny_unlink(UNUSED inode_t *dir, UNUSED dentry_t *dentry) { return OS_ERR_READ_ONLY; }
@@ -168,7 +179,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
         int head_type = -1;
         uint64_t head_deadline = 0, head_period = 0;
         int head_pid = 0;
-        const char *head_name = "-";
+        char head_name[32] = "-";
         spin_lock(&cpu->timer_list.lock);
         if (cpu->timer_list.list.next != &cpu->timer_list.list) {
             timer_t *head = container_of(cpu->timer_list.list.next,
@@ -178,15 +189,24 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
             head_period = head->period_ns;
             if (head->task) {
                 head_pid = head->task->pid;
-                head_name = head->task->name ? head->task->name : "?";
+                snapshot_task_name(head_name, sizeof(head_name),
+                                   head->task->name);
             }
         }
         spin_unlock(&cpu->timer_list.lock);
-        pcb_t *current = __atomic_load_n(&cpu->now_running, __ATOMIC_ACQUIRE);
-        int current_pid = current ? current->pid : 0;
-        const char *current_name = current && current->name ?
-                                   current->name : "?";
-        int current_state = current ? (int)current->state : -1;
+        int current_pid = 0, current_state = -1;
+        char current_name[32] = "?";
+        /* The scheduler changes now_running under ready_list.lock.  Copy
+         * the fields before an exiting task can be switched out and freed. */
+        spin_lock(&cpu->ready_list.lock);
+        pcb_t *current = cpu->now_running;
+        if (current) {
+            current_pid = current->pid;
+            current_state = (int)current->state;
+            snapshot_task_name(current_name, sizeof(current_name),
+                               current->name);
+        }
+        spin_unlock(&cpu->ready_list.lock);
         text_size = sprintf(timer_text,
             "now_ns %lu\narmed_deadline_ns %lu\narmed_remaining_ns %ld\n"
             "head_type %d\nhead_deadline_ns %lu\nhead_remaining_ns %ld\n"
