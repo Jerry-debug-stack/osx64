@@ -3524,8 +3524,16 @@ int net_tcp_connect(const udp_peer_t *user_peer, uint32_t timeout_ms)
                  waited_ms >= timeout_ms) ||
                 waited_ms >= TCP_SYN_FAILURE_MS ||
                 hpet_elapsed_ms(sent, now) >= rto) break;
-            wait_result_t wr = tcp_wait_for_change_until(&seen, started,
-                                                         timeout_ms);
+            uint32_t wait_ms = rto -
+                (uint32_t)hpet_elapsed_ms(sent, now);
+            uint32_t failure_left = TCP_SYN_FAILURE_MS - (uint32_t)waited_ms;
+            if (wait_ms > failure_left) wait_ms = failure_left;
+            if (timeout_ms != NET_TIMEOUT_INFINITE) {
+                uint32_t call_left = timeout_ms - (uint32_t)waited_ms;
+                if (wait_ms > call_left) wait_ms = call_left;
+            }
+            wait_result_t wr = tcp_wait_for_change_until(&seen, now,
+                                                         wait_ms);
             if (wr == WAIT_TIMEOUT)
                 break;
         }
@@ -4279,8 +4287,9 @@ static void tcp_flush_receive_windows(void)
 /* Passive opens have no syscall waiting on their SYN/ACK. Drive their RTO
  * from the network worker, and release unanswered preallocated queue slots
  * when the SYN failure deadline is reached. */
-static void tcp_retransmit_passive_syns(void)
+static uint32_t tcp_retransmit_passive_syns(void)
 {
+    uint32_t next_wait_ms = UINT32_MAX;
     for (unsigned i = 0; i < TCP_SOCKETS_MAX; i++) {
         for (unsigned j = 0; j < TCP_LISTEN_BACKLOG; j++) {
             uint8_t frame[14 + 20 + 32];
@@ -4311,12 +4320,26 @@ static void tcp_retransmit_passive_syns(void)
                     bytes = tcp_frame(frame, pending, pending->snd_una,
                                       TCP_SYN | TCP_ACK, NULL, 0);
                 }
+                if (pending->state == TCP_SYN_RECEIVED) {
+                    uint64_t failure_elapsed =
+                        hpet_elapsed_ms(pending->handshake_started, now);
+                    uint64_t rto_elapsed =
+                        hpet_elapsed_ms(pending->syn_last_sent_at, now);
+                    uint32_t failure_left = failure_elapsed < TCP_SYN_FAILURE_MS ?
+                        TCP_SYN_FAILURE_MS - (uint32_t)failure_elapsed : 1;
+                    uint32_t rto_left = rto_elapsed < pending->rto_ms ?
+                        pending->rto_ms - (uint32_t)rto_elapsed : 1;
+                    uint32_t due = failure_left < rto_left ?
+                                   failure_left : rto_left;
+                    if (due < next_wait_ms) next_wait_ms = due;
+                }
             }
             spin_unlock(&tcp_lock);
             if (advise) route_negative_advice(destination, generation);
             if (bytes) send_control_frame(frame, bytes, generation);
         }
     }
+    return next_wait_ms;
 }
 
 void net_poll_thread(void)
@@ -4333,7 +4356,7 @@ void net_poll_thread(void)
         if (active_device) drain_control_frames();
         tcp_drain_accepted();
         tcp_flush_receive_windows();
-        tcp_retransmit_passive_syns();
+        uint32_t next_syn_ms = tcp_retransmit_passive_syns();
         int link = active_device ?
             active_device->link_up(active_device->context) : 0;
         if (previous_link >= 0 && link != previous_link) {
@@ -4346,7 +4369,10 @@ void net_poll_thread(void)
         previous_link = link;
         if (received) last_traffic = hpet_counter_now();
         if (active_device && active_device->irq_driven) {
-            irq_event_wait(&net_event, &seen);
+            uint64_t deadline = next_syn_ms == UINT32_MAX ? UINT64_MAX :
+                                hpet_time_ns() +
+                                (uint64_t)next_syn_ms * 1000000ULL;
+            (void)irq_event_wait_until(&net_event, &seen, deadline);
             continue;
         }
         /* Once a flow starts, drain ACKs promptly without monopolizing a
