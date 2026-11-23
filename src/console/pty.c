@@ -755,10 +755,15 @@ int pty_setsize(struct file *file, const tty_size_t *size)
     if (!pair)
         return -1;
     spin_lock(&pair->lock);
+    bool changed = pair->columns != size->columns || pair->rows != size->rows;
     pair->columns = size->columns;
     pair->rows = size->rows;
+    int foreground = changed ?
+        __atomic_load_n(&pair->foreground_pgid, __ATOMIC_ACQUIRE) : 0;
     spin_unlock(&pair->lock);
     wake_up_all(&pair->wq_s_r);
+    if (foreground > 0)
+        (void)sys_kill(-foreground, SIGWINCH);
     return 0;
 }
 
