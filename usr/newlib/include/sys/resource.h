@@ -4,6 +4,10 @@
 #include <sys/types.h>
 #include <sys/time.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define PRIO_PROCESS 0
 #define PRIO_PGRP    1
 #define PRIO_USER    2
@@ -12,7 +16,10 @@
 #define RUSAGE_SELF      0
 #define RUSAGE_CHILDREN (-1)
 
+#ifndef _RLIM_T_DECLARED
 typedef unsigned long rlim_t;
+#define _RLIM_T_DECLARED 1
+#endif
 
 struct rlimit {
     rlim_t rlim_cur;
@@ -63,5 +70,9 @@ int setrlimit(int resource, const struct rlimit *rlim);
 int getpriority(int which, id_t who);
 int setpriority(int which, id_t who, int prio);
 int getrusage(int who, struct rusage *usage);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

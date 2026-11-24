@@ -29,6 +29,10 @@ struct sockaddr {
 #define SHUT_WR 1
 #define SHUT_RDWR 2
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 int socket(int domain, int type, int protocol);
 int bind(int fd, const struct sockaddr *address, socklen_t length);
 int listen(int fd, int backlog);
@@ -47,5 +51,9 @@ int setsockopt(int fd, int level, int option, const void *value,
                socklen_t length);
 int getsockopt(int fd, int level, int option, void *value,
                socklen_t *length);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

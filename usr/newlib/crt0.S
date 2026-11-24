@@ -8,6 +8,7 @@
 ; newlib's libc is static and single-threaded here.  We only need to
 ; publish environ, pass argc/argv/envp to main, and call exit().
 global _user_start
+global _start
 extern main
 extern exit
 extern environ
@@ -18,6 +19,7 @@ extern _fini:weak
 
 section .text
 bits 64
+_start:
 _user_start:
     and rsp, -16
     mov r12, rdi                    ; argv
@@ -40,6 +42,7 @@ _user_start:
     jz .no_init
     call rax
 .no_init:
+    and rsp, -16
     call __libc_init_array
     mov rdi, r14                    ; argc
     mov rsi, r12                    ; argv
