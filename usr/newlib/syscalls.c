@@ -31,6 +31,7 @@
 #include <sys/times.h>
 #include <termios.h>
 #include <sys/wait.h>
+#include <dlfcn.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -721,6 +722,33 @@ int issetugid(void)
 {
     /* osx64 has no setuid binaries or privilege transition. */
     return 0;
+}
+
+/* The first toolchain has no dynamic loader.  Linker/gcc plugin support is
+ * disabled, but some upstream tests probe these symbols; fail cleanly. */
+void *dlopen(const char *filename, int flags)
+{
+    (void)filename;
+    (void)flags;
+    return NULL;
+}
+
+void *dlsym(void *handle, const char *symbol)
+{
+    (void)handle;
+    (void)symbol;
+    return NULL;
+}
+
+int dlclose(void *handle)
+{
+    (void)handle;
+    return -1;
+}
+
+char *dlerror(void)
+{
+    return (char *)"dynamic loading is not supported";
 }
 
 int getpriority(int which, id_t who)
