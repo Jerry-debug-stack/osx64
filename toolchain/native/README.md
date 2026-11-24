@@ -1,7 +1,7 @@
 # Native development tools
 
-For the next on-target experiments with binutils, libgcc, newlib and
-libstdc++, see [SELFHOST-NEXT.md](SELFHOST-NEXT.md).
+For the on-target build plan covering GCC, binutils, runtimes and SDK tools,
+see [FULL-SDK-BUILD.md](FULL-SDK-BUILD.md).
 
 These are optional packages installed separately from the OS release. The
 system image and `osctl` user bundle do not carry them.
