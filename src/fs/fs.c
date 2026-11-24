@@ -3201,6 +3201,7 @@ static int sys_rename_start(dentry_t *old_start, dentry_t *new_start,
 {
     dentry_t *old_dentry = NULL;
     dentry_t *old_parent = NULL, *new_parent = NULL;
+    dentry_t *target = NULL;
     char *old_parent_path = NULL, *new_parent_path = NULL;
     char *new_name_dup = NULL;
     const char *old_name, *new_name;
@@ -3317,20 +3318,46 @@ static int sys_rename_start(dentry_t *old_start, dentry_t *new_start,
     }
 
     // 完整查找会读底层文件系统；只查 child_list 会漏掉未缓存的目标项。
-    dentry_t *target = vfs_lookup_result_locked_nofollow(new_start, newpath,
-                                                &target_result);
+    target = vfs_lookup_result_locked_nofollow(new_start, newpath,
+                                               &target_result);
     if (target) {
         bool same_file = target->inode && old_dentry->inode &&
                          target->inode->sb == old_dentry->inode->sb &&
                          target->inode->ino == old_dentry->inode->ino;
-        dentry_put(target);
-        if (same_file)
+        if (same_file) {
             ret = 0;
-        else
-            ret = OS_ERR_EXISTS;
-        goto out;
+            goto out;
+        }
+        if (target->parent != new_parent ||
+            target->in_mnt != new_parent->in_mnt ||
+            (target->flags & DENTRY_FLAG_MOUNTPOINT)) {
+            ret = OS_ERR_BUSY;
+            goto out;
+        }
+        bool source_dir = S_ISDIR(old_dentry->inode->mode);
+        bool target_dir = S_ISDIR(target->inode->mode);
+        if (source_dir != target_dir) {
+            ret = source_dir ? OS_ERR_NOT_DIR : OS_ERR_IS_DIR;
+            goto out;
+        }
+        if (target_dir) {
+            if (!list_empty(&target->child_list)) {
+                ret = OS_ERR_NOT_EMPTY;
+                goto out;
+            }
+            if (atomic_read(&target->refcount) != 1) {
+                ret = OS_ERR_BUSY;
+                goto out;
+            }
+        }
+        if (!new_parent->inode->inode_ops ||
+            !(target_dir ? new_parent->inode->inode_ops->rmdir
+                         : new_parent->inode->inode_ops->unlink)) {
+            ret = OS_ERR_READ_ONLY;
+            goto out;
+        }
     }
-    if (target_result != VFS_LOOKUP_MISSING) {
+    else if (target_result != VFS_LOOKUP_MISSING) {
         ret = target_result;
         goto out;
     }
@@ -3345,6 +3372,24 @@ static int sys_rename_start(dentry_t *old_start, dentry_t *new_start,
     if (!new_name_dup) {
         ret = OS_ERR_NO_MEMORY;
         goto out;
+    }
+
+    if (target) {
+        /* Namespace write lock covers both the existence check and removal.
+         * Filesystems do not yet offer an atomic replace operation: a later
+         * rename failure can leave the destination name absent. */
+        bool target_dir = S_ISDIR(target->inode->mode);
+        ret = target_dir
+            ? new_parent->inode->inode_ops->rmdir(new_parent->inode, target)
+            : new_parent->inode->inode_ops->unlink(new_parent->inode, target);
+        if (ret < 0)
+            goto out;
+        write_lock(&new_parent->inode->i_meta_lock);
+        list_del_init(&target->child_list_item);
+        write_unlock(&new_parent->inode->i_meta_lock);
+        atomic_dec(&target->inode->link_count);
+        dentry_delete(target);
+        target = NULL;
     }
     ret = old_parent->inode->inode_ops->rename(old_parent->inode, old_dentry,
                                                new_parent->inode, new_name_dup);
@@ -3371,6 +3416,8 @@ static int sys_rename_start(dentry_t *old_start, dentry_t *new_start,
     ret = 0;
 
 out:
+    if (target)
+        dentry_put(target);
     if (new_name_dup)
         kfree(new_name_dup);
     if (old_dentry) dentry_put(old_dentry);
