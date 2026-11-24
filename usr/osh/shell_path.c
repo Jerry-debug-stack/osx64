@@ -5,17 +5,17 @@
 #include "ustring.h"
 
 static const char *shell_root = SHELL_PATH_DEFAULT;
-static char config_path[SHELL_PATH_DIR_BYTES] = "/run/os/etc/sh.conf";
+static char config_path[SHELL_PATH_DIR_BYTES] = "/run/os/etc/osh.conf";
 
 void shell_path_init(void)
 {
     const char *root = getenv("OS_ROOT");
     if (root && root[0] == '/' &&
-        strlen(root) + sizeof("/etc/sh.conf") < sizeof(config_path))
+        strlen(root) + sizeof("/etc/osh.conf") < sizeof(config_path))
         shell_root = root;
     size_t length = strlen(shell_root);
     memcpy(config_path, shell_root, length);
-    memcpy(config_path + length, "/etc/sh.conf", sizeof("/etc/sh.conf"));
+    memcpy(config_path + length, "/etc/osh.conf", sizeof("/etc/osh.conf"));
 }
 
 const char *shell_path_config(void) { return config_path; }

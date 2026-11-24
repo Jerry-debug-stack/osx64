@@ -127,6 +127,8 @@ extern int __os_sys_setsid(void);
 extern int __os_sys_getsid(int);
 extern int __os_sys_getpgrp(void);
 extern int __os_sys_setpgid(int, int);
+extern int __os_sys_tcgetpgrp(int);
+extern int __os_sys_tcsetpgrp(int, int);
 extern int __os_sys_chroot(const char *);
 extern int __os_sys_sleep_ms(uint32_t);
 extern int __os_sys_sleep_ns(uint64_t);
@@ -1053,7 +1055,7 @@ static struct passwd root_passwd = {
     .pw_gid = 0,
     .pw_gecos = (char *)"root",
     .pw_dir = (char *)"/root",
-    .pw_shell = (char *)"/bin/sh",
+    .pw_shell = (char *)"/bin/osh",
 };
 
 static struct group root_group = {
@@ -2073,7 +2075,7 @@ FILE *popen(const char *cmd, const char *type)
         }
         close(fds[0]);
         close(fds[1]);
-        char *const argv[] = { (char *)"bash", (char *)"-c",
+        char *const argv[] = { (char *)"sh", (char *)"-c",
                                (char *)cmd, NULL };
         execvp(argv[0], argv);
         _exit(127);
@@ -2211,6 +2213,18 @@ pid_t getsid(pid_t pid)
 {
     int result = __os_sys_getsid((int)pid);
     return result < 0 ? failed(result) : (pid_t)result;
+}
+
+pid_t tcgetpgrp(int fd)
+{
+    int result = __os_sys_tcgetpgrp(fd);
+    return result < 0 ? failed(result) : (pid_t)result;
+}
+
+int tcsetpgrp(int fd, pid_t pgid)
+{
+    int result = __os_sys_tcsetpgrp(fd, (int)pgid);
+    return result < 0 ? failed(result) : 0;
 }
 
 

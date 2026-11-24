@@ -108,7 +108,7 @@ static int bundle_walk(const uint8_t *archive, uint32_t length, int install,
 {
     uint32_t offset = 0;
     uint32_t files = 0;
-    int has_shell = 0;
+    int has_osh = 0, has_sh = 0;
     while (offset + TAR_BLOCK_BYTES <= length) {
         const uint8_t *header = archive + offset;
         int zero = 1;
@@ -118,7 +118,7 @@ static int bundle_walk(const uint8_t *archive, uint32_t length, int install,
             if (offset + 2 * TAR_BLOCK_BYTES > length) return -1;
             for (uint32_t i = offset; i < length; i++)
                 if (archive[i]) return -1;
-            if (!has_shell) return -1;
+            if (!has_osh || !has_sh) return -1;
             *file_count = files;
             return 0;
         }
@@ -128,7 +128,8 @@ static int bundle_walk(const uint8_t *archive, uint32_t length, int install,
             return -1;
         if (!entry.directory) {
             files++;
-            if (strcmp(entry.path, "os/bin/bash") == 0) has_shell = 1;
+            if (strcmp(entry.path, "os/bin/osh") == 0) has_osh = 1;
+            if (strcmp(entry.path, "os/bin/sh") == 0) has_sh = 1;
         }
         if (install) {
             char path[BUNDLE_PATH_BYTES + 6] = "/run/";

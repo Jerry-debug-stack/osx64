@@ -1,5 +1,6 @@
 # Buildable user packages.
-bash
+osh
+sh
 base
 sbase
 devmgr

@@ -65,11 +65,11 @@ python3 tests/qemu_serial_dialogue.py \
     --cpus 2 --timeout 90 --verify-echo --out-dir "$test_dir/run" \
     --step '@prompt::/boot/o_sync_smoke' \
     --step 'O_SYNC_OK::' \
-    --step '@prompt::bash /boot/cache-check.sh' \
+    --step '@prompt::sh /boot/cache-check.sh' \
     --step 'cache-test-persist::' \
     --step 'before=::' \
     --step 'after=0::' \
-    --step '@prompt::bash /boot/umount-check.sh' \
+    --step '@prompt::sh /boot/umount-check.sh' \
     --step 'RAW_GUARD_OK::' \
     --step 'extra-disk-persist::' \
     --step 'RAW_UNMOUNTED_OK::' \

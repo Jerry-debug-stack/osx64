@@ -40,7 +40,7 @@ int main(int argc, char **argv)
             errno == EAFNOSUPPORT, "ipv6-parser-unavailable");
     int pipefd[2];
     require(pipe(pipefd) == 0, "pipe");
-    int regular = open("/run/os/bin/bash", O_RDONLY);
+    int regular = open("/run/os/bin/osh", O_RDONLY);
     require(regular >= 0, "regular-open");
     struct pollfd p[3] = {
         {pipefd[0], POLLIN, 0}, {pipefd[1], POLLOUT, 0},

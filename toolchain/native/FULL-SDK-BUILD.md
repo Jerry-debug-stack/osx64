@@ -9,7 +9,7 @@
 | 项目 | 现有位置/状态 |
 | --- | --- |
 | 目标机 SDK | `/opt/osx64-sdk/v2`；QEMU 实验盘中以 `/mnt/sdk` 提供，含原有 `as`、`ld`、`ar`、`ranlib`、newlib 和 GCC |
-| 构建用 dash 二进制 | 开发机 `../toolchain-src/work/dash-target-build/src/dash` 已有目标机版本；先放在实验盘 `/mnt/dash`，待第 6 步再由源码重编 |
+| 构建用 POSIX shell | 本次构建的系统把 dash 0.5.12 安装为 `/bin/sh`；交互 shell 是 `/bin/osh`，不用于 SDK 构建 |
 | GCC 16.2.0 源码 | 开发机 `../toolchain-src/src/gcc-clean/`；复制干净源码到实验盘 `/mnt/gcc-src`。旧 QEMU 实验副本有诊断修改，不应用作全量构建源 |
 | binutils 2.47 源码 | 开发机 `../toolchain-src/src/binutils-2.47/`；复制到 `/mnt/binutils-src` |
 | newlib 4.6.0 的 osx64 裁剪源码 | 仓库 `toolchain/newlib/src-4.6.0/`；**尚需复制到实验盘**，下面称 `/mnt/newlib-src` |
@@ -28,14 +28,15 @@
 mount /dev/sdb1 /mnt
 mkdir -p /opt/osx64-sdk
 ln -s /mnt/sdk /opt/osx64-sdk/v2
-cp /mnt/dash /bin/sh
 export PATH=/mnt/bin:/mnt/sdk/bin:/run/os/bin:/bin:/usr/bin
-export SHELL=/mnt/dash CONFIG_SHELL=/mnt/dash
+export SHELL=/bin/sh CONFIG_SHELL=/bin/sh
+test -x /bin/sh
+/bin/sh -c 'case ok in ok) echo sh-ready;; esac'
 export CFLAGS='-O1 -g0 -mstackrealign -fno-stack-protector -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L'
 export CXXFLAGS="$CFLAGS"
 ```
 
-`/bin/sh` 这一步只适用于**可丢弃的 QEMU 启动盘覆盖层**：GCC 构建曾因系统简易 shell 解析不了 configure/工具脚本而失败。不要为了这份实验在 8570p 的现用系统上直接覆盖 `/bin/sh`。`/mnt/bin` 是前次实验盘上的辅助命令目录；如果换了数据盘，先确认 `make`、`sed`、`awk`、`grep`、`ar`、`ranlib`、`m4` 等构建工具是否齐全。发布版源码通常带生成文件，但若 Makefile 要求重生语法文件，还需提供 Bison/Flex。
+新用户包将 dash 安装为 `/bin/sh`，并将原来的交互 shell 安装为 `/bin/osh`。在仍运行旧用户包的镜像上，先更新系统，再执行这些命令；旧镜像的 `/bin/sh` 是简易 shell，无法正确执行一些 configure 脚本。`/mnt/bin` 是前次实验盘上的辅助命令目录；如果换了数据盘，先确认 `make`、`sed`、`awk`、`grep`、`ar`、`ranlib`、`m4` 等构建工具是否齐全。发布版源码通常带生成文件，但若 Makefile 要求重生语法文件，还需提供 Bison/Flex。
 
 ## 1. 从干净源码编译 GCC（第一代）
 
@@ -45,7 +46,7 @@ export CXXFLAGS="$CFLAGS"
 export CC=/mnt/sdk/bin/gcc CXX=/mnt/sdk/bin/g++
 mkdir -p /mnt/build
 cd /mnt/build
-/mnt/dash /mnt/gcc-src/configure \
+/bin/sh /mnt/gcc-src/configure \
   --build=x86_64-elf --host=x86_64-elf --target=x86_64-elf \
   --prefix=/mnt/out --with-sysroot=/opt/osx64-sdk/v2/sysroot \
   --with-native-system-header-dir=/usr/include \
@@ -84,7 +85,7 @@ export CC=/mnt/out/bin/gcc CXX=/mnt/out/bin/g++
 export AR=/mnt/sdk/bin/ar RANLIB=/mnt/sdk/bin/ranlib
 mkdir -p /mnt/selfhost/binutils-build
 cd /mnt/selfhost/binutils-build
-/mnt/dash /mnt/binutils-src/configure \
+/bin/sh /mnt/binutils-src/configure \
   --build=x86_64-elf --host=x86_64-elf --target=x86_64-elf \
   --prefix=/mnt/selfhost/binutils-out \
   --with-sysroot=/opt/osx64-sdk/v2/sysroot \
@@ -137,19 +138,19 @@ export CC='/mnt/out/bin/gcc -B/mnt/selfhost/binutils-out/bin/'
 export CXX='/mnt/out/bin/g++ -B/mnt/selfhost/binutils-out/bin/'
 mkdir -p /mnt/selfhost/gmp-build /mnt/selfhost/mpfr-build /mnt/selfhost/mpc-build
 cd /mnt/selfhost/gmp-build
-/mnt/dash /mnt/gmp-src/configure --build=x86_64-elf --host=x86_64-elf \
+/bin/sh /mnt/gmp-src/configure --build=x86_64-elf --host=x86_64-elf \
   --prefix=/mnt/selfhost/deps/gmp --disable-shared --enable-static \
   > /mnt/selfhost/gmp-configure.log 2>&1
 /mnt/sdk/bin/make -j2 > /mnt/selfhost/gmp-build.log 2>&1
 /mnt/sdk/bin/make install > /mnt/selfhost/gmp-install.log 2>&1
 cd /mnt/selfhost/mpfr-build
-/mnt/dash /mnt/mpfr-src/configure --build=x86_64-elf --host=x86_64-elf \
+/bin/sh /mnt/mpfr-src/configure --build=x86_64-elf --host=x86_64-elf \
   --prefix=/mnt/selfhost/deps/mpfr --with-gmp=/mnt/selfhost/deps/gmp \
   --disable-shared --enable-static > /mnt/selfhost/mpfr-configure.log 2>&1
 /mnt/sdk/bin/make -j2 > /mnt/selfhost/mpfr-build.log 2>&1
 /mnt/sdk/bin/make install > /mnt/selfhost/mpfr-install.log 2>&1
 cd /mnt/selfhost/mpc-build
-/mnt/dash /mnt/mpc-src/configure --build=x86_64-elf --host=x86_64-elf \
+/bin/sh /mnt/mpc-src/configure --build=x86_64-elf --host=x86_64-elf \
   --prefix=/mnt/selfhost/deps/mpc --with-gmp=/mnt/selfhost/deps/gmp \
   --with-mpfr=/mnt/selfhost/deps/mpfr --disable-shared --enable-static \
   > /mnt/selfhost/mpc-configure.log 2>&1
@@ -172,7 +173,7 @@ export RANLIB_FOR_TARGET=/mnt/selfhost/binutils-out/bin/ranlib
 export CFLAGS_FOR_TARGET='-O1 -g0 -fno-stack-protector -mstackrealign'
 mkdir -p /mnt/selfhost/newlib-build
 cd /mnt/selfhost/newlib-build
-/mnt/dash /mnt/newlib-src/configure \
+/bin/sh /mnt/newlib-src/configure \
   --build=x86_64-elf --host=x86_64-elf --target=x86_64-elf \
   --prefix=/mnt/selfhost/newlib-out \
   --disable-newlib-supplied-syscalls --disable-multilib \
@@ -210,21 +211,21 @@ export CC=/mnt/out/bin/gcc CXX=/mnt/out/bin/g++
 mkdir -p /mnt/selfhost/make-build /mnt/selfhost/nasm-build
 mkdir -p /mnt/selfhost/dash-build
 cd /mnt/selfhost/make-build
-/mnt/dash /mnt/make-src/configure \
+/bin/sh /mnt/make-src/configure \
   --build=x86_64-elf --host=x86_64-elf \
   --prefix=/mnt/selfhost/tools-out --disable-nls \
   > /mnt/selfhost/make-configure.log 2>&1
 /mnt/sdk/bin/make -j2 > /mnt/selfhost/make-build.log 2>&1
 /mnt/sdk/bin/make install > /mnt/selfhost/make-install.log 2>&1
 cd /mnt/selfhost/nasm-build
-/mnt/dash /mnt/nasm-src/configure \
+/bin/sh /mnt/nasm-src/configure \
   --build=x86_64-elf --host=x86_64-elf \
   --prefix=/mnt/selfhost/tools-out \
   > /mnt/selfhost/nasm-configure.log 2>&1
 /mnt/sdk/bin/make -j2 > /mnt/selfhost/nasm-build.log 2>&1
 /mnt/sdk/bin/make install > /mnt/selfhost/nasm-install.log 2>&1
 cd /mnt/selfhost/dash-build
-/mnt/dash /mnt/dash-src/configure \
+/bin/sh /mnt/dash-src/configure \
   --build=x86_64-elf --host=x86_64-elf \
   --prefix=/mnt/selfhost/tools-out \
   > /mnt/selfhost/dash-configure.log 2>&1
@@ -232,7 +233,7 @@ cd /mnt/selfhost/dash-build
 /mnt/sdk/bin/make install > /mnt/selfhost/dash-install.log 2>&1
 ```
 
-这里使用旧 `make` 驱动构建是正常的：新 `make` 成功后再用它重新执行一次小型 Makefile。dash 可以放进 SDK，但 Autoconf 脚本中的 `#!/bin/sh` 仍取决于 OS 的 `/bin/sh`；把 dash 安装进 SDK 本身不会改变这一点。
+这里使用旧 `make` 驱动构建是正常的：新 `make` 成功后再用它重新执行一次小型 Makefile。第 6 步重编的 dash 是 SDK 产物；系统脚本使用的 `/bin/sh` 来自 OS 用户包，与 SDK 目录中的 dash 分别更新。
 
 ## 7. 组装并按最终前缀重建 v3
 
@@ -252,7 +253,7 @@ ln -s /mnt/sdk-v3 /opt/osx64-sdk/v3
 export CC=/mnt/out/bin/gcc CXX=/mnt/out/bin/g++
 mkdir -p /mnt/selfhost/binutils-v3-build
 cd /mnt/selfhost/binutils-v3-build
-/mnt/dash /mnt/binutils-src/configure \
+/bin/sh /mnt/binutils-src/configure \
   --build=x86_64-elf --host=x86_64-elf --target=x86_64-elf \
   --prefix=/opt/osx64-sdk/v3 \
   --with-sysroot=/opt/osx64-sdk/v3/sysroot \
@@ -304,7 +305,7 @@ done
 export CC=/mnt/out/bin/gcc CXX=/mnt/out/bin/g++
 mkdir -p /mnt/selfhost/gcc-v3-build
 cd /mnt/selfhost/gcc-v3-build
-/mnt/dash /mnt/gcc-src/configure \
+/bin/sh /mnt/gcc-src/configure \
   --build=x86_64-elf --host=x86_64-elf --target=x86_64-elf \
   --prefix=/opt/osx64-sdk/v3 \
   --with-sysroot=/opt/osx64-sdk/v3/sysroot \

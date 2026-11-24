@@ -20,10 +20,10 @@ const char *boot_user_release(void)
     return boot_user_module ? "module" : active_release;
 }
 
-static int has_shell(const char *root)
+static int has_program(const char *root, const char *name)
 {
     char path[100];
-    sprintf(path, "%s/bin/bash", sizeof(path), root);
+    sprintf(path, "%s/bin/%s", sizeof(path), root, name);
     int fd = sys_open(path, O_RDONLY, 0);
     if (fd < 0) return 0;
     stat_t st;
@@ -83,8 +83,8 @@ void boot_user_release_init(void)
     char target[80];
     sprintf(target, "%s/%s", sizeof(target), DISK_USER_ROOT, boot_release);
     strcpy(active_release, boot_release);
-    if (!has_shell(target)) {
-        wb_printf("[ PANIC ] selected release %s missing; choose GRUB fallback\n",
+    if (!has_program(target, "osh") || !has_program(target, "sh")) {
+        wb_printf("[ PANIC ] selected release %s missing shell; choose GRUB fallback\n",
                   boot_release);
         halt();
     }

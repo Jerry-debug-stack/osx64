@@ -93,7 +93,9 @@ static int release_ready_in(const char *store, const char *id, char root[80])
         read_exact_file(path, marker, sizeof(marker)) != 0 ||
         memcmp(marker, id, RELEASE_ID_LENGTH) != 0 ||
         marker[RELEASE_ID_LENGTH] != '\n' ||
-        path_join(path, sizeof(path), root, "bin/bash") != 0 ||
+        path_join(path, sizeof(path), root, "bin/osh") != 0 ||
+        !regular_file(path) ||
+        path_join(path, sizeof(path), root, "bin/sh") != 0 ||
         !regular_file(path) ||
         path_join(path, sizeof(path), root, "kernel.elf") != 0 ||
         !regular_file(path))
@@ -106,7 +108,8 @@ static int release_root(const char *id, char root[80])
 {
     if (strcmp(id, "fallback") == 0) {
         strcpy(root, DISK_ROOT);
-        return regular_file(DISK_ROOT "/bin/bash") &&
+        return regular_file(DISK_ROOT "/bin/osh") &&
+               regular_file(DISK_ROOT "/bin/sh") &&
                regular_file(BOOT_KERNELS "/fallback/kernel.elf");
     }
     if (!release_id_valid(id)) return 0;
@@ -386,7 +389,8 @@ static int install(char installed[16])
         dprintf(2, "osctl: active userspace is not /run/os\n");
         return -1;
     }
-    if (!regular_file(SOURCE_ROOT "/bin/bash") ||
+    if (!regular_file(SOURCE_ROOT "/bin/osh") ||
+        !regular_file(SOURCE_ROOT "/bin/sh") ||
         !regular_file(SOURCE_ROOT "/kernel.elf") ||
         !regular_file("/boot/grub/grub.cfg")) return -1;
     char id[16], target[80];

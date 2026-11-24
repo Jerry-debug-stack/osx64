@@ -196,7 +196,7 @@ static void sh_start(char *std_name){
     char os_root_env[64];
     char os_release_env[40];
     char *envp[] = {os_root_env, os_release_env, NULL};
-    sprintf(path, "%s/bin/bash", sizeof(path), root);
+    sprintf(path, "%s/bin/osh", sizeof(path), root);
     char *argv[] = {path, NULL};
     sprintf(os_root_env, "OS_ROOT=%s", sizeof(os_root_env), root);
     sprintf(os_release_env, "OS_RELEASE=%s", sizeof(os_release_env),

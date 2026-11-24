@@ -15,11 +15,15 @@ GRUB 菜单另有独立的 fallback 项。`user=module` 时 `/run/os` 是内存�
 用户目录和 BOOT 内核。版本切换在重启后生效，不替换当前进程。
 
 `osctl install-archive FILE` 从 `os/` 开头的 ustar 或 gzip 压缩的 ustar
-安装新版本。归档只支持普通文件和目录，上限为总解包 64 MiB、单文件
+安装新版本。归档只支持普通文件和目录，上限为总解包 96 MiB、单文件
 16 MiB、1024 项；路径穿越、截断、gzip 校验错误以及缺少 ELF
-`os/bin/bash` 或 `os/kernel.elf`
+`os/bin/osh`、`os/bin/sh` 或 `os/kernel.elf`
 均会拒绝。失败不会更改启动选择，未完成目录会尽量清理。gzip 解码使用
 移植的 miniz，许可证见 `vendor/miniz/README.osx64`。
+
+旧版 `osctl` 仍检查 `bin/bash`，不能直接安装这次改名后的归档。升级旧版
+系统时先从新版 PXE 用户包启动，再用新版 `osctl` 安装；新版不提供
+`/bin/bash` 的永久别名，以免将 dash 或自写 shell 误称为 GNU Bash。
 
 安装和选择需要检查同步错误，因此 `osctl` 使用 `<osx64.h>` 的
 `os_sync()` 扩展；标准 POSIX `sync()` 没有返回值。ext2 无事务，掉电后

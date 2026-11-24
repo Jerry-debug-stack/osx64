@@ -17,28 +17,28 @@ typedef struct shell_function {
     int (*func)(char* argv[], int length);
 } shell_function_t;
 
-static int bash_cd(char* argv[], int length);
-static int bash_setname(char* argv[], int length);
-static int bash_exit(UNUSED char* argv[], int length);
-static int bash_path(char* argv[], int length);
-static int bash_echo(char* argv[], int length);
-static int bash_pwd(char* argv[], int length);
-static int bash_ll(char* argv[], int length);
-static int bash_jobs(char* argv[], int length);
-static int bash_wait(char* argv[], int length);
-static int bash_kill(char* argv[], int length);
+static int osh_cd(char* argv[], int length);
+static int osh_setname(char* argv[], int length);
+static int osh_exit(UNUSED char* argv[], int length);
+static int osh_path(char* argv[], int length);
+static int osh_echo(char* argv[], int length);
+static int osh_pwd(char* argv[], int length);
+static int osh_ll(char* argv[], int length);
+static int osh_jobs(char* argv[], int length);
+static int osh_wait(char* argv[], int length);
+static int osh_kill(char* argv[], int length);
 
 static shell_function_t functions[] = {
-    { "cd", bash_cd },
-    { "setname", bash_setname },
-    { "exit", bash_exit },
-    { "path", bash_path },
-    { "echo", bash_echo },
-    { "pwd", bash_pwd },
-    { "ll", bash_ll },
-    { "jobs", bash_jobs },
-    { "wait", bash_wait },
-    { "kill", bash_kill },
+    { "cd", osh_cd },
+    { "setname", osh_setname },
+    { "exit", osh_exit },
+    { "path", osh_path },
+    { "echo", osh_echo },
+    { "pwd", osh_pwd },
+    { "ll", osh_ll },
+    { "jobs", osh_jobs },
+    { "wait", osh_wait },
+    { "kill", osh_kill },
     { (void*)0, (void*)0 }
 };
 
@@ -154,7 +154,7 @@ int main(char* argv[])
         }
         if (strcmp(argv[argi], "-c") == 0) {
             if (!argv[argi + 1]) {
-                dprintf(2, "bash: -c requires a command\n");
+                dprintf(2, "osh: -c requires a command\n");
                 exit(2);
             }
             command = argv[argi + 1];
@@ -173,21 +173,21 @@ int main(char* argv[])
     if (command && script_args && script_args[0])
         set_positionals(script_args[0], script_args + 1);
     else
-        set_positionals(script ? script : "bash", script_args);
+        set_positionals(script ? script : "osh", script_args);
 
     int script_fd = -1;
     int input_fd = 0;
     if (command) {
         int pipefd[2];
         if (pipe(pipefd) != 0) {
-            dprintf(2, "bash: cannot create command pipe\n");
+            dprintf(2, "osh: cannot create command pipe\n");
             exit(1);
         }
         size_t length = strlen(command);
         if (u_write_all(pipefd[1], command, length) != (ssize_t)length) {
             close(pipefd[0]);
             close(pipefd[1]);
-            dprintf(2, "bash: cannot write command\n");
+            dprintf(2, "osh: cannot write command\n");
             exit(1);
         }
         close(pipefd[1]);
@@ -195,7 +195,7 @@ int main(char* argv[])
     } else if (script) {
         script_fd = open(script, O_RDONLY, 0);
         if (script_fd < 0) {
-            dprintf(2, "bash: cannot open script: %s\n", script);
+            dprintf(2, "osh: cannot open script: %s\n", script);
             exit(1);
         }
         input_fd = script_fd;
@@ -203,7 +203,7 @@ int main(char* argv[])
 
     stat_t input_stat;
     if (fstat(input_fd, &input_stat) < 0) {
-        dprintf(2, "bash: cannot inspect input\n");
+        dprintf(2, "osh: cannot inspect input\n");
         exit(1);
     }
     int interactive = script_fd < 0 &&
@@ -213,7 +213,7 @@ int main(char* argv[])
         if (setpgid(0, 0) != 0 || (shell_pgid = getpgrp()) <= 0 ||
             tcsetpgrp(input_fd, shell_pgid) != 0 ||
             signal(SIGINT, shell_sigint) == (signal_handler_t)-1) {
-            dprintf(2, "bash: terminal signal setup failed\n");
+            dprintf(2, "osh: terminal signal setup failed\n");
             exit(1);
         }
     }
@@ -222,7 +222,7 @@ int main(char* argv[])
     char* prompt = interactive ? malloc(512) : NULL;
     shell_line_t *line = malloc(sizeof(*line));
     if (!buffer || !line || (interactive && (!path || !prompt))) {
-        dprintf(2, "bash: out of memory\n");
+        dprintf(2, "osh: out of memory\n");
         exit(1);
     }
     shell_path_init();
@@ -230,12 +230,12 @@ int main(char* argv[])
     const char *inherited_path = getenv("PATH");
     if (inherited_path) {
         if (import_path(inherited_path, &command_path) != 0)
-            dprintf(2, "bash: inherited PATH invalid; using default\n");
+            dprintf(2, "osh: inherited PATH invalid; using default\n");
     } else if (shell_path_load(&command_path) != 0) {
-        dprintf(2, "bash: settings unavailable; using default PATH\n");
+        dprintf(2, "osh: settings unavailable; using default PATH\n");
     }
     if (export_path() != 0)
-        dprintf(2, "bash: could not export PATH\n");
+        dprintf(2, "osh: could not export PATH\n");
     input_line_reader_t reader = {
         .fd = input_fd,
         /* A child command may read the same redirected fd 0. */
@@ -262,17 +262,17 @@ int main(char* argv[])
             continue;
         }
         if (ret == INPUT_LINE_ERROR) {
-            dprintf(2, "bash: input read failed\n");
+            dprintf(2, "osh: input read failed\n");
             last_status = 1;
             break;
         }
         if (ret == INPUT_LINE_INVALID) {
-            dprintf(2, "bash: input line too long or contains NUL\n");
+            dprintf(2, "osh: input line too long or contains NUL\n");
             last_status = 1;
             continue;
         }
         if (ret == INPUT_LINE_TTY_OVERFLOW) {
-            dprintf(2, "bash: terminal input line too long\n");
+            dprintf(2, "osh: terminal input line too long\n");
             last_status = 1;
             continue;
         }
@@ -282,7 +282,7 @@ int main(char* argv[])
             continue;
         ret = shell_parse(buffer, line);
         if (ret == -1) {
-            dprintf(2, "bash: syntax error\n");
+            dprintf(2, "osh: syntax error\n");
             last_status = 1;
         } else {
             last_status = run_line(line, last_status);
@@ -314,7 +314,7 @@ static int apply_redirections(const shell_command_t *command)
         int fd = open(command->input, O_RDONLY, 0);
         if (fd < 0 || dup2(fd, 0) < 0) {
             if (fd >= 0) close(fd);
-            dprintf(2, "bash: cannot open input: %s\n", command->input);
+            dprintf(2, "osh: cannot open input: %s\n", command->input);
             return -1;
         }
         close(fd);
@@ -325,7 +325,7 @@ static int apply_redirections(const shell_command_t *command)
         int fd = open(command->output, flags, 0644);
         if (fd < 0 || dup2(fd, 1) < 0) {
             if (fd >= 0) close(fd);
-            dprintf(2, "bash: cannot open output: %s\n", command->output);
+            dprintf(2, "osh: cannot open output: %s\n", command->output);
             return -1;
         }
         close(fd);
@@ -419,7 +419,7 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
     for (int i = 0; i < count; i++) {
         int next[2] = {-1, -1};
         if (i + 1 < count && pipe(next) < 0) {
-            dprintf(2, "bash: pipe failed\n");
+            dprintf(2, "osh: pipe failed\n");
             result = 1;
             break;
         }
@@ -464,7 +464,7 @@ static int run_pipeline(shell_command_t *commands, int count, int background)
         if (next[1] >= 0) close(next[1]);
         previous_read = next[0];
         if (pid < 0) {
-            dprintf(2, "bash: fork failed\n");
+            dprintf(2, "osh: fork failed\n");
             result = 1;
             break;
         }
@@ -608,7 +608,7 @@ static int run_line(shell_line_t *line, int previous_status)
     return status;
 }
 
-static int bash_jobs(UNUSED char* argv[], int length)
+static int osh_jobs(UNUSED char* argv[], int length)
 {
     if (length) {
         dprintf(2, "usage: jobs\n");
@@ -656,7 +656,7 @@ static int parse_job_id(const char *word)
     return id > 0 ? id : -1;
 }
 
-static int bash_wait(char* argv[], int length)
+static int osh_wait(char* argv[], int length)
 {
     if (length > 1) {
         dprintf(2, "usage: wait [job-id]\n");
@@ -677,7 +677,7 @@ static int bash_wait(char* argv[], int length)
     return 1;
 }
 
-static int bash_kill(char* argv[], int length)
+static int osh_kill(char* argv[], int length)
 {
     if (length != 1) {
         dprintf(2, "usage: kill job-id\n");
@@ -705,7 +705,7 @@ static int bash_kill(char* argv[], int length)
     return 1;
 }
 
-static int bash_cd(char* argv[], int length)
+static int osh_cd(char* argv[], int length)
 {
     if (length == 1) {
         int ret = chdir(argv[0]);
@@ -717,7 +717,7 @@ static int bash_cd(char* argv[], int length)
     }
 }
 
-static int bash_setname(char* argv[], int length)
+static int osh_setname(char* argv[], int length)
 {
     if (length == 0) {
         name[0] = '\0';
@@ -737,7 +737,7 @@ static int bash_setname(char* argv[], int length)
     }
 }
 
-static int bash_path(char* argv[], int length)
+static int osh_path(char* argv[], int length)
 {
     if (length == 1 && strcmp(argv[0], "reload") == 0) {
         shell_path_t loaded;
@@ -759,17 +759,17 @@ static int bash_path(char* argv[], int length)
     return 0;
 }
 
-static int bash_exit(UNUSED char* argv[], int length)
+static int osh_exit(UNUSED char* argv[], int length)
 {
     if (length == 0) {
         exit(0);
     } else {
-        printf("exit\nexit this bash\n");
+        printf("exit\nexit this osh\n");
     }
     return -1;
 }
 
-static int bash_echo(char* argv[], int length)
+static int osh_echo(char* argv[], int length)
 {
     int first = length && strcmp(argv[0], "-n") == 0;
     for (int i = first; i < length; i++) {
@@ -781,7 +781,7 @@ static int bash_echo(char* argv[], int length)
     return 0;
 }
 
-static int bash_pwd(UNUSED char* argv[], int length)
+static int osh_pwd(UNUSED char* argv[], int length)
 {
     if (length) {
         dprintf(2, "usage: pwd\n");
@@ -800,7 +800,7 @@ static int bash_pwd(UNUSED char* argv[], int length)
     return status;
 }
 
-static int bash_ll(char* argv[], int length)
+static int osh_ll(char* argv[], int length)
 {
     if (length > 1) {
         dprintf(2, "usage: ll [path]\n");

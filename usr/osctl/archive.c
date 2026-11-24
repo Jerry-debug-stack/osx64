@@ -8,7 +8,7 @@
 #include "vendor/miniz/miniz_tinfl.h"
 
 #define TAR_BLOCK 512U
-#define MAX_ARCHIVE_BYTES (64U * 1024U * 1024U)
+#define MAX_ARCHIVE_BYTES (96U * 1024U * 1024U)
 #define MAX_ENTRY_BYTES (16U * 1024U * 1024U)
 #define MAX_ENTRIES 1024U
 #define GZIP_INPUT 4096U
@@ -317,13 +317,13 @@ static int tar_walk(archive_reader_t *reader, const char *release, int extract)
 {
     uint8_t header[TAR_BLOCK], bytes[4096];
     uint32_t entries = 0, total = 0;
-    int has_shell = 0, has_kernel = 0, has_root = 0;
+    int has_osh = 0, has_sh = 0, has_kernel = 0, has_root = 0;
     for (;;) {
         if (archive_exact(reader, header, sizeof(header))) return -1;
         if (all_zero(header, sizeof(header))) {
             if (archive_exact(reader, header, sizeof(header)) ||
                 !all_zero(header, sizeof(header)) || !has_root ||
-                !has_shell || !has_kernel)
+                !has_osh || !has_sh || !has_kernel)
                 return -1;
             int n;
             while ((n = archive_read(reader, bytes, sizeof(bytes))) > 0)
@@ -341,9 +341,10 @@ static int tar_walk(archive_reader_t *reader, const char *release, int extract)
             if (!directory || has_root) return -1;
             has_root = 1;
         } else if (!has_root) return -1;
-        int shell = !directory && strcmp(relative, "bin/bash") == 0;
+        int osh = !directory && strcmp(relative, "bin/osh") == 0;
+        int sh = !directory && strcmp(relative, "bin/sh") == 0;
         int kernel = !directory && strcmp(relative, "kernel.elf") == 0;
-        if ((shell || kernel) && size < 4) return -1;
+        if ((osh || sh || kernel) && size < 4) return -1;
         char target[256];
         int out = -1;
         if (extract && relative[0]) {
@@ -369,12 +370,13 @@ static int tar_walk(archive_reader_t *reader, const char *release, int extract)
                 return -1;
             }
             size_t data = size < take ? size : take;
-            if ((shell || kernel) && size == file_size) {
+            if ((osh || sh || kernel) && size == file_size) {
                 if (memcmp(bytes, "\177ELF", 4) != 0) {
                     if (out >= 0) close(out);
                     return -1;
                 }
-                if (shell) has_shell = 1;
+                if (osh) has_osh = 1;
+                if (sh) has_sh = 1;
                 if (kernel) has_kernel = 1;
             }
             if (data && out >= 0) {

@@ -35,6 +35,8 @@ pid_t getpgrp(void);
 int setpgid(pid_t pid, pid_t pgid);
 pid_t setsid(void);
 pid_t getsid(pid_t pid);
+pid_t tcgetpgrp(int fd);
+int tcsetpgrp(int fd, pid_t pgid);
 int chroot(const char *path);
 int symlink(const char *target, const char *link_path);
 ssize_t readlink(const char *path, char *buf, size_t size);

@@ -28,7 +28,7 @@ newlib 源码在 `toolchain/newlib/`；`make` 会按需构建它，也可单独�
 
 ## 用户程序
 
-Shell 内建 `cd`、`path`、`setname`、`exit`、`echo`、`pwd`、`ll`、`jobs`、`wait` 和 `kill`；其余程序通过 PATH 启动。`usr/base` 提供基础管理工具，新lib 已支持硬链接、symlink（ramfs/ext2 fast symlink）、常用 `*at` 路径操作，以及纯 root 下的最小权限接口（`chmod/chown/getuid/setuid/umask` 等）；`usr/sbase` 已移植大部分 sbase 工具（含 `rm/cp/mv/ls/touch/find/grep/sed/chmod/chown` 等），并保持 root-only 语义。设备命令由 `usr/devmgr` 和 `usr/usb` 提供，例如 `usb scan` 与 `usb unplug /dev/sdX`。系统与用户服务分别由 `usr/service` 管理。
+`/bin/sh` 是 dash 0.5.12，供 POSIX 脚本和 SDK 构建使用。图形 TTY、串口和 SSH 仍运行自写的 `/bin/osh`，保留行编辑、历史和 `path`、`setname`、`ll` 等命令；其余程序通过 PATH 启动。`usr/base` 提供基础管理工具，新lib 已支持硬链接、symlink（ramfs/ext2 fast symlink）、常用 `*at` 路径操作，以及纯 root 下的最小权限接口（`chmod/chown/getuid/setuid/umask` 等）；`usr/sbase` 已移植大部分 sbase 工具（含 `rm/cp/mv/ls/touch/find/grep/sed/chmod/chown` 等），并保持 root-only 语义。设备命令由 `usr/devmgr` 和 `usr/usb` 提供，例如 `usb scan` 与 `usb unplug /dev/sdX`。系统与用户服务分别由 `usr/service` 管理。
 
 原生用户 ABI 返回 `OS_ERR_*`；`newlib_hello` 和选定的 sbase 工具直接链接 newlib。它不支持直接运行 Linux 二进制文件。
 
