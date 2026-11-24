@@ -105,7 +105,7 @@ case ${1:-} in
         printf 'current PXE release: '; current_release
         ;;
     install|bootstrap)
-        pkexec bash "$base/install.sh" "$(id -un)" "${2:-$repo/../notes/net/driver/ax_usb_nic-$(uname -r).ko}"
+        pkexec bash "$base/install.sh" "$(id -un)" "${2:-$repo/../osx64-docs/net/driver/ax_usb_nic-$(uname -r).ko}"
         ;;
     *) echo "usage: $0 install|bootstrap [ASIX_MODULE]|publish [RELEASE]|use RELEASE|list|delete RELEASE|cleanup|stage|pxe|up|down|status" >&2; exit 2 ;;
 esac

@@ -14,7 +14,7 @@ repo=$(cd -- "$base/../.." && pwd)
     echo 'The operator must own the osx64 checkout used for PXE staging.' >&2
     exit 2
 }
-module=${2:-$repo/../notes/net/driver/ax_usb_nic-$(uname -r).ko}
+module=${2:-$repo/../osx64-docs/net/driver/ax_usb_nic-$(uname -r).ko}
 [[ -f $module ]] || { echo "Missing ASIX module: $module" >&2; exit 1; }
 [[ $(modinfo -F name "$module") == ax_usb_nic ]] || {
     echo 'The supplied module is not ax_usb_nic.' >&2

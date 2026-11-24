@@ -298,5 +298,5 @@ It serves the local staging directory directly and bypasses the version catalog.
 `dnsmasq`, `grub-mknetdir`, `NetworkManager`, `nftables`, `iptables`, `polkit`,
 `pkexec`, `runuser`, `modinfo`, and an ASIX module built for the running
 kernel.  The module is kept at
-`../notes/net/driver/ax_usb_nic-$(uname -r).ko`; a kernel upgrade requires
+`../osx64-docs/net/driver/ax_usb_nic-$(uname -r).ko`; a kernel upgrade requires
 rebuilding it and rerunning `devnet bootstrap`.
