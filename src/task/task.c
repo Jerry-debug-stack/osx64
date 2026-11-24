@@ -165,7 +165,6 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     }
     memset(new_task->fds, 0, sizeof(new_task->fds));
     new_task->is_ker = is_ker;
-    new_task->exec_shebang_depth = 0;
     new_task->magic = TASK_MAGIC;
     new_task->signal = 0;
     new_task->terminate_requested = false;
@@ -1197,7 +1196,10 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     }
 
     char *temp = kmalloc(EXEC_ARG_PAGE_SIZE);
-    char *shebang = kmalloc(EXEC_SHEBANG_MAX);
+    /* Keep each parsed line alive: argv for the next interpreter points into
+     * the previous line until prepare_exec_args copies the whole chain. */
+    char *shebang = kmalloc(EXEC_SHEBANG_MAX *
+                            (EXEC_SHEBANG_DEPTH_MAX + 1));
     if (!temp || !shebang) {
         kfree(temp);
         kfree(shebang);
@@ -1207,13 +1209,14 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     }
 
     pcb_t *current = get_current();
-    uint8_t depth = current->exec_shebang_depth;
-    char *new_argv[EXEC_MAX_ARGS + 1];
+    size_t depth = 0;
+    char *new_argv[EXEC_SHEBANG_DEPTH_MAX][EXEC_MAX_ARGS + 1];
     char *const *exec_argv = argv;
-    bool saw_shebang = false;
+    const char *script_path = path_copy;
 
     for (;;) {
-        int has_shebang = exec_read_shebang(fd, shebang, EXEC_SHEBANG_MAX);
+        char *line = shebang + depth * EXEC_SHEBANG_MAX;
+        int has_shebang = exec_read_shebang(fd, line, EXEC_SHEBANG_MAX);
         if (has_shebang < 0) {
             kfree(shebang);
             kfree(temp);
@@ -1223,7 +1226,6 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         }
         if (!has_shebang)
             break;
-        saw_shebang = true;
         if (depth >= EXEC_SHEBANG_DEPTH_MAX) {
             kfree(shebang);
             kfree(temp);
@@ -1231,9 +1233,8 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
             sys_close(fd);
             return OS_ERR_INVALID;
         }
-        depth++;
-
-        int build_error = exec_build_shebang(shebang, path_copy, argv, new_argv);
+        int build_error = exec_build_shebang(line, script_path, exec_argv,
+                                             new_argv[depth]);
         if (build_error < 0) {
             kfree(shebang);
             kfree(temp);
@@ -1241,9 +1242,11 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
             sys_close(fd);
             return build_error;
         }
-        exec_argv = new_argv;
+        exec_argv = new_argv[depth];
+        script_path = exec_argv[0];
+        depth++;
 
-        int interpreter_fd = sys_open(new_argv[0], O_RDONLY, 0);
+        int interpreter_fd = sys_open(script_path, O_RDONLY, 0);
         if (interpreter_fd < 0) {
             kfree(shebang);
             kfree(temp);
@@ -1254,9 +1257,6 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         sys_close(fd);
         fd = interpreter_fd;
     }
-    if (!saw_shebang)
-        depth = 0;
-
     char **new_argv_page, **new_envp_page;
     if (prepare_exec_args(temp, exec_argv, envp,
                           &new_argv_page, &new_envp_page) < 0) {
@@ -1330,7 +1330,6 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     }
     (void)io_cli();
     current->is_ker = false;
-    current->exec_shebang_depth = depth;
     current->last_connect_error_valid = 0;
     for (int i = 0; i < 32; i++)
         if (current->sig_handlers[i] != SIG_IGN)

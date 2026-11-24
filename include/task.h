@@ -67,8 +67,6 @@ typedef struct pcb
     char *name;
     int pid;
     bool is_ker;
-    /* Number of script interpreters traversed by the current exec chain. */
-    uint8_t exec_shebang_depth;
     uint64_t cr3;
     uint64_t user_brk;
     timer_t sched_timer;
