@@ -275,6 +275,9 @@ IMAGE_LAYOUT_READY := $(IMAGE_LAYOUT)/.ready
 $(IMAGE_LAYOUT_READY): $(STAGED_FILES) makefile
 	@rm -rf -- $(IMAGE_LAYOUT)
 	@mkdir -p $(IMAGE_LAYOUT)/boot/kernels/fallback $(IMAGE_LAYOUT)/system/os/fallback
+	@mkdir -p $(IMAGE_LAYOUT)/system/etc $(IMAGE_LAYOUT)/system/var \
+		$(IMAGE_LAYOUT)/system/home/root $(IMAGE_LAYOUT)/system/opt \
+		$(IMAGE_LAYOUT)/system/local/bin $(IMAGE_LAYOUT)/system/local/lib
 	cp -a -- $(STAGE_BOOT)/. $(IMAGE_LAYOUT)/boot/
 	cp -a -- $(STAGE_SYSTEM)/os/. $(IMAGE_LAYOUT)/system/os/fallback/
 	cp -- $(target_elf) $(IMAGE_LAYOUT)/boot/kernels/fallback/kernel.elf

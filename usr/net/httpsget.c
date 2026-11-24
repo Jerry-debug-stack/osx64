@@ -65,9 +65,9 @@ static int tls_finish(void *context)
 
 static int load_ca(mbedtls_x509_crt *ca)
 {
-    /* PXE user modules live under /run/os; installed userspace uses /root/os. */
+    /* The active user release is always available under /run/os. */
     const char *root = getenv("OS_ROOT");
-    if (!root || !*root) root = "/root/os";
+    if (!root || !*root) root = "/run/os";
     char path[256];
     int length = u_format(path, sizeof(path), "%s/etc/ssl/certs/ca.pem", root);
     if (length <= 0 || length >= (int)sizeof(path)) return OS_ERR_TOO_LARGE;

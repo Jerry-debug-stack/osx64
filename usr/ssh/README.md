@@ -13,7 +13,7 @@ visible in this directory.
 The default image includes `ssh-keygen`, which generates a host key on the
 target's persistent disk, and enables `sshd` at boot. For a new installation,
 run `ssh-keygen` once and place the client's OpenSSH-format Ed25519 public key
-in `/root/etc/ssh/authorized_keys` before starting the service. From the
+in `/etc/ssh/authorized_keys` before starting the service. From the
 client, connect with `ssh -tt root@<target-ip>`. The host key is retained on
 the target disk; do not regenerate it during an ordinary update. The service
 waits for the network address at boot and restarts after an unexpected exit.

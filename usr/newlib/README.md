@@ -85,7 +85,7 @@ extension. Standard `sync()` remains the POSIX `void` interface.
   `timer_create/timer_settime/timer_gettime/timer_delete/
   timer_getoverrun` for `SIGEV_SIGNAL`/`SIGEV_NONE`.
 
-## P1 result
+## Historical P1 result (before the `/persist` layout)
 
 QEMU serial, 4 CPUs, default image:
 
@@ -113,6 +113,9 @@ The same boot then ran POSIX `cat /root/newlib-test.txt`, POSIX
 `wc -l /root/newlib-test.txt` (output `1 /root/newlib-test.txt`), POSIX
 `tail -n 1`, and native `ls /root/os/bin`; all coexisted with the newlib
 program. The serial harness passed 12/12, 8/8, 6/6, and 13/13 on separate runs.
+
+This transcript predates the current `/run/os` release pointer and `/bin`
+public path; its old `OS_ROOT` value is retained as test history.
 
 `errno` needs both newlib's global `int errno` (used by `libc/reent`) and the
 `errno` macro (used by direct libc calls); the adapter sets both in

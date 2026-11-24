@@ -1,7 +1,7 @@
 # osctl 与磁盘版本
 
-`osctl` 使用 newlib 构建。磁盘用户程序位于 `/root/os/fallback` 或
-`/root/os/vXXXXXXXX`，当前运行版本由 `/run/os` 链接指向。BOOT 挂载在
+`osctl` 使用 newlib 构建。SYSTEM 挂载在 `/persist`，磁盘用户程序位于
+`/persist/os/fallback` 或 `/persist/os/vXXXXXXXX`，当前运行版本由 `/run/os` 链接指向。BOOT 挂载在
 `/boot`，匹配的内核位于 `/boot/kernels/<ID>/kernel.elf`；
 `/boot/boot.cfg` 的 `set os_release=<ID>` 决定下次磁盘启动选择。
 GRUB 菜单另有独立的 fallback 项。`user=module` 时 `/run/os` 是内存用户包。

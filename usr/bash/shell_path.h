@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-#define SHELL_PATH_DEFAULT "/root/os"
+#define SHELL_PATH_DEFAULT "/run/os"
 #define SHELL_PATH_MAX_DIRS 8
 #define SHELL_PATH_DIR_BYTES 256
 #define SHELL_PATH_CONFIG_BYTES 2048

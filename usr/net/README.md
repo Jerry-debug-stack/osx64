@@ -7,11 +7,11 @@ IPv6 address parsing and network configuration are unavailable.
 `netmanager` is the only normal writer of kernel interface configurations.
 It starts one DHCP child per interface whose policy is `Mode=dhcp`. The
 packaged `os/etc/network/default.conf` applies to every interface. A file
-named `/root/etc/network/interfaces/<mac>.conf` overrides it for that NIC;
+named `/etc/network/interfaces/<mac>.conf` overrides it for that NIC;
 write the MAC in lower case with hyphens, such as
 `52-54-00-11-11-01.conf`. The directory is created at boot and survives OS
 package updates. On a one-NIC installation, the old
-`/root/etc/network/ethernet.conf` is read if no MAC file exists.
+`/etc/network/ethernet.conf` is read if no MAC file exists.
 
 Example static interface:
 

@@ -7,7 +7,7 @@
 #include "vendor/tinyssh/subprocess.h"
 
 #ifndef SSH_AUTH_KEYS
-#define SSH_AUTH_KEYS "/root/etc/ssh/authorized_keys"
+#define SSH_AUTH_KEYS "/etc/ssh/authorized_keys"
 #endif
 #define SSH_KEY_LINE_MAX 1024
 

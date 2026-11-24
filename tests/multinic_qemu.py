@@ -187,7 +187,7 @@ def run(image, out_dir):
             guest.set_link("n0", True)
             guest.until_command("netctl show", "10.17.1.15")
             guest.until_command("cat /run/network/resolver", "10.17.1.3")
-            mac_file = "/root/etc/network/interfaces/52-54-00-11-11-02.conf"
+            mac_file = "/etc/network/interfaces/52-54-00-11-11-02.conf"
             guest.command(f"echo Mode=static > {mac_file}")
             guest.command(f"echo Address=10.17.2.40/24 >> {mac_file}")
             guest.command(f"echo Gateway=10.17.2.2 >> {mac_file}")
@@ -205,7 +205,7 @@ def run(image, out_dir):
             guest.command(f"httpget 10.17.1.2 /probe.txt {http_port}",
                           "osx64-multinic-tcp-ok")
             guest.command("ssh-keygen", "host key")
-            guest.command("svc restart sshd")
+            guest.command("svc restart system:sshd", "restart requested")
             deadline = time.monotonic() + 10
             while True:
                 try:

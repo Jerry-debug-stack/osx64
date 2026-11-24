@@ -863,7 +863,7 @@ size_t confstr(int name, char *buf, size_t len)
     const char *value;
     switch (name) {
     case _CS_PATH:
-        value = "/os/bin:/bin:/usr/bin";
+        value = "/bin:/usr/bin:/usr/local/bin";
         break;
     case _CS_GNU_LIBC_VERSION:
         value = "newlib 4.6.0";
@@ -1737,7 +1737,7 @@ int execvp(const char *file, char *const argv[])
 
     const char *path = getenv("PATH");
     if (!path)
-        path = "/os/bin:/bin:/usr/bin";
+        path = "/bin:/usr/bin:/usr/local/bin";
     while (*path) {
         const char *end = strchr(path, ':');
         size_t len = end ? (size_t)(end - path) : strlen(path);

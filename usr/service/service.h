@@ -9,8 +9,8 @@
 #define SVC_READY SVC_RUN "/ready"
 #define SVC_SESSION SVC_RUN "/session"
 #define SVC_STOPPED SVC_RUN "/stopped"
-#define SVC_LOCAL "/root/etc/services"
-#define SVC_LOG_DIR "/root/var/log/service-manager"
+#define SVC_LOCAL "/etc/services"
+#define SVC_LOG_DIR "/var/log/service-manager"
 
 /* Public service configuration limits. manager.conf may contain MaxUnits=N;
  * an absent or invalid file uses the default. Unit files may override the

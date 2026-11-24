@@ -7,7 +7,7 @@
 #include "vendor/tinyssh/subprocess.h"
 #include "vendor/tinyssh/purge.h"
 
-#define SSH_KEY_DIR "/root/etc/ssh"
+#define SSH_KEY_DIR "/etc/ssh"
 
 int subprocess_sign(unsigned char *signature, long long signature_length,
                     const char *keydir, unsigned char *hash, long long hash_length)

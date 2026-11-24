@@ -110,7 +110,9 @@ static inline void init_vfs_mgr(void){
     sys_mkdir("/run/os",0755);
     /* Conventional writable temp directory for tmpfile()/mkstemp(). */
     (void)sys_mkdir("/tmp", 0777);
-    sys_mkdir("/root",0755);
+    sys_mkdir("/persist",0755);
+    sys_mkdir("/usr",0755);
+    sys_mkdir("/usr/lib",0755);
 
     init_cwd_for_started_tasks(vfs_mgr.root);
 }

@@ -6,7 +6,7 @@
 #include "vendor/tinyssh/crypto_sign_ed25519.h"
 #include "vendor/tinyssh/purge.h"
 
-#define SSH_DIR "/root/etc/ssh"
+#define SSH_DIR "/etc/ssh"
 #define SSH_PUBLIC SSH_DIR "/ed25519.pk"
 #define SSH_SECRET SSH_DIR "/.ed25519.sk"
 
@@ -31,7 +31,7 @@ int main(char *argv[])
         dprintf(2, "usage: ssh-keygen\n");
         return 2;
     }
-    mkdir("/root/etc", 0755);
+    mkdir("/etc", 0755);
     mkdir(SSH_DIR, 0700);
 
     /* Do not overwrite or silently repair an existing host identity. */

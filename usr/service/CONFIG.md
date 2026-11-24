@@ -1,9 +1,9 @@
 # Service configuration limits
 
-The manager reads system units from `/root/os/etc/services/system`, the boot
-selection from `/root/os/etc/services/boot.list`, and user units from
-`/root/etc/services/user`. The local `manager.conf` is
-`/root/etc/services/manager.conf`.
+The manager reads system units from `/run/os/etc/services/system`, the boot
+selection from `/run/os/etc/services/boot.list`, and user units from
+`/etc/services/user`. The local `manager.conf` is
+`/etc/services/manager.conf`.
 
 | Key | Default | Allowed values | Invalid value |
 | --- | ---: | ---: | --- |

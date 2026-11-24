@@ -5,7 +5,7 @@
 #include "ustring.h"
 
 static const char *shell_root = SHELL_PATH_DEFAULT;
-static char config_path[SHELL_PATH_DIR_BYTES] = "/root/os/etc/sh.conf";
+static char config_path[SHELL_PATH_DIR_BYTES] = "/run/os/etc/sh.conf";
 
 void shell_path_init(void)
 {
@@ -52,14 +52,9 @@ static int valid_directory(const char *dir, size_t length)
 void shell_path_default(shell_path_t *path)
 {
     *path = (shell_path_t){0};
-    const char *fallback = shell_root;
-    size_t i = 0;
-    while (fallback[i]) {
-        path->dirs[0][i] = fallback[i];
-        i++;
-    }
-    memcpy(path->dirs[0] + i, "/bin", sizeof("/bin"));
-    path->count = 1;
+    memcpy(path->dirs[0], "/bin", sizeof("/bin"));
+    memcpy(path->dirs[1], "/usr/local/bin", sizeof("/usr/local/bin"));
+    path->count = 2;
 }
 
 static int parse_dirs(const char *value, size_t length, shell_path_t *path)

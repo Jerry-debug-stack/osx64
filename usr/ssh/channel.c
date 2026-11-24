@@ -10,7 +10,7 @@
 #include "vendor/tinyssh/purge.h"
 
 #define SSH_MASTER "/dev/ptmx"
-#define SSH_DEFAULT_SHELL "/root/os/bin/bash"
+#define SSH_DEFAULT_SHELL "/bin/bash"
 #define SSH_FD_LIMIT 64
 
 struct channel channel;

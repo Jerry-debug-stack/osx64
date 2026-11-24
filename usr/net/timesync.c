@@ -12,7 +12,7 @@
 #define NTP_SUCCESS_MS 3600000
 #define NTP_MIN_UNIX 946684800ULL  /* 2000-01-01 */
 #define NTP_MAX_UNIX 4102444800ULL /* 2100-01-01 */
-#define SERVER_FILE "/root/etc/time/server"
+#define SERVER_FILE "/etc/time/server"
 #define STATUS_FILE "/run/timesync.status"
 #define RTC_SYNC_FILE "/sys/time/rtc_sync"
 

@@ -10,8 +10,8 @@
 #include "dirent_iter.h"
 
 #define IF_LIMIT NET_IF_COUNT_CAP
-#define LOCAL_INTERFACES "/root/etc/network/interfaces"
-#define LEGACY_LOCAL_CONFIG "/root/etc/network/ethernet.conf"
+#define LOCAL_INTERFACES "/etc/network/interfaces"
+#define LEGACY_LOCAL_CONFIG "/etc/network/ethernet.conf"
 #define STATUS_FILE NET_RUN_DIR "/status"
 
 enum mode { MODE_DHCP, MODE_BOOT, MODE_STATIC, MODE_OFF };
@@ -569,8 +569,8 @@ static int ensure_dir(const char *path, int mode)
 
 static int init_runtime(void)
 {
-    if (ensure_dir("/root/etc", 0755) ||
-        ensure_dir("/root/etc/network", 0755) ||
+    if (ensure_dir("/etc", 0755) ||
+        ensure_dir("/etc/network", 0755) ||
         ensure_dir(LOCAL_INTERFACES, 0755)) return -1;
     if (ensure_dir(NET_RUN_DIR, 0755) ||
         ensure_dir(NET_REQUESTS_DIR, 0700) ||

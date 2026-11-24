@@ -14,7 +14,7 @@
 #include "vendor/tinyssh/purge.h"
 #include "channel_port.h"
 
-#define SSH_KEY_DIR "/root/etc/ssh"
+#define SSH_KEY_DIR "/etc/ssh"
 #define SSH_PUBLIC_KEY SSH_KEY_DIR "/ed25519.pk"
 #define SSH_HANDSHAKE_TIMEOUT_MS 60000
 #define SSH_MAX_SESSIONS 8

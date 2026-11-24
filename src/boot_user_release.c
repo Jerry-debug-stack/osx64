@@ -32,17 +32,48 @@ static int has_shell(const char *root)
     return ready;
 }
 
-static int recover_interrupted_legacy_install(void)
+/* The RAM root holds stable public names.  The selected release and the
+ * persistent machine data remain on separate backing filesystems. */
+static void require_dir(const char *path)
 {
-    const char *previous = "/root/.os/install-previous";
-    if (!has_shell(previous)) return 0;
-    if (sys_rename(previous, DISK_USER_ROOT) == 0) {
-        (void)sys_sync();
-        return has_shell(DISK_USER_ROOT);
+    int fd = sys_open(path, O_RDONLY | O_DIRECTORY, 0);
+    if (fd >= 0) {
+        sys_close(fd);
+        return;
     }
-    memcpy(disk_user_root, previous, strlen(previous) + 1);
-    wb_printf("[  BOOT ] interrupted legacy install; using %s\n", previous);
-    return 1;
+    if (sys_mkdir(path, 0755) == 0)
+        return;
+    wb_printf("[ PANIC ] cannot create %s\n", path);
+    halt();
+}
+
+static void require_link(const char *target, const char *link_path)
+{
+    if (sys_symlink(target, link_path) == 0)
+        return;
+    wb_printf("[ PANIC ] cannot link %s to %s\n", link_path, target);
+    halt();
+}
+
+void boot_public_paths_init(void)
+{
+    require_dir("/persist/etc");
+    require_dir("/persist/var");
+    require_dir("/persist/home");
+    require_dir("/persist/home/root");
+    require_dir("/persist/opt");
+    require_dir("/persist/local");
+    require_dir("/persist/local/bin");
+    require_dir("/persist/local/lib");
+
+    require_link("/persist/etc", "/etc");
+    require_link("/persist/var", "/var");
+    require_link("/persist/home/root", "/root");
+    require_link("/persist/opt", "/opt");
+    require_link("/persist/local", "/usr/local");
+    require_link("/opt/osx64-sdk/current/sysroot/usr/include", "/usr/include");
+    require_link("/run/os/bin", "/usr/bin");
+    require_link("/usr/bin", "/bin");
 }
 
 void boot_user_release_init(void)
@@ -53,30 +84,16 @@ void boot_user_release_init(void)
     sprintf(target, "%s/%s", sizeof(target), DISK_USER_ROOT, boot_release);
     strcpy(active_release, boot_release);
     if (!has_shell(target)) {
-        if (strcmp(boot_release, "fallback") != 0) {
-            wb_printf("[ PANIC ] selected release %s missing; choose GRUB fallback\n",
-                      boot_release);
-            halt();
-        }
-    }
-    if (!has_shell(target)) {
-        /* Existing installations may still use the pre-version layout. */
-        if (!has_shell(DISK_USER_ROOT) &&
-            !recover_interrupted_legacy_install()) {
-            wb_printf("[ PANIC ] no usable disk userspace\n");
-            halt();
-        }
-        wb_printf("[  BOOT ] using pre-version disk userspace\n");
-        strcpy(active_release, "legacy");
-        return;
+        wb_printf("[ PANIC ] selected release %s missing; choose GRUB fallback\n",
+                  boot_release);
+        halt();
     }
 
-    if (sys_rmdir(MODULE_USER_ROOT) == 0 &&
-        sys_symlink(target, MODULE_USER_ROOT) == 0) {
-        strcpy(disk_user_root, MODULE_USER_ROOT);
-        wb_printf("[  BOOT ] %s -> %s\n", MODULE_USER_ROOT, target);
-    } else {
-        strcpy(disk_user_root, target);
-        wb_printf("[  BOOT ] using %s; /run/os link unavailable\n", target);
+    if (sys_rmdir(MODULE_USER_ROOT) != 0 ||
+        sys_symlink(target, MODULE_USER_ROOT) != 0) {
+        wb_printf("[ PANIC ] cannot select /run/os release\n");
+        halt();
     }
+    strcpy(disk_user_root, MODULE_USER_ROOT);
+    wb_printf("[  BOOT ] %s -> %s\n", MODULE_USER_ROOT, target);
 }

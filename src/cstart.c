@@ -113,6 +113,7 @@ void init(void){
         wb_printf("[  BOOT ] user bundle invalid or could not be mounted\n");
         halt();
     }
+    boot_public_paths_init();
     if (pty_init() != 0) {
         wb_printf("[ ERROR ] PTY initialization failed\n");
         halt();

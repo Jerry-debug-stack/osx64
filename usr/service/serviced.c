@@ -124,10 +124,10 @@ static int ensure_directories(void)
 {
     if (svc_mkdir(SVC_RUN) || svc_mkdir(SVC_REQUESTS) ||
         svc_mkdir(SVC_RESPONSES) || svc_mkdir(SVC_READY)) return -1;
-    if (svc_mkdir("/root/etc") == 0 && svc_mkdir(SVC_LOCAL) == 0)
+    if (svc_mkdir("/etc") == 0 && svc_mkdir(SVC_LOCAL) == 0)
         (void)svc_mkdir(SVC_LOCAL "/user");
-    (void)svc_mkdir("/root/var");
-    (void)svc_mkdir("/root/var/log");
+    (void)svc_mkdir("/var");
+    (void)svc_mkdir("/var/log");
     (void)svc_mkdir(SVC_LOG_DIR);
     return 0;
 }

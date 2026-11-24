@@ -1,6 +1,6 @@
 # osx64
 
-一个用于学习的 x86-64 多核操作系统。内核包含进程调度、虚拟内存、VFS/ext2、TTY、AHCI、USB 和 IPv4 网络；用户程序按包构建，并安装到镜像的 `/root/os/bin`。这是当前代码的入口说明；早期任务清单可从 Git 历史查阅。
+一个用于学习的 x86-64 多核操作系统。内核包含进程调度、虚拟内存、VFS/ext2、TTY、AHCI、USB 和 IPv4 网络。用户程序按包构建，镜像内的版本目录为 `/persist/os/<版本>/bin`，运行时通过 `/run/os` 选择版本；公开的命令路径是 `/bin` 和 `/usr/bin`。这是当前代码的入口说明；早期任务清单可从 Git 历史查阅。
 
 ## 构建与运行
 
@@ -9,6 +9,22 @@
 newlib 源码在 `toolchain/newlib/`；`make` 会按需构建它，也可单独运行 `make newlib`。编译中间产物在 `target/build/toolchain/newlib/`，头文件和静态库安装在 `target/sysroot/newlib/`；`make clean` 会清除这两处。移植说明见 [newlib 构建](toolchain/newlib/README.md)。
 
 图形键盘使用 PTY 0–7（Alt+F1 至 Alt+F8），串口使用 PTY 8。8570p 真机的 PXE、DHCP/TFTP 和路由入口见 [主机开发环境](host/8570p/README.md)。
+
+## 运行时目录
+
+| 路径 | 来源与用途 |
+| --- | --- |
+| `/` | RAMFS；启动时建立公开路径，不承载持久数据 |
+| `/persist` | SYSTEM 分区挂载点；内部存放 `/persist/os/<版本>` |
+| `/run/os` | 当前用户程序版本；磁盘启动时链接到 `/persist/os/<版本>`，PXE 用户包启动时是 RAMFS |
+| `/bin`、`/usr/bin` | 指向 `/run/os/bin`，用户程序的稳定执行路径 |
+| `/etc`、`/var` | 分别指向 `/persist/etc`、`/persist/var`；本机配置与日志跨版本保留 |
+| `/root` | 指向 `/persist/home/root`；root 的家目录 |
+| `/opt`、`/usr/local` | 分别指向 `/persist/opt`、`/persist/local`；可选工具包与本机安装的入口 |
+| `/usr/include` | 指向可选 SDK 的 `/opt/osx64-sdk/current/sysroot/usr/include` |
+| `/boot` | BOOT 分区挂载点；GRUB 运行文件、`boot.cfg` 和版本内核 |
+
+原来的系统文件位于 SYSTEM 分区根下；挂载点从 `/root` 改成 `/persist` 后，`os`、`etc`、`var` 等磁盘目录本身不需移动。新的 `/root` 是真正的家目录；旧 SYSTEM 根目录中的私人文件仍在 `/persist`，不会自动搬进家目录。已有安装必须同时更新内核和用户程序包，因为旧程序仍使用旧绝对路径。SDK 和 GRUB 的工具链目录约定见 [本机工具链](toolchain/native/README.md)；它们不进入默认用户包或磁盘镜像。
 
 ## 用户程序
 

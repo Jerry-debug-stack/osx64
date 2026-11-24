@@ -4,8 +4,8 @@
 `https://www.lua.org/ftp/lua-5.4.9.tar.gz` (SHA-256
 `2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6`).
 The Lua license is in `LICENSE` and is installed at
-`/root/os/licenses/lua-LICENSE` (or `/run/os/licenses/lua-LICENSE` for a PXE
-user bundle). The upstream auxiliary, I/O, OS, package and
+`/run/os/licenses/lua-LICENSE` (for disk and PXE user releases).
+The upstream auxiliary, I/O, OS, package and
 debug libraries are not linked.
 
 The executable runs `lua script.lua` or reads one line at a time from standard

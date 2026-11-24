@@ -409,7 +409,7 @@ static int resolve_command(const char *command, char path[USER_PATH_MAX_BYTES])
         if (!root || root[0] != '/' ||
             u_format(fallback, sizeof(fallback), "%s/bin", root) >=
             sizeof(fallback))
-            paths = "/root/os/bin";
+            paths = "/bin";
         else
             paths = fallback;
     }

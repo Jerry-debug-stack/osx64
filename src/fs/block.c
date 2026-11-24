@@ -1027,7 +1027,7 @@ void mount_root(void){
         color_printf("[ PANIC ] root uuid(%s) not found!!!\n",VIEW_COLOR_RED,VIEW_COLOR_WHITE,rootuuid);
         halt();
     }else{
-        if (vfs_mount(target,"/root",0)){
+        if (vfs_mount(target,"/persist",0)){
             color_printf("[ PANIC ] mount root uuid(%s) failed!!!\n",VIEW_COLOR_RED,VIEW_COLOR_WHITE,rootuuid);
             halt();
         }else{
