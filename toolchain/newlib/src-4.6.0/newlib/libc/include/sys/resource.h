@@ -13,9 +13,25 @@ extern "C" {
 #define	RUSAGE_THREAD	1
 #endif
 
+/* Keep this layout shared with the osx64 syscall adapter and native SDK.
+ * The adapter clears the entire object, including currently unused fields. */
 struct rusage {
   	struct timeval ru_utime;	/* user time used */
 	struct timeval ru_stime;	/* system time used */
+	long ru_maxrss;
+	long ru_ixrss;
+	long ru_idrss;
+	long ru_isrss;
+	long ru_minflt;
+	long ru_majflt;
+	long ru_nswap;
+	long ru_inblock;
+	long ru_oublock;
+	long ru_msgsnd;
+	long ru_msgrcv;
+	long ru_nsignals;
+	long ru_nvcsw;
+	long ru_nivcsw;
 };
 
 int	getrusage (int, struct rusage*);
