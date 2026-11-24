@@ -8,10 +8,25 @@ set -eu
 : "${NATIVE_BUILD_ROOT:?set NATIVE_BUILD_ROOT to a fresh build directory}"
 : "${SDK_STAGING_ROOT:?set SDK_STAGING_ROOT to an empty package directory}"
 
+version=${SDK_VERSION:-v2}
+languages=${SDK_LANGUAGES:-c,c++}
+case $version in
+    v[0-9]*)
+        case ${version#v} in *[!0-9]*|'')
+            echo "SDK_VERSION must contain only a v followed by digits" >&2
+            exit 2 ;;
+        esac ;;
+    *) echo "SDK_VERSION must be a version directory such as v2" >&2; exit 2 ;;
+esac
+case $languages in
+    c|c,c++) ;;
+    *) echo "SDK_LANGUAGES must be c or c,c++" >&2; exit 2 ;;
+esac
+
 src=$TOOLCHAIN_SOURCE_ROOT/src/gcc-clean
 host=$TOOLCHAIN_SOURCE_ROOT/host-gcc
 support=$NATIVE_SUPPORT_ROOT
-prefix=/opt/osx64-sdk/v1
+prefix=/opt/osx64-sdk/$version
 build=$NATIVE_BUILD_ROOT/gcc
 stage=$SDK_STAGING_ROOT$prefix
 
@@ -39,7 +54,7 @@ cd "$build"
     --with-gmp="$TOOLCHAIN_SOURCE_ROOT/target-gmp" \
     --with-mpfr="$TOOLCHAIN_SOURCE_ROOT/target-mpfr" \
     --with-mpc="$TOOLCHAIN_SOURCE_ROOT/target-mpc" \
-    --with-newlib --enable-languages=c --enable-threads=single \
+    --with-newlib --enable-languages="$languages" --enable-threads=single \
     --disable-gcov --disable-bootstrap --disable-shared --enable-static \
     --disable-nls --disable-libssp --disable-libquadmath --disable-libgomp \
     --disable-libatomic --disable-libstdcxx-threads \
@@ -49,6 +64,21 @@ cd "$build"
     --disable-libgloss --without-isl --without-zstd
 make -j"${BUILD_JOBS:-8}" all-gcc
 make DESTDIR="$SDK_STAGING_ROOT" install-gcc
+
+if [ "$languages" = c,c++ ]; then
+    # These are target x86_64-elf archives and headers, built by the host
+    # cross toolchain. The host's cc1plus executable is Linux-only and must
+    # never be copied into the osx64 package.
+    cxx_headers=$host/x86_64-elf/include/c++/16.2.0
+    cxx_libs=$host/x86_64-elf/lib
+    test -d "$cxx_headers"
+    test -s "$cxx_libs/libstdc++.a"
+    test -s "$cxx_libs/libsupc++.a"
+    mkdir -p "$stage/include/c++" "$stage/sysroot/usr/lib"
+    cp -a "$cxx_headers" "$stage/include/c++/"
+    cp -- "$cxx_libs/libstdc++.a" "$cxx_libs/libsupc++.a" \
+        "$stage/sysroot/usr/lib/"
+fi
 
 # install-gcc leaves cc1 with extensive DWARF, larger than tarx's 256 MiB
 # extraction budget. Preserve functional symbols while dropping debug data.
@@ -66,9 +96,14 @@ test -s "$stage/bin/gcc"
 test -s "$stage/bin/as"
 test -s "$stage/bin/ld"
 test -s "$stage/sysroot/usr/lib/libc.a"
+if [ "$languages" = c,c++ ]; then
+    test -s "$stage/bin/g++"
+    test -s "$stage/libexec/gcc/x86_64-elf/16.2.0/cc1plus"
+    test -s "$stage/sysroot/usr/lib/libstdc++.a"
+fi
 
 # tarx on osx64 deliberately accepts only regular files and directories.
 # Resolve this package's internal symlinks/hardlinks in the transport archive;
 # the install-time selector and public command links are created separately.
 tar --format=ustar --dereference --hard-dereference \
-    -cf "$NATIVE_BUILD_ROOT/sdk-v1.tar" -C "$stage" .
+    -cf "$NATIVE_BUILD_ROOT/sdk-$version.tar" -C "$stage" .
