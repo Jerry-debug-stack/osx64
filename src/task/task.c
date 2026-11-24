@@ -1044,12 +1044,13 @@ int kernel_thread_link_init_on_cpu(char *name, void *addr, void *arg,
 _Noreturn void asm_execv_out(uint64_t a,uint64_t b,uint64_t c,uint64_t d,
                              uint64_t e);
 
-/* Copy both vectors into the same user stack page before replacing the address space. */
-static int prepare_exec_args(char *page, char *const argv[],
+/* Build both vectors in a temporary contiguous buffer. The user stack pages
+ * are allocated separately so their ownership transfers with the page table. */
+static int prepare_exec_args(char *area, char *const argv[],
                              char *const envp[], char ***argv_page,
                              char ***envp_page)
 {
-    if (!page || !argv)
+    if (!area || !argv)
         return -1;
 
     uint32_t lengths[2][EXEC_MAX_ARGS];
@@ -1076,7 +1077,7 @@ static int prepare_exec_args(char *page, char *const argv[],
     if (aligned_bytes + pointer_bytes >= EXEC_ARG_BYTES_LIMIT)
         return -1;
 
-    char *pos = page + EXEC_ARG_PAGE_SIZE;
+    char *pos = area + EXEC_ARG_AREA_SIZE;
     char **new_argv = (char **)(pos - aligned_bytes -
                                 pointer_bytes);
     char **new_envp = new_argv + counts[0] + 1;
@@ -1085,8 +1086,8 @@ static int prepare_exec_args(char *page, char *const argv[],
         for (uint32_t i = 0; i < counts[v]; i++) {
             pos -= lengths[v][i];
             memcpy(pos, vectors[v][i], lengths[v][i]);
-            dest[v][i] = (char *)((uintptr_t)pos - (uintptr_t)page +
-                                  (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE));
+            dest[v][i] = (char *)((uintptr_t)pos - (uintptr_t)area +
+                                  (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_AREA_SIZE));
         }
         dest[v][counts[v]] = NULL;
     }
@@ -1201,7 +1202,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         return fd;
     }
 
-    char *temp = kmalloc(EXEC_ARG_PAGE_SIZE);
+    char *temp = kmalloc(EXEC_ARG_AREA_SIZE);
     /* Keep each parsed line alive: argv for the next interpreter points into
      * the previous line until prepare_exec_args copies the whole chain. */
     char *shebang = kmalloc(EXEC_SHEBANG_MAX *
@@ -1213,6 +1214,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         sys_close(fd);
         return OS_ERR_NO_MEMORY;
     }
+    memset(temp, 0, EXEC_ARG_AREA_SIZE);
 
     pcb_t *current = get_current();
     size_t depth = 0;
@@ -1272,6 +1274,9 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         sys_close(fd);
         return OS_ERR_TOO_LARGE;
     }
+    uint64_t arg_base = VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_AREA_SIZE;
+    uint64_t argv_user = (uint64_t)new_argv_page - (uint64_t)temp + arg_base;
+    uint64_t envp_user = (uint64_t)new_envp_page - (uint64_t)temp + arg_base;
     kfree(shebang);
 
     if (sys_lseek(fd, 0, SEEK_SET) < 0) {
@@ -1290,11 +1295,27 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         return image_error;
     }
 
+    void *arg_pages[EXEC_ARG_AREA_SIZE / 4096] = {0};
+    for (size_t i = 0; i < EXEC_ARG_AREA_SIZE / 4096; i++) {
+        arg_pages[i] = kmalloc(4096);
+        if (!arg_pages[i]) {
+            for (size_t j = 0; j < i; j++) kfree(arg_pages[j]);
+            kfree(image);
+            sys_close(fd);
+            kfree(temp);
+            kfree(path_copy);
+            return OS_ERR_NO_MEMORY;
+        }
+        memcpy(arg_pages[i], temp + i * 4096, 4096);
+    }
+    kfree(temp);
+
     uint64_t cr3 = (uint64_t)kmalloc(4096);
     if (!cr3) {
+        for (size_t i = 0; i < EXEC_ARG_AREA_SIZE / 4096; i++)
+            kfree(arg_pages[i]);
         kfree(image);
         sys_close(fd);
-        kfree(temp);
         kfree(path_copy);
         return OS_ERR_NO_MEMORY;
     }
@@ -1319,7 +1340,10 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     current->cr3 = cr3;
     current->user_brk = USER_HEAP_START;
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(phy_cr3) : "memory");
-    put_page_4k((uint64_t)easy_linear2phy(temp),VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE,cr3,1);
+    for (size_t i = 0; i < EXEC_ARG_AREA_SIZE / 4096; i++)
+        put_page_4k((uint64_t)easy_linear2phy(arg_pages[i]),
+                    VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_AREA_SIZE + i * 4096,
+                    cr3, 1);
     io_set_intr(intr);
 
     int load_result = elf_file_copy(fd, image, cr3);
@@ -1354,10 +1378,10 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     kfree(path_copy);
     asm_execv_out(
         (uint64_t)current + DEFAULT_PCB_SIZE - sizeof(registers_t),
-        ((uint64_t)new_argv_page) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE) - sizeof(uint64_t),
+        argv_user - sizeof(uint64_t),
         entry,
-        ((uint64_t)new_argv_page) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE),
-        ((uint64_t)new_envp_page) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE)
+        argv_user,
+        envp_user
     );
 }
 
