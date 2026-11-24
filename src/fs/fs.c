@@ -1561,6 +1561,15 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
     ssize_t ret = file->file_ops->write(file, buf, count, (int64_t*)&file->pos);
     if (regular && ret > 0)
         file_cache_write(file, (uint64_t)write_offset, buf, (size_t)ret);
+    /* O_SYNC is a property of the open file description. Finish the data
+     * write before entering the global sync path: sync_fs may need VFS and
+     * filesystem locks held by this write. RAMFS and streams have no disk
+     * durability barrier. */
+    bool sync_write = ret > 0 &&
+        (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_SYNC) &&
+        ((regular && file->inode->sb &&
+          file->inode->sb->fs_type == PARTITION_LINUX) ||
+         (file->dentry && (file->dentry->flags & DENTRY_BLOCK_DEV)));
     if (regular)
         write_unlock(&file->inode->i_meta_lock);
     else
@@ -1568,6 +1577,11 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
     mutex_unlock(&file->inode->i_data_lock);
     if (!stream)
         mutex_unlock(&file->lock);
+    if (sync_write) {
+        int sync_ret = sys_sync();
+        if (sync_ret < 0)
+            return sync_ret;
+    }
     return ret;
 }
 

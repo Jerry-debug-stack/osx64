@@ -62,6 +62,11 @@ available.
 `osctl` also uses newlib. Its release publication needs to detect a failed
 device flush, so the adapter exposes `os_sync()` in `<osx64.h>` as an osx64
 extension. Standard `sync()` remains the POSIX `void` interface.
+`open(..., O_SYNC)` and `F_SETFL` now make successful ext2 and raw block
+`write()` calls wait for the current system-wide sync. This is deliberately
+stronger than a per-file flush until the kernel provides one; a failure on
+another disk may therefore also fail an `O_SYNC` write. RAMFS and stream
+descriptors do not run a device flush.
 
 ## Clock and TTY
 

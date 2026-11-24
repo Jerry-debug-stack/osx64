@@ -34,6 +34,19 @@ umount /mnt || exit 9
 echo RAW_UNMOUNTED_OK
 echo UMOUNT_OK
 EOF
+gcc_include=$(gcc -print-file-name=include)
+libgcc=$(gcc -print-libgcc-file-name)
+user_obj="target/build/$build/usr/obj"
+gcc -O2 -o "$test_dir/o_sync_smoke.o" -nostdinc \
+    -isystem target/sysroot/newlib/include -isystem "$gcc_include" \
+    -D__osx64__ -Iusr/newlib/include -Iusr/include -m64 -ffreestanding \
+    -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large \
+    -mno-avx -mmmx -msse -mstackrealign -c tests/o_sync_smoke.c
+ld -m elf_x86_64 --entry=_user_start -o "$test_dir/boot/o_sync_smoke" \
+    "$user_obj/newlib/crt0.o" "$user_obj/newlib/syscalls.o" \
+    "$test_dir/o_sync_smoke.o" "$user_obj/pub/sysapi.o" \
+    target/sysroot/newlib/lib/libm.a target/sysroot/newlib/lib/libc.a \
+    "$libgcc"
 bash ./makeiso.sh "$test_dir/boot" "$layout/system" "$test_dir/disk.img"
 
 mkdir -p "$test_dir/scratch-root"
@@ -50,6 +63,8 @@ python3 tests/qemu_serial_dialogue.py \
     --extra-drive "$test_dir/scratch.img" \
     --accel "${QEMU_ACCEL:-kvm}" --cpu "${QEMU_CPU:-host}" \
     --cpus 2 --timeout 90 --verify-echo --out-dir "$test_dir/run" \
+    --step '@prompt::/boot/o_sync_smoke' \
+    --step 'O_SYNC_OK::' \
     --step '@prompt::bash /boot/cache-check.sh' \
     --step 'cache-test-persist::' \
     --step 'before=::' \
@@ -62,6 +77,7 @@ python3 tests/qemu_serial_dialogue.py \
     --step '@prompt::reboot -f' \
     --step '@prompt::cat /root/cache-test' \
     --step 'cache-test-persist::' \
-    --reject 'before=0' --reject 'syntax error' --reject '[ PANIC ]'
+    --reject 'O_SYNC_FAIL' --reject 'before=0' \
+    --reject 'syntax error' --reject '[ PANIC ]'
 rg -q 'before=[1-9][0-9]*' "$test_dir/run/serial.log"
 echo "Block cache QEMU test passed; log: $test_dir/run/serial.log"
