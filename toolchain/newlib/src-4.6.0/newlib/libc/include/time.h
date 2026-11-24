@@ -158,6 +158,12 @@ extern __IMPORT char *_tzname[2];
 #include <cygwin/time.h>
 #endif /*__CYGWIN__*/
 
+/* osx64 supplies the POSIX clock and timer calls for its generic
+ * x86_64-elf toolchain.  Native SDK users need these declarations too. */
+#ifndef _POSIX_TIMERS
+#define _POSIX_TIMERS 1
+#endif
+
 #if defined(_POSIX_TIMERS)
 
 #include <signal.h>
