@@ -349,6 +349,15 @@ void exception_handler(exception_frame_t *frame)
 
         int signum = fault_signal(interrupt_num);
         if (signum) {
+            uint64_t fault_address = 0;
+            if (interrupt_num == 14)
+                __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
+            char diagnostic[320];
+            uint32_t written = sprintf(diagnostic,
+                "[SIGSEGV] task=%s intr=%d addr=%#lx err=%#lx rip=%#lx cs=%#lx rsp=%#lx\n",
+                sizeof(diagnostic), current->name, interrupt_num,
+                fault_address, error_no, rip, cs, rsp);
+            uart_write_emergency(diagnostic, written);
             registers_t regs = exception_registers(frame);
             signal_dispatch_synchronous(&regs, signum);
             store_exception_registers(frame, &regs);
