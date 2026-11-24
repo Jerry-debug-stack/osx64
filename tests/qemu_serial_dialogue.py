@@ -36,6 +36,31 @@ def parse_step(value):
     return expected, line
 
 
+def send_verified(process, log, output, start, line, char_delay, timeout):
+    """Feed the next byte only after the guest has echoed the preceding bytes."""
+    encoded = line.encode()
+    for length, byte in enumerate(encoded, 1):
+        process.stdin.write(bytes((byte,)))
+        process.stdin.flush()
+        if char_delay:
+            time.sleep(char_delay)
+        until = time.monotonic() + timeout
+        while encoded[:length] not in output[start:]:
+            if time.monotonic() >= until or process.poll() is not None:
+                return False
+            ready, _, _ = select.select([process.stdout], [], [], 0.05)
+            if ready:
+                chunk = os.read(process.stdout.fileno(), 4096)
+                if not chunk:
+                    return False
+                output.extend(chunk)
+                log.write(chunk)
+                log.flush()
+    process.stdin.write(b"\n")
+    process.stdin.flush()
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True,
@@ -51,12 +76,16 @@ def main():
     parser.add_argument("--cpu", default=os.environ.get("QEMU_CPU", "max"),
                         help="QEMU CPU model; use 'host' with KVM")
     parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--char-delay", type=float, default=0,
+                        help="pause between serial input bytes for slow guest line editors")
+    parser.add_argument("--verify-echo", action="store_true",
+                        help="wait for guest echo before sending each byte")
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--step", action="append", type=parse_step, required=True)
     parser.add_argument("--reject", action="append", default=[])
     args = parser.parse_args()
-    if args.cpus < 1 or args.timeout <= 0:
-        parser.error("cpus and timeout must be positive")
+    if args.cpus < 1 or args.timeout <= 0 or args.char_delay < 0:
+        parser.error("cpus and timeout must be positive; char-delay must be nonnegative")
     if args.extra_drive_physical_block_size and not args.extra_drive:
         parser.error("--extra-drive-physical-block-size requires --extra-drive")
 
@@ -117,8 +146,17 @@ def main():
                     cursor = (match.end() if expected == "@prompt" else cursor + match.end())
                     step_index += 1
                     if line:
-                        process.stdin.write((line + "\n").encode())
-                        process.stdin.flush()
+                        if args.verify_echo:
+                            if not send_verified(process, log, output, cursor, line,
+                                                 args.char_delay, args.timeout):
+                                status = f"incomplete serial echo at step {step_index}"
+                                break
+                        else:
+                            for byte in (line + "\n").encode():
+                                process.stdin.write(bytes((byte,)))
+                                process.stdin.flush()
+                                if args.char_delay:
+                                    time.sleep(args.char_delay)
                     deadline = time.monotonic() + args.timeout
                 if process.poll() is not None and step_index < len(args.step):
                     status = f"QEMU exited at step {step_index + 1}"
