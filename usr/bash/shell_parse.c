@@ -54,17 +54,22 @@ static int append_reference(shell_line_t *line, const char *name, size_t length)
 static int append_dollar(const char **cursor, shell_line_t *line)
 {
     const char *p = *cursor + 1;
-    if (*p == '?') {
-        if (append_reference(line, p, 1) != 0) return -1;
-        *cursor = p + 1;
-        return 0;
-    }
     int braced = *p == '{';
     if (braced) p++;
-    /* Positional parameters are single digits: $0 ... $9. */
-    if (!braced && *p >= '0' && *p <= '9') {
+    if (*p == '?') {
+        if (braced && p[1] != '}') return -1;
         if (append_reference(line, p, 1) != 0) return -1;
-        *cursor = p + 1;
+        *cursor = p + 1 + braced;
+        return 0;
+    }
+    if (*p >= '0' && *p <= '9') {
+        const char *name = p++;
+        if (braced) {
+            while (*p >= '0' && *p <= '9') p++;
+            if (*p != '}') return -1;
+        }
+        if (append_reference(line, name, (size_t)(p - name)) != 0) return -1;
+        *cursor = p + braced;
         return 0;
     }
     if (!variable_first(*p)) {

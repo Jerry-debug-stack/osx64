@@ -66,6 +66,7 @@ static shell_path_t command_path;
 static int shell_interactive;
 static int shell_pgid;
 static int shell_errexit;
+static const char *shell_positionals[EXEC_MAX_ARGS + 1];
 
 static void shell_sigint(UNUSED int signum) {}
 
@@ -128,10 +129,13 @@ static int import_path(const char *value, shell_path_t *path)
     return shell_path_parse(line, strlen(line), path);
 }
 
-static void set_positional(const char *name, const char *value)
+/* Positional parameters belong to this shell invocation, not environ: a
+ * child script with no arguments must not inherit its caller's $1, $2, ... */
+static void set_positionals(const char *zero, char *const args[])
 {
-    if (value && setenv(name, value, 1) != 0)
-        dprintf(2, "bash: cannot set positional %s\n", name);
+    shell_positionals[0] = zero;
+    for (unsigned i = 1; i <= EXEC_MAX_ARGS && args && args[i - 1]; i++)
+        shell_positionals[i] = args[i - 1];
 }
 
 int main(char* argv[])
@@ -166,6 +170,10 @@ int main(char* argv[])
         if (script)
             script_args = &argv[argi + 1];
     }
+    if (command && script_args && script_args[0])
+        set_positionals(script_args[0], script_args + 1);
+    else
+        set_positionals(script ? script : "bash", script_args);
 
     int script_fd = -1;
     int input_fd = 0;
@@ -184,12 +192,6 @@ int main(char* argv[])
         }
         close(pipefd[1]);
         script_fd = input_fd = pipefd[0];
-        set_positional("0", "bash");
-        for (int i = 0; script_args && script_args[i]; i++) {
-            char key[16];
-            u_format(key, sizeof(key), "%d", i + 1);
-            set_positional(key, script_args[i]);
-        }
     } else if (script) {
         script_fd = open(script, O_RDONLY, 0);
         if (script_fd < 0) {
@@ -197,12 +199,6 @@ int main(char* argv[])
             exit(1);
         }
         input_fd = script_fd;
-        set_positional("0", script);
-        for (int i = 0; script_args && script_args[i]; i++) {
-            char key[16];
-            u_format(key, sizeof(key), "%d", i + 1);
-            set_positional(key, script_args[i]);
-        }
     }
 
     stat_t input_stat;
@@ -516,11 +512,27 @@ static int expand_word(shell_line_t *line, const char *source,
                 value = number;
             } else {
                 size_t length = (size_t)(end - source - 1);
-                char name[SHELL_INPUT_MAX + 1];
-                if (!length || length >= sizeof(name)) return -1;
-                memcpy(name, source + 1, length);
-                name[length] = 0;
-                value = getenv(name);
+                const char *ref = source + 1;
+                if (!length) return -1;
+                unsigned index = 0;
+                int positional = 1;
+                for (size_t i = 0; i < length; i++) {
+                    if (ref[i] < '0' || ref[i] > '9') {
+                        positional = 0;
+                        break;
+                    }
+                    if (index <= EXEC_MAX_ARGS)
+                        index = index * 10 + (unsigned)(ref[i] - '0');
+                }
+                if (positional) {
+                    value = index <= EXEC_MAX_ARGS ? shell_positionals[index] : NULL;
+                } else {
+                    char name[SHELL_INPUT_MAX + 1];
+                    if (length >= sizeof(name)) return -1;
+                    memcpy(name, ref, length);
+                    name[length] = 0;
+                    value = getenv(name);
+                }
                 if (!value) value = "";
             }
             source = end + 1;
