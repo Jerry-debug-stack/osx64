@@ -13,6 +13,8 @@ extern exit
 extern environ
 extern __libc_init_array
 extern __libc_fini_array
+extern _init:weak
+extern _fini:weak
 
 section .text
 bits 64
@@ -33,6 +35,11 @@ _user_start:
 
 .call_main:
     mov r14, rax                    ; preserve argc across init
+    lea rax, [rel _init]
+    test rax, rax
+    jz .no_init
+    call rax
+.no_init:
     call __libc_init_array
     mov rdi, r14                    ; argc
     mov rsi, r12                    ; argv
@@ -40,6 +47,11 @@ _user_start:
     call main
     mov r14d, eax                   ; preserve exit status across fini
     call __libc_fini_array
+    lea rax, [rel _fini]
+    test rax, rax
+    jz .no_fini
+    call rax
+.no_fini:
     mov edi, r14d
     call exit
     ud2

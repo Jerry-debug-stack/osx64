@@ -96,8 +96,11 @@ NEWLIB_LIBC := $(NEWLIB_PREFIX)/lib/libc.a
 NEWLIB_LIBM := $(NEWLIB_PREFIX)/lib/libm.a
 NEWLIB_LIBGCC := $(shell gcc -print-libgcc-file-name)
 NEWLIB_CRT0 := $(USER_OBJ_DIR)/newlib/crt0.o
+NEWLIB_CRTI := $(USER_OBJ_DIR)/newlib/crti.o
+NEWLIB_CRTN := $(USER_OBJ_DIR)/newlib/crtn.o
 NEWLIB_SYSCALLS := $(USER_OBJ_DIR)/newlib/syscalls.o
-NEWLIB_OBJS := $(NEWLIB_CRT0) $(NEWLIB_SYSCALLS)
+NEWLIB_OBJS := $(NEWLIB_CRT0) $(NEWLIB_CRTI) $(NEWLIB_SYSCALLS)
+NEWLIB_FINI := $(NEWLIB_CRTN)
 NEWLIB_USER_CFLAGS := -D__osx64__ -Iusr/newlib/include $(filter-out -I$(uinc),$(u_cflags))
 
 $(NEWLIB_LIBC):
@@ -107,6 +110,14 @@ $(NEWLIB_LIBC):
 	@false
 
 $(NEWLIB_CRT0): usr/newlib/crt0.S makefile | $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	$(nasm) -f elf64 -g -o $@ $<
+
+$(NEWLIB_CRTI): usr/newlib/crti.S makefile | $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	$(nasm) -f elf64 -g -o $@ $<
+
+$(NEWLIB_CRTN): usr/newlib/crtn.S makefile | $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	$(nasm) -f elf64 -g -o $@ $<
 
@@ -168,11 +179,11 @@ endef
 define newlib_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
 $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): private u_cflags := -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) $(NEWLIB_USER_CFLAGS) $(5)
-$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(NEWLIB_OBJS) $(USER_OBJ_DIR)/pub/sysapi.o $(6) $(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_LIBGCC) usr/$(4)/Makefile
+$(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(NEWLIB_OBJS) $(NEWLIB_FINI) $(USER_OBJ_DIR)/pub/sysapi.o $(6) $(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_LIBGCC) usr/$(4)/Makefile
 	@mkdir -p $$(dir $$@)
 	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ \
 	  $$(NEWLIB_OBJS) $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) \
-	  $$(USER_OBJ_DIR)/pub/sysapi.o $(6) $$(NEWLIB_LIBM) $$(NEWLIB_LIBC) $$(NEWLIB_LIBGCC)
+	  $$(USER_OBJ_DIR)/pub/sysapi.o $(6) $$(NEWLIB_LIBM) $$(NEWLIB_LIBC) $$(NEWLIB_LIBGCC) $$(NEWLIB_FINI)
 $(STAGE_SYSTEM)/$(3): $(USER_PKG_DIR)/$(1) usr/$(4)/Makefile $(PRESET_FILE) $(STAGE_READY)
 	@mkdir -p $$(dir $$@)
 	cp -- $$< $$@
