@@ -1,7 +1,7 @@
-# newlib P1
+# newlib user ABI
 
-This package is the first osx64 user program linked against upstream newlib.
-It is opt-in: native programs still use `usr/pub/native_api.asm`.
+This package provides the osx64 startup and syscall adapter for programs
+linked against newlib. Native programs still use `usr/pub/native_api.asm`.
 
 ## Source and license
 
@@ -10,9 +10,8 @@ It is opt-in: native programs still use `usr/pub/native_api.asm`.
 - License: the collection text in `usr/newlib/COPYING.NEWLIB` (installed as `os/licenses/newlib-LICENSE`); individual
   files can carry their own notice.
 
-The newlib source/build tree is not vendored in this repository. Point
-`NEWLIB_PREFIX` at an installed `x86_64-elf` newlib (headers and `libc.a`) or
-at the local feasibility install described below.
+The vendored source and build instructions live in `toolchain/newlib/`.
+`make` builds the library into `target/sysroot/newlib/` when needed.
 
 ## Link set
 
@@ -30,8 +29,8 @@ It must not link the native `usr/pub` objects; those symbols come from newlib.
 
 - Build newlib with `-fno-stack-protector`. The host GCC default emits
   `%fs:0x28` stack canaries; osx64 does not set up an FS/TLS base, so the first
-  `printf` would fault at that instruction. The current feasibility library
-  was rebuilt with `CFLAGS_FOR_TARGET='-g -O2 -fno-stack-protector'`.
+  `printf` would fault at that instruction. The current library uses
+  `CFLAGS_FOR_TARGET='-g -O2 -fno-stack-protector -mstackrealign'`.
 - newlib does not install `stddef.h`/`stdarg.h`; those come from the compiler.
   The newlib objects use `-nostdinc -isystem <newlib>/include -isystem
   $(gcc -print-file-name=include)` so host libc headers do not leak in.
@@ -119,16 +118,13 @@ program. The serial harness passed 12/12, 8/8, 6/6, and 13/13 on separate runs.
 `errno` macro (used by direct libc calls); the adapter sets both in
 `set_errno()`. This is verified through direct `open` and through `fopen`.
 
-## Local feasibility prefix
-
-The current development checkout uses an external C99-format bootstrap prefix:
+## Local build
 
 ```sh
-make NEWLIB_PREFIX=../newlib/x86_64-elf-c99
+make newlib
+make
 ```
 
-It is outside the `osx64` repository, so `make clean` cannot delete it. The
-prefix contains headers plus `libc.a`/`libm.a`; the source archive and build
-trees are kept next to it. This profile enables C99 printf formats and
-`long long`, and is built with `-fno-stack-protector`. A reproducible build script will replace this bootstrap in
-P0.
+The temporary build is `target/build/toolchain/newlib/`; the installed
+headers and archives are in `target/sysroot/newlib/`. Both are removed by
+`make clean` and rebuilt on demand.

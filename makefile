@@ -87,14 +87,14 @@ PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
             $(patsubst usr/%.asm,$(USER_OBJ_DIR)/%.o,$(PUB_ASM_SRCS))
 
 
-# Bootstrap newlib install kept outside the osx64 repository so `make clean`
-# cannot delete it.  A reproducible build script will replace it later.
-NEWLIB_PREFIX ?= ../newlib/x86_64-elf-c99
+NEWLIB_PREFIX := target/sysroot/newlib
+NEWLIB_BUILD_DIR := target/build/toolchain/newlib
 NEWLIB_INCLUDE := $(NEWLIB_PREFIX)/include
 GCC_INCLUDE := $(shell gcc -print-file-name=include)
 NEWLIB_LIBC := $(NEWLIB_PREFIX)/lib/libc.a
 NEWLIB_LIBM := $(NEWLIB_PREFIX)/lib/libm.a
 NEWLIB_LIBGCC := $(shell gcc -print-libgcc-file-name)
+NEWLIB_SOURCES := $(shell find toolchain/newlib/src-4.6.0 -type f | sort)
 NEWLIB_CRT0 := $(USER_OBJ_DIR)/newlib/crt0.o
 NEWLIB_CRTI := $(USER_OBJ_DIR)/newlib/crti.o
 NEWLIB_CRTN := $(USER_OBJ_DIR)/newlib/crtn.o
@@ -103,11 +103,9 @@ NEWLIB_OBJS := $(NEWLIB_CRT0) $(NEWLIB_CRTI) $(NEWLIB_SYSCALLS)
 NEWLIB_FINI := $(NEWLIB_CRTN)
 NEWLIB_USER_CFLAGS := -D__osx64__ -Iusr/newlib/include $(filter-out -I$(uinc),$(u_cflags))
 
-$(NEWLIB_LIBC):
-	@printf '%s\n' "newlib libc.a not found: $(NEWLIB_LIBC)" >&2
-	@printf '%s\n' "Set NEWLIB_PREFIX to an installed x86_64-elf newlib prefix." >&2
-	@printf '%s\n' "The local bootstrap prefix is ../newlib/x86_64-elf-c99." >&2
-	@false
+$(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_INCLUDE)/stdio.h &: $(NEWLIB_SOURCES) toolchain/newlib/build.sh
+	BUILD_DIR="$(abspath $(NEWLIB_BUILD_DIR))" PREFIX="$(abspath $(NEWLIB_PREFIX))" sh toolchain/newlib/build.sh
+	@test -s $(NEWLIB_LIBC) -a -s $(NEWLIB_LIBM) -a -s $(NEWLIB_INCLUDE)/stdio.h
 
 $(NEWLIB_CRT0): usr/newlib/crt0.S makefile | $(STAGE_READY)
 	@mkdir -p $(dir $@)
@@ -121,7 +119,7 @@ $(NEWLIB_CRTN): usr/newlib/crtn.S makefile | $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	$(nasm) -f elf64 -g -o $@ $<
 
-$(NEWLIB_SYSCALLS): usr/newlib/syscalls.c usr/include/uerror.h usr/include/user_layout.h makefile | $(STAGE_READY)
+$(NEWLIB_SYSCALLS): usr/newlib/syscalls.c usr/include/uerror.h usr/include/user_layout.h makefile $(NEWLIB_INCLUDE)/stdio.h | $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	$(gcc) $@ -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) -Iusr/newlib/include $(u_cflags) $<
 
@@ -179,6 +177,7 @@ endef
 define newlib_program
 USER_OBJS += $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2))
 $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): private u_cflags := -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) $(NEWLIB_USER_CFLAGS) $(5)
+$(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)): $(NEWLIB_INCLUDE)/stdio.h
 $(USER_PKG_DIR)/$(1): $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(2)) $(NEWLIB_OBJS) $(NEWLIB_FINI) $(USER_OBJ_DIR)/pub/sysapi.o $(6) $(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_LIBGCC) usr/$(4)/Makefile
 	@mkdir -p $$(dir $$@)
 	$$(ld) -m elf_x86_64 --entry=_user_start -o $$@ \
@@ -280,6 +279,9 @@ $(img): $(IMAGE_LAYOUT_READY) makeiso.sh
 	bash ./makeiso.sh $(IMAGE_LAYOUT)/boot $(IMAGE_LAYOUT)/system $@
 
 all: $(target_bin) $(img)
+
+.PHONY: newlib
+newlib: $(NEWLIB_LIBC) $(NEWLIB_LIBM)
 
 clean:
 	rm -rf target

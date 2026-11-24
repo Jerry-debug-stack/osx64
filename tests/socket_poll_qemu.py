@@ -15,7 +15,7 @@ from multinic_qemu import Guest, free_port
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NEWLIB = ROOT.parent / "newlib/x86_64-elf-c99-osx64"
+NEWLIB = ROOT / "target/sysroot/newlib"
 
 
 class QuietHandler(SimpleHTTPRequestHandler):

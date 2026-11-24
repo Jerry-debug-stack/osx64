@@ -6,6 +6,8 @@
 
 `make` 生成含 GRUB 与 ext2 分区的 raw 硬盘镜像 `target/images/<配置>/default/hdd.img`，内核 ELF 位于 `target/build/<配置>/kernel/kernel.elf`。`usr/pkglist` 登记可构建的包，`usr/presets/default.mk` 选择默认镜像中的包。`make run` 启动图形窗口和 COM1 终端，`make run_headless` 在当前终端连接独立的串口 shell；两者都会先增量构建镜像。
 
+newlib 源码在 `toolchain/newlib/`；`make` 会按需构建它，也可单独运行 `make newlib`。编译中间产物在 `target/build/toolchain/newlib/`，头文件和静态库安装在 `target/sysroot/newlib/`；`make clean` 会清除这两处。移植说明见 [newlib 构建](toolchain/newlib/README.md)。
+
 图形键盘使用 PTY 0–7（Alt+F1 至 Alt+F8），串口使用 PTY 8。8570p 真机的 PXE、DHCP/TFTP 和路由入口见 [主机开发环境](host/8570p/README.md)。
 
 ## 用户程序
