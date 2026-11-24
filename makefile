@@ -120,7 +120,7 @@ $(NEWLIB_CRTN): usr/newlib/crtn.S makefile | $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	$(nasm) -f elf64 -g -o $@ $<
 
-$(NEWLIB_SYSCALLS): usr/newlib/syscalls.c usr/include/uerror.h usr/include/user_layout.h makefile $(NEWLIB_INCLUDE)/stdio.h | $(STAGE_READY)
+$(NEWLIB_SYSCALLS): usr/newlib/syscalls.c usr/include/uerror.h usr/include/exec_args.h usr/include/user_layout.h makefile $(NEWLIB_INCLUDE)/stdio.h | $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	$(gcc) $@ -nostdinc -isystem $(NEWLIB_INCLUDE) -isystem $(GCC_INCLUDE) -Iusr/newlib/include $(u_cflags) $<
 

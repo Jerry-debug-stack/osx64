@@ -42,6 +42,7 @@
 extern int errno;
 
 #include "uerror.h"
+#include "exec_args.h"
 #include "user_layout.h"
 
 extern int __os_sys_open(const char *, int, int);
@@ -1485,7 +1486,7 @@ long sysconf(int name)
     case _SC_CLK_TCK: return 5000;
     case _SC_OPEN_MAX: return 64;
     case _SC_PAGESIZE: return 4096;
-    case _SC_ARG_MAX: return 65536;
+    case _SC_ARG_MAX: return EXEC_ARG_BYTES_LIMIT;
     case _SC_CHILD_MAX: return 256;
     case _SC_NGROUPS_MAX: return 0;
     case _SC_STREAM_MAX: return 64;

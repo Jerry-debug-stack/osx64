@@ -1218,7 +1218,10 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
 
     pcb_t *current = get_current();
     size_t depth = 0;
-    char *new_argv[EXEC_SHEBANG_DEPTH_MAX][EXEC_MAX_ARGS + 1];
+    /* Only the previous interpreter's argv is read while building the next.
+     * Reuse two vectors so the larger exec limit does not exhaust the 16 KiB
+     * kernel stack on a chain of shebangs. */
+    char *new_argv[2][EXEC_MAX_ARGS + 1];
     char *const *exec_argv = argv;
     const char *script_path = path_copy;
 
@@ -1242,7 +1245,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
             return OS_ERR_INVALID;
         }
         int build_error = exec_build_shebang(line, script_path, exec_argv,
-                                             new_argv[depth]);
+                                             new_argv[depth & 1]);
         if (build_error < 0) {
             kfree(shebang);
             kfree(temp);
@@ -1250,7 +1253,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
             sys_close(fd);
             return build_error;
         }
-        exec_argv = new_argv[depth];
+        exec_argv = new_argv[depth & 1];
         script_path = exec_argv[0];
         depth++;
 
