@@ -2,6 +2,7 @@
 #include "fs/fs.h"
 #include "fs/locks.h"
 #include "fs/file_cache.h"
+#include "fs/block_cache.h"
 #include "uconst.h"
 #include "fs/block.h"
 #include "fs/fsmod.h"
@@ -75,10 +76,12 @@ static dentry_t *task_root(void)
 void init_fs_mem(void){
     poll_init();
     init_block();
+    block_cache_init();
     (void)locks_init();
     (void)file_cache_init();
     init_vfs_mgr();
     kernel_thread_link_init("fs_cache",dentry_cache_task,NULL);
+    kernel_thread_link_init("block-cache", block_cache_worker, NULL);
 }
 
 static inline void init_vfs_mgr(void){
@@ -730,7 +733,9 @@ static int __vfs_mount_locked(partition_t *part, const char *target_path, int fs
     if (part) {
         /* Every partition mount owns one device dentry reference until umount. */
         dentry_get(part->device.fs_dentry);
+        write_lock(&part->parent->write_gate);
         part->mounted_sb = sb;
+        write_unlock(&part->parent->write_gate);
     }
 
     list_add_tail(&sb->mount_list, &vfs_mgr.mount_list.list);
@@ -806,7 +811,6 @@ int sys_umount(const char *target_path)
     super_block_t *sb = NULL;
     super_block_t *parent_sb = NULL;
     partition_t *part = NULL;
-    block_device_t *flush_disk = NULL;
     int ret = OS_ERR_UNCLASSIFIED;
     int lookup_result;
 
@@ -860,6 +864,13 @@ int sys_umount(const char *target_path)
         if (ret < 0)
             goto out_put_mountpoint;
     }
+    /* Keep the mount intact if cached data or the device flush fails. Once
+     * detached, callers could no longer retry sync through this filesystem. */
+    if (sb->part) {
+        ret = block_flush_disk(sb->part->parent);
+        if (ret < 0)
+            goto out_put_mountpoint;
+    }
     // 父超级块
     if (sb->mountpoint) {
         parent_sb = sb->mountpoint->inode->sb;
@@ -896,27 +907,14 @@ int sys_umount(const char *target_path)
         atomic_dec(&parent_sb->fs_ref);
     
     if (part){
-        flush_disk = part->parent;
-        block_get(flush_disk);
+        write_lock(&part->parent->write_gate);
         part->mounted_sb = NULL;
+        write_unlock(&part->parent->write_gate);
         dentry_put(part->device.fs_dentry);
     }
 
     write_unlock(&vfs_mgr.namespace_lock);
     write_unlock(&vfs_mgr.mount_lock);
-    if (flush_disk) {
-        ret = block_flush_disk(flush_disk);
-        block_put(flush_disk);
-        if (ret < 0) {
-            if (ret == OS_ERR_UNCLASSIFIED)
-                ret = OS_ERR_IO;
-            wb_printf("[ VFS   ] filesystem unmounted, device cache flush failed (%d)\n", ret);
-            /* Positive magnitude preserves the error while distinguishing
-             * a completed unmount from a failure before detachment. */
-            return -ret;
-        }
-        return ret;
-    }
     return 0;
 
 out_put_mountpoint:

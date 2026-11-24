@@ -2773,7 +2773,7 @@ static int ext2_rw_block(struct super_block *sb, uint32_t block_no, void *buf,bo
     if (read)
         return dev->read(dev, lba, sectors_per_block, buf);
     else
-        return dev->write(dev, lba, sectors_per_block, buf);
+        return partition_write_fs(dev, lba, sectors_per_block, buf);
 }
 
 static int ext2_rw_super(struct super_block *sb, void *buf, bool read)
@@ -2783,7 +2783,7 @@ static int ext2_rw_super(struct super_block *sb, void *buf, bool read)
     if (!dev->read || (!read && !dev->write)) return OS_ERR_UNAVAILABLE;
     if (dev->block_size == 512)
         return read ? dev->read(dev, 2, 2, buf) :
-                      dev->write(dev, 2, 2, buf);
+                      partition_write_fs(dev, 2, 2, buf);
     if (dev->block_size != 4096) return OS_ERR_UNSUPPORTED;
 
     /* The 1024-byte primary superblock shares LBA 0 with other data. */
@@ -2795,7 +2795,7 @@ static int ext2_rw_super(struct super_block *sb, void *buf, bool read)
             memcpy(buf, sector + 1024, 1024);
         else {
             memcpy(sector + 1024, buf, 1024);
-            ret = dev->write(dev, 0, 1, sector);
+            ret = partition_write_fs(dev, 0, 1, sector);
         }
     }
     kfree(sector);

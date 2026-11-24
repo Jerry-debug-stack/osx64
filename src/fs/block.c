@@ -5,6 +5,7 @@
 #include "fs/fcntl.h"
 #include "fs/fs.h"
 #include "fs/ext2.h"
+#include "fs/block_cache.h"
 #include "lib/string.h"
 #include "view/view.h"
 #include "lib/io.h"
@@ -145,6 +146,40 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
     uint64_t total = block_file_bytes(dev);
     if (off >= total || len > total - off)
         return OS_ERR_INVALID;
+    block_device_t *disk = dev->type == BLOCK_PARTITION ?
+                           ((partition_t *)dev)->parent : dev;
+    if (!disk) return OS_ERR_UNAVAILABLE;
+    /* Mount publication takes this same gate. Keep the mounted-range check
+     * and the raw write in one transaction, including aligned writes. */
+    write_lock(&disk->write_gate);
+
+    /* Raw writes overlapping a mounted filesystem would bypass ext2's
+     * in-memory bitmap and inode state, even if cached sectors were retired. */
+    bool mounted = false;
+    if (dev->type == BLOCK_PARTITION) {
+        mounted = ((partition_t *)dev)->mounted_sb != NULL;
+    } else {
+        real_device_t *real = (real_device_t *)dev;
+        uint64_t first = off / dev->block_size;
+        uint64_t last = (off + len - 1) / dev->block_size;
+        list_head_t *pos;
+        spin_lock(&real->childs.lock);
+        list_for_each(pos, &real->childs.list) {
+            partition_t *part = container_of(pos, partition_t,
+                                             childs_list_item);
+            if (part->mounted_sb &&
+                first < part->start_lba + part->sector_count &&
+                last >= part->start_lba) {
+                mounted = true;
+                break;
+            }
+        }
+        spin_unlock(&real->childs.lock);
+    }
+    if (mounted) {
+        write_unlock(&disk->write_gate);
+        return OS_ERR_BUSY;
+    }
 
     uint64_t bs = dev->block_size;
     uint64_t end = off + len;
@@ -152,26 +187,27 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
 
     if ((off % bs) == 0 && (len % bs) == 0) {
         uint64_t count = len / bs;
-        if (count > UINT32_MAX) return OS_ERR_TOO_LARGE;
-        result = partition_write(dev, off / bs, (uint32_t)count, buf);
+        if (count > UINT32_MAX) {
+            result = OS_ERR_TOO_LARGE;
+            goto raw_out;
+        }
+        result = partition_write_locked(dev, off / bs, (uint32_t)count, buf);
     } else {
         uint64_t start = off - (off % bs);
         uint64_t round_end = end + ((bs - (end % bs)) % bs);
         uint64_t span = round_end - start;
-        if (round_end < end || span / bs > UINT32_MAX)
-            return OS_ERR_TOO_LARGE;
+        if (round_end < end || span / bs > UINT32_MAX) {
+            result = OS_ERR_TOO_LARGE;
+            goto raw_out;
+        }
 
         /* Both /dev/sdX and /dev/sdXN address the same physical sectors.
          * Keep every writer out between the read and the matching write. */
-        block_device_t *disk = dev->type == BLOCK_PARTITION ?
-                               ((partition_t *)dev)->parent : dev;
-        if (!disk) return OS_ERR_UNAVAILABLE;
-        write_lock(&disk->write_gate);
 
         if (span <= BLOCK_BOUNCE_MAX) {
             /* One bounded read-modify-write transaction. */
             uint8_t *bounce = kmalloc((size_t)span);
-            if (!bounce) { result = OS_ERR_NO_MEMORY; goto rmw_out; }
+            if (!bounce) { result = OS_ERR_NO_MEMORY; goto raw_out; }
             result = partition_read(dev, start / bs, (uint32_t)(span / bs),
                                     bounce);
             if (result == 0) {
@@ -226,10 +262,10 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
 large_out:
             if (boundary) kfree(boundary);
         }
-rmw_out:
-        write_unlock(&disk->write_gate);
     }
 
+raw_out:
+    write_unlock(&disk->write_gate);
     if (result < 0)
         return result;
     *ppos += (int64_t)len;
@@ -282,6 +318,8 @@ int block_register(block_device_t *dev,bool locked)
     __atomic_store_n(&dev->writes_flushed, 0, __ATOMIC_SEQ_CST);
     rwlock_init(&dev->write_gate);
     rwlock_init(&dev->cache_gate);
+    mutex_init(&dev->flush_lock);
+    __atomic_store_n(&dev->cache_error, 0, __ATOMIC_SEQ_CST);
     atomic_set(&dev->refcount, 1); /* registering owner */
     INIT_LIST_HEAD(&dev->global_list);
     if (dev->type == BLOCK_DISK)
@@ -450,6 +488,8 @@ int block_flush_disk(block_device_t *disk)
         return OS_ERR_UNSUPPORTED;
     if (block_disk_begin_io(disk) != 0)
         return OS_ERR_UNAVAILABLE;
+    mutex_lock(&disk->flush_lock);
+    int cache_ret = block_cache_submit_dirty(disk);
     write_lock(&disk->cache_gate);
     uint64_t completed = __atomic_load_n(&disk->writes_completed, __ATOMIC_SEQ_CST);
     int ret = 0;
@@ -461,8 +501,10 @@ int block_flush_disk(block_device_t *disk)
             wb_printf("[ BLOCK ] flush failed for %s\n", disk->name);
     }
     write_unlock(&disk->cache_gate);
+    block_cache_finish_flush(disk, ret == 0);
+    mutex_unlock(&disk->flush_lock);
     block_disk_end_io(disk);
-    return ret;
+    return cache_ret < 0 ? cache_ret : ret;
 }
 
 int block_flush_all(void)
@@ -586,8 +628,11 @@ int block_disk_unpublish(block_device_t *disk)
     if (!disk || disk->type != BLOCK_DISK ||
         __atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_OFFLINE)
         return -1;
+    if (block_cache_has_dirty(disk))
+        return OS_ERR_IO;
 
     real_device_t *real = (real_device_t *)disk;
+    block_cache_forget_disk(disk);
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
     list_head_t *pos, *next;
@@ -637,7 +682,9 @@ int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
         return OS_ERR_UNSUPPORTED;
     if (block_disk_begin_io(disk) != 0)
         return OS_ERR_UNAVAILABLE;
-    int ret = disk->read(disk, disk_lba, cnt, buf);
+    int ret = block_cache_eligible(disk) ?
+              block_cache_read(disk, disk_lba, cnt, buf) :
+              disk->read(disk, disk_lba, cnt, buf);
     block_disk_end_io(disk);
     return ret;
 }
@@ -663,6 +710,11 @@ static int partition_write_locked(block_device_t *dev, uint64_t lba,
     }
     if (!disk->write)
         return OS_ERR_UNSUPPORTED;
+    if (block_cache_eligible(disk) &&
+        block_cache_range_dirty(disk, disk_lba, cnt)) {
+        int flush_ret = block_flush_disk(disk);
+        if (flush_ret < 0) return flush_ret;
+    }
     if (block_disk_begin_io(disk) != 0)
         return OS_ERR_UNAVAILABLE;
     read_lock(&disk->cache_gate);
@@ -671,6 +723,8 @@ static int partition_write_locked(block_device_t *dev, uint64_t lba,
         __atomic_add_fetch(&disk->writes_completed, 1, __ATOMIC_SEQ_CST);
     read_unlock(&disk->cache_gate);
     block_disk_end_io(disk);
+    if (block_cache_eligible(disk))
+        block_cache_invalidate(disk, disk_lba, cnt);
     return ret;
 }
 
@@ -681,8 +735,41 @@ int partition_write(block_device_t *dev, uint64_t lba, uint32_t cnt,
     block_device_t *disk = dev->type == BLOCK_PARTITION ?
                            ((partition_t *)dev)->parent : dev;
     if (!disk) return OS_ERR_UNAVAILABLE;
-    read_lock(&disk->write_gate);
+    write_lock(&disk->write_gate);
     int ret = partition_write_locked(dev, lba, cnt, buf);
+    write_unlock(&disk->write_gate);
+    return ret;
+}
+
+int partition_write_fs(block_device_t *dev, uint64_t lba, uint32_t cnt,
+                       const void *buf)
+{
+    if (!dev || lba > dev->total_blocks || cnt > dev->total_blocks - lba)
+        return OS_ERR_INVALID;
+    block_device_t *disk = dev;
+    uint64_t disk_lba = lba;
+    if (dev->type == BLOCK_PARTITION) {
+        partition_t *part = (partition_t *)dev;
+        disk = part->parent;
+        if (!disk || part->start_lba > disk->total_blocks ||
+            part->sector_count > disk->total_blocks - part->start_lba)
+            return OS_ERR_UNAVAILABLE;
+        disk_lba += part->start_lba;
+    }
+    if (!disk->write) return OS_ERR_UNSUPPORTED;
+    read_lock(&disk->write_gate);
+    int ret;
+    if (block_cache_eligible(disk) &&
+        block_cache_get_mode() == BLOCK_CACHE_WRITEBACK && disk->flush) {
+        if (block_disk_begin_io(disk) != 0) {
+            read_unlock(&disk->write_gate);
+            return OS_ERR_UNAVAILABLE;
+        }
+        ret = block_cache_write(disk, disk_lba, cnt, buf);
+        block_disk_end_io(disk);
+    } else {
+        ret = partition_write_locked(dev, lba, cnt, buf);
+    }
     read_unlock(&disk->write_gate);
     return ret;
 }

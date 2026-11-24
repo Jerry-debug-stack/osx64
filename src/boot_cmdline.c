@@ -8,6 +8,7 @@
 #include "user_boot.h"
 #include "net/net.h"
 #include "machine/debug.h"
+#include "fs/block_cache.h"
 #include "lib/string.h"
 
 #define ROOT_UUID_LENGTH 36
@@ -24,6 +25,36 @@ static bool token_starts_with(const char *text, const char *prefix,
 {
     for (size_t i = 0; i < length; i++)
         if (text[i] != prefix[i]) return false;
+    return true;
+}
+
+static bool parse_block_cache(const char *cmdline, size_t length)
+{
+    static const char prefix[] = "block.cache=";
+    bool found = false;
+    enum block_cache_mode selected = BLOCK_CACHE_OFF;
+    for (size_t start = 0; start < length;) {
+        while (start < length && is_separator(cmdline[start])) start++;
+        size_t end = start;
+        while (end < length && !is_separator(cmdline[end])) end++;
+        if (end - start >= sizeof(prefix) - 1 &&
+            token_starts_with(cmdline + start, prefix, sizeof(prefix) - 1)) {
+            if (found) return false;
+            found = true;
+            const char *value = cmdline + start + sizeof(prefix) - 1;
+            size_t value_len = end - start - (sizeof(prefix) - 1);
+            if (value_len == 3 && token_starts_with(value, "off", 3))
+                selected = BLOCK_CACHE_OFF;
+            else if (value_len == 4 && token_starts_with(value, "read", 4))
+                selected = BLOCK_CACHE_READ;
+            else if (value_len == 9 && token_starts_with(value, "writeback", 9))
+                selected = BLOCK_CACHE_WRITEBACK;
+            else
+                return false;
+        }
+        start = end;
+    }
+    block_cache_set_mode(selected);
     return true;
 }
 
@@ -226,6 +257,7 @@ void parse_cmd_line(MULTIBOOT_INFO *info) {
     uint32_t net_ip, net_mask, net_gateway;
     bool has_ip, has_mask, has_gateway;
     if (length == limit || !parse_user_source(cmdline, length) ||
+        !parse_block_cache(cmdline, length) ||
         !parse_release(cmdline, length) ||
         !extract_debug_core(cmdline, length) ||
         !extract_ipv4_option(cmdline, length, "net.ip=", 7,

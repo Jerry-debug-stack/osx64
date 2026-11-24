@@ -3,6 +3,7 @@
 #include "mm/mm.h"
 #include "mm/page_pool.h"
 #include "fs/file_cache.h"
+#include "fs/block_cache.h"
 #include "machine/cpu.h"
 #include "machine/cmos.h"
 #include "lib/string.h"
@@ -20,6 +21,7 @@ typedef struct sysfs_attr {
     uint8_t cpu_irq_stats;
     uint8_t cpu_timer_stats;
     uint8_t file_cache_kind;
+    uint8_t block_cache_kind;
     uint8_t cpu_id;
     uint8_t memory_free;
     uint8_t clock_kind; /* 1: software wall clock, 2: hardware RTC, 3: RTC sync trigger */
@@ -120,7 +122,25 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
     char clock_text[32];
     const char *text = attr->text;
     size_t text_size = file->inode->size;
-    if (attr->file_cache_kind) {
+    if (attr->block_cache_kind) {
+        block_cache_stats_t stats;
+        block_cache_get_stats(&stats);
+        uint64_t value;
+        switch (attr->block_cache_kind) {
+        case 1: value = block_cache_get_mode(); break;
+        case 2: value = BLOCK_CACHE_DATA_LIMIT_BYTES; break;
+        case 3: value = BLOCK_CACHE_DIRTY_LIMIT_BYTES; break;
+        case 4: value = stats.bytes; break;
+        case 5: value = stats.dirty_bytes; break;
+        case 6: value = stats.hits; break;
+        case 7: value = stats.misses; break;
+        case 8: value = stats.writeback_blocks; break;
+        case 9: value = stats.writeback_errors; break;
+        default: return OS_ERR_BAD_FORMAT;
+        }
+        text_size = sprintf(clock_text, "%lu\n", sizeof(clock_text), value);
+        text = clock_text;
+    } else if (attr->file_cache_kind) {
         uint64_t value = 0;
         uint64_t total = 0, single = 0;
         uint64_t files = 0, hits = 0, misses = 0;
@@ -493,6 +513,16 @@ static dentry_t *sysfs_add_file_cache_locked(dentry_t *parent,
                             attr, 32);
 }
 
+static dentry_t *sysfs_add_block_cache_locked(dentry_t *parent,
+                                             const char *name, uint8_t kind)
+{
+    sysfs_attr_t *attr = kmalloc(sizeof(*attr));
+    if (!attr) return NULL;
+    memset(attr, 0, sizeof(*attr));
+    attr->block_cache_kind = kind;
+    return sysfs_add_locked(parent, name, S_IFREG | 0444, attr, 32);
+}
+
 static dentry_t *sysfs_add_cpu_irq_locked(dentry_t *parent, uint8_t cpu_id)
 {
     sysfs_attr_t *attr = kmalloc(sizeof(*attr));
@@ -647,10 +677,21 @@ int sysfs_populate_boot_info(void)
     dentry_t *pci = sysfs_add_dir_locked(sysfs_sb->root, "pci");
     dentry_t *usb = sysfs_add_dir_locked(sysfs_sb->root, "usb");
     dentry_t *file_cache = sysfs_add_dir_locked(sysfs_sb->root, "file_cache");
+    dentry_t *block_cache = sysfs_add_dir_locked(sysfs_sb->root, "block_cache");
     (void)sysfs_add_text_locked(sysfs_sb->root, "build",
                                 __DATE__ " " __TIME__ "\n");
     int result = -1;
-    if (!cpu || !memory || !clock || !block || !pci || !usb)
+    if (!cpu || !memory || !clock || !block || !pci || !usb || !block_cache)
+        goto out;
+    if (!sysfs_add_block_cache_locked(block_cache, "mode", 1) ||
+        !sysfs_add_block_cache_locked(block_cache, "limit_bytes", 2) ||
+        !sysfs_add_block_cache_locked(block_cache, "dirty_limit_bytes", 3) ||
+        !sysfs_add_block_cache_locked(block_cache, "bytes", 4) ||
+        !sysfs_add_block_cache_locked(block_cache, "dirty_bytes", 5) ||
+        !sysfs_add_block_cache_locked(block_cache, "hits", 6) ||
+        !sysfs_add_block_cache_locked(block_cache, "misses", 7) ||
+        !sysfs_add_block_cache_locked(block_cache, "writeback_blocks", 8) ||
+        !sysfs_add_block_cache_locked(block_cache, "writeback_errors", 9))
         goto out;
     if (!sysfs_add_clock_locked(clock, "wall_seconds", 1) ||
         !sysfs_add_clock_locked(clock, "rtc_seconds", 2) ||

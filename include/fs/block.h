@@ -52,6 +52,8 @@ typedef struct block_device {
     uint32_t open_files;      // 已打开的块设备 file 对象数；共享 FD 只计一次
     rwlock_t write_gate;      // 整盘/分区共享；裸设备的扇区 RMW 独占
     rwlock_t cache_gate;      // 写入共享；flush 独占，确保已进入块层的写完成
+    mutex_t flush_lock;       // serialize software-cache writeback per disk
+    uint32_t cache_error;     // sticky failed writeback; rejects new cached writes
     uint8_t removable_usb;    // USB 拓扑线程拥有的整盘
     atomic_t refcount;        // 注册所有者、devfs inode、子分区持有的引用
 
@@ -146,6 +148,9 @@ typedef struct {
 
 int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf);
 int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *buf);
+/* Filesystem writes may use the opt-in AHCI writeback cache. */
+int partition_write_fs(block_device_t *dev, uint64_t lba, uint32_t cnt,
+                       const void *buf);
 int write_uuid(partition_t *part, char uuid[37]);
 
 #endif

@@ -1,0 +1,67 @@
+#!/bin/sh
+# Opt-in AHCI writeback: a new file is readable immediately, is dirty before
+# sync, becomes clean after sync, and survives a guest reboot. Uses an overlay.
+set -eu
+
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo"
+make -j"${JOBS:-8}" all
+build=$(make -s --eval 'show-key:;@echo $(BUILD_CONFIG)' show-key)
+layout="target/stage/$build/default/image-layout"
+test_dir=$(mktemp -d /tmp/osx64-block-cache.XXXXXX)
+mkdir -p "$test_dir/boot"
+cp -a "$layout/boot/." "$test_dir/boot/"
+sed -i '/^[[:space:]]*multiboot / s/$/ block.cache=writeback/' \
+    "$test_dir/boot/grub/grub.cfg"
+cat > "$test_dir/boot/cache-check.sh" <<'EOF'
+echo cache-test-persist > /root/cache-test
+cat /root/cache-test
+printf 'before='; cat /sys/block_cache/dirty_bytes
+sync
+printf 'after='; cat /sys/block_cache/dirty_bytes
+EOF
+cat > "$test_dir/boot/umount-check.sh" <<'EOF'
+mount /dev/sdb1 /mnt || exit 1
+echo forbidden >/dev/sdb1 || echo RAW_GUARD_OK
+echo extra-disk-persist > /mnt/cache-file
+umount /mnt || exit 2
+mount /dev/sdb1 /mnt || exit 3
+cat /mnt/cache-file || exit 4
+umount /mnt || exit 5
+echo raw-allowed >/dev/sdb1 || exit 7
+mount /dev/sdb1 /mnt || exit 8
+umount /mnt || exit 9
+echo RAW_UNMOUNTED_OK
+echo UMOUNT_OK
+EOF
+bash ./makeiso.sh "$test_dir/boot" "$layout/system" "$test_dir/disk.img"
+
+mkdir -p "$test_dir/scratch-root"
+truncate -s 30M "$test_dir/scratch.ext2"
+mke2fs -q -F -t ext2 -d "$test_dir/scratch-root" "$test_dir/scratch.ext2"
+truncate -s 32M "$test_dir/scratch.img"
+parted -s "$test_dir/scratch.img" mklabel msdos \
+    mkpart primary ext2 1MiB 31MiB
+dd if="$test_dir/scratch.ext2" of="$test_dir/scratch.img" \
+    bs=1M seek=1 conv=notrunc status=none
+
+python3 tests/qemu_serial_dialogue.py \
+    --image "$test_dir/disk.img" \
+    --extra-drive "$test_dir/scratch.img" \
+    --accel "${QEMU_ACCEL:-kvm}" --cpu "${QEMU_CPU:-host}" \
+    --cpus 2 --timeout 90 --verify-echo --out-dir "$test_dir/run" \
+    --step '@prompt::bash /boot/cache-check.sh' \
+    --step 'cache-test-persist::' \
+    --step 'before=::' \
+    --step 'after=0::' \
+    --step '@prompt::bash /boot/umount-check.sh' \
+    --step 'RAW_GUARD_OK::' \
+    --step 'extra-disk-persist::' \
+    --step 'RAW_UNMOUNTED_OK::' \
+    --step 'UMOUNT_OK::' \
+    --step '@prompt::reboot -f' \
+    --step '@prompt::cat /root/cache-test' \
+    --step 'cache-test-persist::' \
+    --reject 'before=0' --reject 'syntax error' --reject '[ PANIC ]'
+rg -q 'before=[1-9][0-9]*' "$test_dir/run/serial.log"
+echo "Block cache QEMU test passed; log: $test_dir/run/serial.log"

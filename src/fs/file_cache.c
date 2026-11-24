@@ -1,5 +1,6 @@
 #include "fs/file_cache.h"
 #include "fs/block.h"
+#include "fs/block_cache.h"
 #include "task.h"
 #include "mm/mm.h"
 #include "lib/string.h"
@@ -85,6 +86,13 @@ static bool cache_eligible(const inode_t *inode)
            S_ISREG(inode->mode);
 }
 
+static bool block_cache_covers(const struct file *file)
+{
+    return file && file->inode && file->inode->sb &&
+           file->inode->sb->part &&
+           block_cache_eligible(file->inode->sb->part->parent);
+}
+
 void file_cache_invalidate(inode_t *inode)
 {
     if (!inode)
@@ -140,6 +148,9 @@ ssize_t file_cache_read(struct file *file, char *buf, size_t count,
                         bool *handled)
 {
     if (handled) *handled = false;
+    /* Do not keep a second, whole-file copy when the block cache is active. */
+    if (block_cache_covers(file))
+        return -1;
     if (!file || !file->file_ops || !file->file_ops->read || !count ||
         !cache_eligible(file->inode))
         return -1;
@@ -298,6 +309,8 @@ void file_cache_invalidate_all(void)
 void file_cache_write(struct file *file, uint64_t offset,
                       const char *buf, size_t count)
 {
+    if (block_cache_covers(file))
+        return;
     if (!file || !file->inode || !count || !cache_eligible(file->inode))
         return;
     inode_t *inode = file->inode;
