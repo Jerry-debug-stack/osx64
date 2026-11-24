@@ -16,8 +16,9 @@ QEMU_DEBUG      = -chardev socket,id=dbg,path=$(QEMU_DEBUG_SOCK),server=on,wait=
 QEMU_RUN        = rm -f $(QEMU_DEBUG_SOCK); $(QEMU) -accel $(QEMU_ACCEL) -cpu $(QEMU_CPU)
 kinc            = include
 uinc            = usr/include
+GCC_INCLUDE := $(shell gcc -print-file-name=include)
 
-k_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -mno-red-zone -Wall -Wextra -I$(kinc) -c -g \
+k_cflags = -m64 -ffreestanding -nostdlib -nostdinc -isystem $(GCC_INCLUDE) -fno-builtin -fno-stack-protector -mcmodel=large -mno-red-zone -Wall -Wextra -I$(kinc) -c -g \
     -mgeneral-regs-only -mno-mmx -mno-sse -mno-sse2 -mno-avx -mno-80387 -MMD -MP
 u_cflags = -m64 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large -Wall -Wextra -mno-avx -mmmx -msse -mstackrealign -I$(uinc) -c -g -MMD -MP
 
@@ -91,7 +92,6 @@ PUB_OBJS := $(patsubst usr/%.c,$(USER_OBJ_DIR)/%.o,$(PUB_C_SRCS)) \
 NEWLIB_PREFIX := target/sysroot/newlib
 NEWLIB_BUILD_DIR := target/build/toolchain/newlib
 NEWLIB_INCLUDE := $(NEWLIB_PREFIX)/include
-GCC_INCLUDE := $(shell gcc -print-file-name=include)
 NEWLIB_LIBC := $(NEWLIB_PREFIX)/lib/libc.a
 NEWLIB_LIBM := $(NEWLIB_PREFIX)/lib/libm.a
 NEWLIB_LIBGCC := $(shell gcc -print-libgcc-file-name)

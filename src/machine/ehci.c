@@ -8,7 +8,7 @@
 #include "machine/pcie/pcie_type0.h"
 #include "mm/mm.h"
 #include "lib/io.h"
-#include "string.h"
+#include "lib/string.h"
 #include "const.h"
 #include "task.h"
 #include "lib/timer.h"

@@ -1,6 +1,6 @@
 #include "const.h"
 #include "mm/mm.h"
-#include "string.h"
+#include "lib/string.h"
 #include "machine/keyboard.h"
 #include "machine/apic.h"
 #include "machine/cpu.h"
