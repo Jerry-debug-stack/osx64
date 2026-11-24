@@ -165,6 +165,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     }
     memset(new_task->fds, 0, sizeof(new_task->fds));
     new_task->is_ker = is_ker;
+    new_task->exec_shebang_depth = 0;
     new_task->magic = TASK_MAGIC;
     new_task->signal = 0;
     new_task->terminate_requested = false;
@@ -1089,7 +1090,12 @@ static int prepare_exec_args(char *page, char *const argv[],
     return 0;
 }
 
-static int exec_open_path(const char *path)
+#define EXEC_SHEBANG_MAX 256
+#define EXEC_SHEBANG_DEPTH_MAX 4
+
+/* Snapshot the user path before opening it, so the shebang script path and
+ * the ELF path cannot change underneath the kernel. */
+static int exec_path_copy(const char *path, char **out)
 {
     size_t length = 0;
     while (length < USER_PATH_MAX_BYTES && path[length])
@@ -1100,13 +1106,74 @@ static int exec_open_path(const char *path)
     if (!snapshot)
         return OS_ERR_NO_MEMORY;
     memcpy(snapshot, path, length + 1);
-    if (snapshot[length] != '\0') {
-        kfree(snapshot);
-        return OS_ERR_INVALID;
+    *out = snapshot;
+    return 0;
+}
+
+/* Return 1 when the first file line is a shebang, 0 for an ordinary file,
+ * or a negative OS error.  LINE is NUL terminated and has CR/LF removed. */
+static int exec_read_shebang(int fd, char *line, size_t line_size)
+{
+    char buffer[EXEC_SHEBANG_MAX];
+    ssize_t count = kernel_read(fd, buffer, sizeof(buffer) - 1);
+    if (count < 0)
+        return count;
+    if (count < 2 || buffer[0] != '#' || buffer[1] != '!')
+        return 0;
+
+    size_t end = 0;
+    while (end < (size_t)count && buffer[end] != '\n')
+        end++;
+    if (end >= line_size)
+        return OS_ERR_TOO_LARGE;
+    if (end == sizeof(buffer) - 1)
+        return OS_ERR_TOO_LARGE;
+    memcpy(line, buffer, end);
+    line[end] = 0;
+    if (end && line[end - 1] == '\r')
+        line[--end] = 0;
+    if (end < 3)
+        return OS_ERR_BAD_FORMAT;
+    return 1;
+}
+
+/* Build: interpreter [optional] script original-argv[1..]. */
+static int exec_build_shebang(char *line, const char *script,
+                              char *const argv[], char *new_argv[])
+{
+    char *p = line + 2;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    char *interp = p;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    if (p == interp)
+        return OS_ERR_BAD_FORMAT;
+    if (*p)
+        *p++ = 0;
+    while (*p == ' ' || *p == '\t')
+        p++;
+
+    char *optional = NULL;
+    if (*p) {
+        optional = p;
+        char *tail = p + strlen(p);
+        while (tail > p && (tail[-1] == ' ' || tail[-1] == '\t'))
+            *--tail = 0;
     }
-    int fd = sys_open(snapshot, O_RDONLY, 0);
-    kfree(snapshot);
-    return fd;
+
+    int argc = 0;
+    new_argv[argc++] = interp;
+    if (optional && *optional)
+        new_argv[argc++] = optional;
+    new_argv[argc++] = (char *)script;
+    for (int i = 1; argv[i]; i++) {
+        if (argc >= EXEC_MAX_ARGS)
+            return OS_ERR_TOO_LARGE;
+        new_argv[argc++] = argv[i];
+    }
+    new_argv[argc] = NULL;
+    return 0;
 }
 
 int sys_execv(const char* path, char* const argv[])
@@ -1118,25 +1185,102 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
 {
     if (!path || !argv)
         return OS_ERR_INVALID;
-    char *temp = kmalloc(EXEC_ARG_PAGE_SIZE);
-    if (!temp)
-        return OS_ERR_NO_MEMORY;
-    char **new_argv, **new_envp;
-    if (prepare_exec_args(temp, argv, envp, &new_argv, &new_envp) < 0) {
-        kfree(temp);
-        return OS_ERR_TOO_LARGE;
-    }
-    pcb_t *current = get_current();
-    int fd = exec_open_path(path);
-    if (fd < 0){
-        kfree(temp);
+
+    char *path_copy = NULL;
+    int copy_error = exec_path_copy(path, &path_copy);
+    if (copy_error < 0)
+        return copy_error;
+    int fd = sys_open(path_copy, O_RDONLY, 0);
+    if (fd < 0) {
+        kfree(path_copy);
         return fd;
     }
+
+    char *temp = kmalloc(EXEC_ARG_PAGE_SIZE);
+    char *shebang = kmalloc(EXEC_SHEBANG_MAX);
+    if (!temp || !shebang) {
+        kfree(temp);
+        kfree(shebang);
+        kfree(path_copy);
+        sys_close(fd);
+        return OS_ERR_NO_MEMORY;
+    }
+
+    pcb_t *current = get_current();
+    uint8_t depth = current->exec_shebang_depth;
+    char *new_argv[EXEC_MAX_ARGS + 1];
+    char *const *exec_argv = argv;
+    bool saw_shebang = false;
+
+    for (;;) {
+        int has_shebang = exec_read_shebang(fd, shebang, EXEC_SHEBANG_MAX);
+        if (has_shebang < 0) {
+            kfree(shebang);
+            kfree(temp);
+            kfree(path_copy);
+            sys_close(fd);
+            return has_shebang;
+        }
+        if (!has_shebang)
+            break;
+        saw_shebang = true;
+        if (depth >= EXEC_SHEBANG_DEPTH_MAX) {
+            kfree(shebang);
+            kfree(temp);
+            kfree(path_copy);
+            sys_close(fd);
+            return OS_ERR_INVALID;
+        }
+        depth++;
+
+        int build_error = exec_build_shebang(shebang, path_copy, argv, new_argv);
+        if (build_error < 0) {
+            kfree(shebang);
+            kfree(temp);
+            kfree(path_copy);
+            sys_close(fd);
+            return build_error;
+        }
+        exec_argv = new_argv;
+
+        int interpreter_fd = sys_open(new_argv[0], O_RDONLY, 0);
+        if (interpreter_fd < 0) {
+            kfree(shebang);
+            kfree(temp);
+            kfree(path_copy);
+            sys_close(fd);
+            return interpreter_fd;
+        }
+        sys_close(fd);
+        fd = interpreter_fd;
+    }
+    if (!saw_shebang)
+        depth = 0;
+
+    char **new_argv_page, **new_envp_page;
+    if (prepare_exec_args(temp, exec_argv, envp,
+                          &new_argv_page, &new_envp_page) < 0) {
+        kfree(shebang);
+        kfree(temp);
+        kfree(path_copy);
+        sys_close(fd);
+        return OS_ERR_TOO_LARGE;
+    }
+    kfree(shebang);
+
+    if (sys_lseek(fd, 0, SEEK_SET) < 0) {
+        kfree(temp);
+        kfree(path_copy);
+        sys_close(fd);
+        return OS_ERR_IO;
+    }
+
     int image_error = OS_ERR_UNCLASSIFIED;
     elf_image_t* image = elf_file_executable(fd, &image_error);
     if (!image) {
         sys_close(fd);
         kfree(temp);
+        kfree(path_copy);
         return image_error;
     }
 
@@ -1145,6 +1289,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         kfree(image);
         sys_close(fd);
         kfree(temp);
+        kfree(path_copy);
         return OS_ERR_NO_MEMORY;
     }
     memset((void *)cr3, 0, 2048);
@@ -1185,6 +1330,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     }
     (void)io_cli();
     current->is_ker = false;
+    current->exec_shebang_depth = depth;
     current->last_connect_error_valid = 0;
     for (int i = 0; i < 32; i++)
         if (current->sig_handlers[i] != SIG_IGN)
@@ -1200,12 +1346,13 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     
     posix_timers_discard(current);
     syscall_account_exit();
+    kfree(path_copy);
     asm_execv_out(
         (uint64_t)current + DEFAULT_PCB_SIZE - sizeof(registers_t),
-        ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE) - sizeof(uint64_t),
+        ((uint64_t)new_argv_page) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE) - sizeof(uint64_t),
         entry,
-        ((uint64_t)new_argv) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE),
-        ((uint64_t)new_envp) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE)
+        ((uint64_t)new_argv_page) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE),
+        ((uint64_t)new_envp_page) - (uint64_t)temp + (VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_PAGE_SIZE)
     );
 }
 

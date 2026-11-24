@@ -61,6 +61,12 @@ static int append_dollar(const char **cursor, shell_line_t *line)
     }
     int braced = *p == '{';
     if (braced) p++;
+    /* Positional parameters are single digits: $0 ... $9. */
+    if (!braced && *p >= '0' && *p <= '9') {
+        if (append_reference(line, p, 1) != 0) return -1;
+        *cursor = p + 1;
+        return 0;
+    }
     if (!variable_first(*p)) {
         if (braced || append_byte(line, '$') != 0) return -1;
         (*cursor)++;

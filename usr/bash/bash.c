@@ -65,6 +65,7 @@ char name[64];
 static shell_path_t command_path;
 static int shell_interactive;
 static int shell_pgid;
+static int shell_errexit;
 
 static void shell_sigint(UNUSED int signum) {}
 
@@ -127,23 +128,83 @@ static int import_path(const char *value, shell_path_t *path)
     return shell_path_parse(line, strlen(line), path);
 }
 
+static void set_positional(const char *name, const char *value)
+{
+    if (value && setenv(name, value, 1) != 0)
+        dprintf(2, "bash: cannot set positional %s\n", name);
+}
+
 int main(char* argv[])
 {
     name[0] = 0;
-    if (argv && argv[0] && argv[1]) {
-        dprintf(2, "usage: bash [script]\n");
-        exit(2);
+    int argi = 0;
+    char *command = NULL;
+    char *script = NULL;
+    char **script_args = NULL;
+
+    while (argv && argv[argi] && argv[argi][0] == '-' && argv[argi][1]) {
+        if (strcmp(argv[argi], "-e") == 0) {
+            shell_errexit = 1;
+            argi++;
+            continue;
+        }
+        if (strcmp(argv[argi], "-c") == 0) {
+            if (!argv[argi + 1]) {
+                dprintf(2, "bash: -c requires a command\n");
+                exit(2);
+            }
+            command = argv[argi + 1];
+            argi += 2;
+            script_args = &argv[argi];
+            break;
+        }
+        break;
     }
+
+    if (!command) {
+        script = argv ? argv[argi] : NULL;
+        if (script)
+            script_args = &argv[argi + 1];
+    }
+
     int script_fd = -1;
     int input_fd = 0;
-    if (argv && argv[0]) {
-        script_fd = open(argv[0], O_RDONLY, 0);
+    if (command) {
+        int pipefd[2];
+        if (pipe(pipefd) != 0) {
+            dprintf(2, "bash: cannot create command pipe\n");
+            exit(1);
+        }
+        size_t length = strlen(command);
+        if (u_write_all(pipefd[1], command, length) != (ssize_t)length) {
+            close(pipefd[0]);
+            close(pipefd[1]);
+            dprintf(2, "bash: cannot write command\n");
+            exit(1);
+        }
+        close(pipefd[1]);
+        script_fd = input_fd = pipefd[0];
+        set_positional("0", "bash");
+        for (int i = 0; script_args && script_args[i]; i++) {
+            char key[16];
+            u_format(key, sizeof(key), "%d", i + 1);
+            set_positional(key, script_args[i]);
+        }
+    } else if (script) {
+        script_fd = open(script, O_RDONLY, 0);
         if (script_fd < 0) {
-            dprintf(2, "bash: cannot open script: %s\n", argv[0]);
+            dprintf(2, "bash: cannot open script: %s\n", script);
             exit(1);
         }
         input_fd = script_fd;
+        set_positional("0", script);
+        for (int i = 0; script_args && script_args[i]; i++) {
+            char key[16];
+            u_format(key, sizeof(key), "%d", i + 1);
+            set_positional(key, script_args[i]);
+        }
     }
+
     stat_t input_stat;
     if (fstat(input_fd, &input_stat) < 0) {
         dprintf(2, "bash: cannot inspect input\n");
@@ -229,6 +290,8 @@ int main(char* argv[])
             last_status = 1;
         } else {
             last_status = run_line(line, last_status);
+            if (shell_errexit && last_status != 0)
+                break;
         }
     }
     if (script_fd >= 0)
