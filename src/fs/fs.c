@@ -1454,7 +1454,10 @@ found:
         }
     }
 
-    if (flags & O_TRUNC) {
+    /* Shell redirection commonly opens /dev/null with O_CREAT | O_TRUNC.
+     * Truncation applies to regular files, not devfs device nodes. */
+    if ((flags & O_TRUNC) &&
+        !(dentry->flags & (DENTRY_CHARACTER_DEV | DENTRY_BLOCK_DEV))) {
         inode_t *inode = file->inode;
         if ((flags & O_ACCMODE) == O_RDONLY || !S_ISREG(inode->mode) ||
             !inode->inode_ops || !inode->inode_ops->setattr) {
