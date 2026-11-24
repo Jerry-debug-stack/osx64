@@ -155,7 +155,7 @@ sudo dd if=core.img of=/dev/sdb bs=512 seek=1 count=$sectors conv=notrunc
 
 ```sh
 # MBR：只写前 440 字节，保留 446..511 分区表。
-# GRUB 工具包须包含与 core.img 同一次构建的 boot.img；目前尚无目标机原生工具包。
+# GRUB 工具包须包含与 core.img 兼容的 boot.img 和模块；目标机工具包安装在 /opt/osx64-grub/2.16。
 GRUB_KIT=/opt/osx64-grub/2.16
 dd if="$GRUB_KIT/i386-pc/boot.img" of=/dev/sdb bs=440 count=1 conv=notrunc
 

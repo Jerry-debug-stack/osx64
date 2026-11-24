@@ -9,7 +9,7 @@ system image and `osctl` user bundle do not carry them.
 | `/opt/osx64-sdk/current` | Symlink to the selected SDK directory, initially `v1` |
 | `/usr/local/bin/{gcc,cc,cpp,as,ld,ar,make,nasm,...}` | Symlinks to `/opt/osx64-sdk/current/bin/<tool>` |
 | `/usr/include` | Boot-created symlink to `/opt/osx64-sdk/current/sysroot/usr/include` |
-| `/opt/osx64-grub/<version>/` | Reserved for a separately built native GRUB image kit: `grub-mkimage`, BIOS modules and `boot.img` must come from one build |
+| `/opt/osx64-grub/2.16/` | Separately built native GRUB BIOS image kit: `grub-mkimage`, BIOS modules and `boot.img` from one build |
 | `/boot/grub/` | GRUB files consumed when booting; separate from the image-building kit |
 
 `/opt` and `/usr/local` are backed by the SYSTEM partition. The paths remain
@@ -52,5 +52,7 @@ ln -s /opt/osx64-sdk/current/bin/nasm /usr/local/bin/nasm
 ```
 
 The other binutils can be invoked by their full SDK paths or linked into
-`/usr/local/bin` as needed. A native GRUB image kit has not yet been built;
-the host-side `makeiso.sh` continues to use the host GRUB utilities.
+`/usr/local/bin` as needed. A GRUB 2.16 BIOS kit has been staged outside the
+repository at `../toolchain-src/grub-kit/2.16`; it has not been installed on
+the target. `grub-mkcore.c` is the versioned source of its `mkcore` wrapper.
+The host-side `makeiso.sh` continues to use the host GRUB utilities.
