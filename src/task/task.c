@@ -1053,7 +1053,12 @@ static int prepare_exec_args(char *area, char *const argv[],
     if (!area || !argv)
         return -1;
 
-    uint32_t lengths[2][EXEC_MAX_ARGS];
+    /* Reserve the unused first 4 KiB of AREA for measured lengths. The
+     * strings and pointer arrays stay above this region by the byte limit. */
+    _Static_assert(EXEC_ARG_AREA_SIZE - EXEC_ARG_BYTES_LIMIT >=
+                   2 * EXEC_MAX_ARGS * sizeof(uint16_t),
+                   "exec argument scratch overlaps copied arguments");
+    uint16_t (*lengths)[EXEC_MAX_ARGS] = (void *)area;
     uint32_t counts[2] = {0, 0};
     char *const *vectors[2] = {argv, envp};
     uint32_t bytes = 0;
@@ -1093,6 +1098,7 @@ static int prepare_exec_args(char *area, char *const argv[],
     }
     *argv_page = new_argv;
     *envp_page = new_envp;
+    memset(lengths, 0, 2 * EXEC_MAX_ARGS * sizeof(uint16_t));
     return 0;
 }
 
@@ -1219,9 +1225,9 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     pcb_t *current = get_current();
     size_t depth = 0;
     /* Only the previous interpreter's argv is read while building the next.
-     * Reuse two vectors so the larger exec limit does not exhaust the 16 KiB
-     * kernel stack on a chain of shebangs. */
-    char *new_argv[2][EXEC_MAX_ARGS + 1];
+     * Allocate the alternating vectors only for scripts; a normal ELF exec
+     * needs no extra vector and must not reserve it on the kernel stack. */
+    char **shebang_argv = NULL;
     char *const *exec_argv = argv;
     const char *script_path = path_copy;
 
@@ -1229,6 +1235,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         char *line = shebang + depth * EXEC_SHEBANG_MAX;
         int has_shebang = exec_read_shebang(fd, line, EXEC_SHEBANG_MAX);
         if (has_shebang < 0) {
+            if (shebang_argv) kfree(shebang_argv);
             kfree(shebang);
             kfree(temp);
             kfree(path_copy);
@@ -1238,27 +1245,42 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         if (!has_shebang)
             break;
         if (depth >= EXEC_SHEBANG_DEPTH_MAX) {
+            if (shebang_argv) kfree(shebang_argv);
             kfree(shebang);
             kfree(temp);
             kfree(path_copy);
             sys_close(fd);
             return OS_ERR_INVALID;
         }
+        if (!shebang_argv) {
+            shebang_argv = kmalloc(2 * (EXEC_MAX_ARGS + 1) * sizeof(char *));
+            if (!shebang_argv) {
+                kfree(shebang);
+                kfree(temp);
+                kfree(path_copy);
+                sys_close(fd);
+                return OS_ERR_NO_MEMORY;
+            }
+        }
+        char **next_argv = shebang_argv +
+                           (depth & 1) * (EXEC_MAX_ARGS + 1);
         int build_error = exec_build_shebang(line, script_path, exec_argv,
-                                             new_argv[depth & 1]);
+                                             next_argv);
         if (build_error < 0) {
+            kfree(shebang_argv);
             kfree(shebang);
             kfree(temp);
             kfree(path_copy);
             sys_close(fd);
             return build_error;
         }
-        exec_argv = new_argv[depth & 1];
+        exec_argv = next_argv;
         script_path = exec_argv[0];
         depth++;
 
         int interpreter_fd = sys_open(script_path, O_RDONLY, 0);
         if (interpreter_fd < 0) {
+            kfree(shebang_argv);
             kfree(shebang);
             kfree(temp);
             kfree(path_copy);
@@ -1269,8 +1291,10 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         fd = interpreter_fd;
     }
     char **new_argv_page, **new_envp_page;
-    if (prepare_exec_args(temp, exec_argv, envp,
-                          &new_argv_page, &new_envp_page) < 0) {
+    int args_result = prepare_exec_args(temp, exec_argv, envp,
+                                        &new_argv_page, &new_envp_page);
+    if (shebang_argv) kfree(shebang_argv);
+    if (args_result < 0) {
         kfree(shebang);
         kfree(temp);
         kfree(path_copy);
