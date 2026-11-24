@@ -22,6 +22,19 @@
 #define CHAR_Y 16
 #define MAX_FRAMEBUFFER_PITCH 32768
 
+typedef enum {
+    SCREEN_UNCHANGED,
+    SCREEN_CELL,
+    SCREEN_ROW,
+    SCREEN_TAIL,
+    SCREEN_ALL,
+} screen_damage_kind_t;
+
+typedef struct {
+    screen_damage_kind_t kind;
+    uint16_t x, y;
+} screen_damage_t;
+
 void screen_get_text_size(uint16_t *columns, uint16_t *rows)
 {
     *columns = SCREEN_WIDTH / CHAR_X;
@@ -238,8 +251,10 @@ static bool print_char(screen_t *scr, uint8_t ch, uint32_t color_back, uint32_t 
 }
 
 static bool screen_feed(screen_t *scr, uint8_t ch,
-                        uint32_t color_back, uint32_t color_fore)
+                        uint32_t color_back, uint32_t color_fore,
+                        screen_damage_t *damage)
 {
+    *damage = (screen_damage_t){ .kind = SCREEN_UNCHANGED };
     if (scr->csi_state == 1) {
         scr->csi_state = 0;
         if (ch == '[') {
@@ -378,13 +393,16 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
                                count * CHAR_X, 1, color_back);
                 }
             }
+            *damage = (screen_damage_t){ SCREEN_ROW, 0, y };
         } else if (ch == 'J') {
             if (scr->csi_param[0] == 2) {
                 screen_clear(scr, color_back);
+                damage->kind = SCREEN_ALL;
             } else if (scr->csi_param[0] == 0) {
                 uint16_t columns = SCREEN_WIDTH / CHAR_X;
                 uint16_t rows = SCREEN_HEIGHT / CHAR_Y;
                 uint16_t row = scr->disp_c_y;
+                *damage = (screen_damage_t){ SCREEN_TAIL, scr->disp_c_x, row };
                 print_rect(scr, row * CHAR_Y * scr->stride_pixels +
                            scr->disp_c_x * CHAR_X,
                            (columns - scr->disp_c_x) * CHAR_X,
@@ -399,6 +417,8 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
             if (scr->csi_param[0] == 0 || scr->csi_param[0] == 2)
                 print_rect(scr, row * CHAR_Y * scr->stride_pixels + start * CHAR_X,
                            SCREEN_WIDTH - start * CHAR_X, CHAR_Y, color_back);
+            if (scr->csi_param[0] == 0 || scr->csi_param[0] == 2)
+                *damage = (screen_damage_t){ SCREEN_ROW, 0, row };
         }
         return false;
     }
@@ -406,18 +426,55 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
         scr->csi_state = 1;
         return false;
     }
-    return print_char(scr, ch, color_back, color_fore);
+    uint16_t x = scr->disp_c_x, y = scr->disp_c_y;
+    bool scrolled = print_char(scr, ch, color_back, color_fore);
+    if (scrolled || ch == NEXT_PAGE)
+        damage->kind = SCREEN_ALL;
+    else if (ch == BACK_SPACE)
+        *damage = (screen_damage_t){ SCREEN_CELL, scr->disp_c_x, scr->disp_c_y };
+    else if (ch != NEXT_LINE && ch != '\r')
+        *damage = (screen_damage_t){ SCREEN_CELL, x, y };
+    return scrolled;
 }
 
-static void screen_copy(screen_t *dst, const screen_t *src)
+/* The framebuffer is a write-only rendering target.  Parse control bytes
+ * once into the RAM TTY, then copy only the pixels changed by that byte. */
+static void screen_copy_rect(screen_t *dst, const screen_t *src,
+                             uint32_t x, uint32_t y, uint32_t width,
+                             uint32_t height)
 {
-    for (uint32_t y = 0; y < SCREEN_HEIGHT; y++) {
-        uint32_t *dst_row = dst->vbuffer + y * dst->stride_pixels;
-        const uint32_t *src_row = src->vbuffer + y * src->stride_pixels;
-        for (uint32_t x = 0; x < SCREEN_WIDTH; x++)
-            dst_row[x] = src_row[x];
+    for (uint32_t row = y; row < y + height; row++) {
+        uint32_t *dst_row = dst->vbuffer + row * dst->stride_pixels + x;
+        const uint32_t *src_row = src->vbuffer + row * src->stride_pixels + x;
+        for (uint32_t col = 0; col < width; col++)
+            dst_row[col] = src_row[col];
     }
+}
+
+static void screen_copy_damage(screen_t *dst, const screen_t *src,
+                               screen_damage_t damage)
+{
+    if (damage.kind == SCREEN_CELL) {
+        screen_copy_rect(dst, src, damage.x * CHAR_X, damage.y * CHAR_Y,
+                         CHAR_X, CHAR_Y);
+    } else if (damage.kind == SCREEN_ROW) {
+        screen_copy_rect(dst, src, 0, damage.y * CHAR_Y,
+                         SCREEN_WIDTH, CHAR_Y);
+    } else if (damage.kind == SCREEN_TAIL) {
+        uint32_t x = damage.x * CHAR_X, y = damage.y * CHAR_Y;
+        screen_copy_rect(dst, src, x, y, SCREEN_WIDTH - x, CHAR_Y);
+        if (y + CHAR_Y < SCREEN_HEIGHT)
+            screen_copy_rect(dst, src, 0, y + CHAR_Y, SCREEN_WIDTH,
+                             SCREEN_HEIGHT - y - CHAR_Y);
+    }
+}
+
+static void screen_copy_state(screen_t *dst, const screen_t *src)
+{
     set_position(dst, src->disp_c_x, src->disp_c_y);
+    dst->saved_c_x = src->saved_c_x;
+    dst->saved_c_y = src->saved_c_y;
+    dst->saved_cursor_valid = src->saved_cursor_valid;
     dst->csi_param[0] = src->csi_param[0];
     dst->csi_param[1] = src->csi_param[1];
     dst->csi_state = src->csi_state;
@@ -431,16 +488,25 @@ static void screen_copy(screen_t *dst, const screen_t *src)
     dst->cursor_block = src->cursor_block;
 }
 
-/* The cursor belongs to the visible framebuffer, never the RAM text copy. */
-static void screen_cursor_overlay(screen_t *scr)
+static void screen_copy(screen_t *dst, const screen_t *src)
 {
-    uint32_t start = scr->cursor_block ? 0 : CHAR_Y - 2;
-    uint32_t rows = scr->cursor_block ? CHAR_Y : 2;
-    uint32_t position = scr->disp_position + start * scr->stride_pixels;
+    screen_copy_rect(dst, src, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    screen_copy_state(dst, src);
+}
+
+/* The cursor belongs to the visible framebuffer, never the RAM text copy. */
+static void screen_cursor_overlay(screen_t *dst, const screen_t *src)
+{
+    uint32_t start = src->cursor_block ? 0 : CHAR_Y - 2;
+    uint32_t rows = src->cursor_block ? CHAR_Y : 2;
+    uint32_t dst_position = dst->disp_position + start * dst->stride_pixels;
+    uint32_t src_position = src->disp_position + start * src->stride_pixels;
     for (uint32_t y = 0; y < rows; y++)
         for (uint32_t x = 0; x < CHAR_X; x++)
-            scr->vbuffer[position + y * scr->stride_pixels + x] ^= 0x00ffffff;
-    scr->cursor_drawn = true;
+            dst->vbuffer[dst_position + y * dst->stride_pixels + x] =
+                src->vbuffer[src_position + y * src->stride_pixels + x] ^
+                0x00ffffff;
+    dst->cursor_drawn = true;
 }
 
 static void screen_cursor_restore(screen_t *dst, const screen_t *src)
@@ -476,7 +542,7 @@ void screen_cursor_tick(void)
         screen_cursor_restore(&system_screen, scr);
     scr->cursor_blink_on = !scr->cursor_blink_on;
     if (scr->cursor_visible && scr->cursor_blink_on)
-        screen_cursor_overlay(&system_screen);
+        screen_cursor_overlay(&system_screen, scr);
     spin_unlock(&system_screen.lock);
     spin_unlock(&scr->lock);
 }
@@ -495,18 +561,23 @@ void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t 
         screen_cursor_restore(&system_screen, scr);
     uint32_t i = 0;
     while (str[i] != 0) {
-        bool scrolled = screen_feed(scr, (uint8_t)str[i], color_back, color_fore);
-        if (visible && !needs_refresh && !scrolled)
-            screen_feed(&system_screen, (uint8_t)str[i], color_back, color_fore);
-        needs_refresh |= scrolled;
+        screen_damage_t damage;
+        screen_feed(scr, (uint8_t)str[i], color_back, color_fore, &damage);
+        if (visible && !needs_refresh) {
+            if (damage.kind == SCREEN_ALL)
+                needs_refresh = true;
+            else
+                screen_copy_damage(&system_screen, scr, damage);
+        }
         i++;
     }
     if (visible && needs_refresh) {
         screen_copy(&system_screen, scr);
         system_screen.cursor_drawn = false;
-    }
+    } else if (visible)
+        screen_copy_state(&system_screen, scr);
     if (visible && scr->cursor_visible && scr->cursor_blink_on)
-        screen_cursor_overlay(&system_screen);
+        screen_cursor_overlay(&system_screen, scr);
     spin_unlock(&system_screen.lock);
     spin_unlock(&scr->lock);
 }
@@ -533,7 +604,7 @@ void screen_switch(int idx)
     screen_copy(dst, src);
     dst->cursor_drawn = false;
     if (src->cursor_visible && src->cursor_blink_on)
-        screen_cursor_overlay(dst);
+        screen_cursor_overlay(dst, src);
 
     /* Readers choose a TTY before taking its lock, so the index is atomic. */
     __atomic_store_n(&current_tty, idx, __ATOMIC_RELEASE);
