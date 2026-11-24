@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -716,6 +717,12 @@ gid_t getegid(void)
     return 0;
 }
 
+int issetugid(void)
+{
+    /* osx64 has no setuid binaries or privilege transition. */
+    return 0;
+}
+
 int getpriority(int which, id_t who)
 {
     (void)which;
@@ -728,6 +735,127 @@ int setpriority(int which, id_t who, int prio)
     (void)which;
     (void)who;
     (void)prio;
+    return 0;
+}
+
+/* osx64 has no accounting-based resource limits.  Keep the POSIX soft/hard
+ * pair per process and use the real system ceilings as the initial hard
+ * limits.  RLIMIT_NOFILE is the one hard ceiling that cannot grow past the
+ * fixed fd table. */
+#define OS_RLIMIT_NOFILE_MAX 64
+
+static struct rlimit process_limits[RLIMIT_NLIMITS] = {
+    [RLIMIT_CPU] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_FSIZE] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_DATA] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_STACK] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_CORE] = { 0, 0 },
+    [RLIMIT_RSS] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_NPROC] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_NOFILE] = { OS_RLIMIT_NOFILE_MAX, OS_RLIMIT_NOFILE_MAX },
+    [RLIMIT_MEMLOCK] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_AS] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_LOCKS] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_SIGPENDING] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_MSGQUEUE] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_NICE] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_RTPRIO] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_RTTIME] = { RLIM_INFINITY, RLIM_INFINITY },
+};
+
+int getrlimit(int resource, struct rlimit *rlim)
+{
+    if (!rlim || resource < 0 || resource >= RLIMIT_NLIMITS) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    *rlim = process_limits[resource];
+    return 0;
+}
+
+int setrlimit(int resource, const struct rlimit *rlim)
+{
+    if (!rlim || resource < 0 || resource >= RLIMIT_NLIMITS ||
+        rlim->rlim_cur > rlim->rlim_max) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    if (resource == RLIMIT_NOFILE &&
+        rlim->rlim_max > OS_RLIMIT_NOFILE_MAX) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    /* All processes run as root and there is no resource accounting yet.
+     * Accept the value within the concrete system ceiling. */
+    process_limits[resource] = *rlim;
+    return 0;
+}
+
+int getrusage(int who, struct rusage *usage)
+{
+    (void)who;
+    if (!usage) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    memset(usage, 0, sizeof(*usage));
+    return 0;
+}
+
+size_t confstr(int name, char *buf, size_t len)
+{
+    const char *value;
+    switch (name) {
+    case _CS_PATH:
+        value = "/os/bin:/bin:/usr/bin";
+        break;
+    case _CS_GNU_LIBC_VERSION:
+        value = "newlib 4.6.0";
+        break;
+    case _CS_GNU_LIBPTHREAD_VERSION:
+        value = "none";
+        break;
+    case _CS_POSIX_V7_ILP32_OFF32_CFLAGS:
+    case _CS_POSIX_V7_ILP32_OFF32_LDFLAGS:
+    case _CS_POSIX_V7_ILP32_OFF32_LIBS:
+    case _CS_POSIX_V7_ILP32_OFFBIG_CFLAGS:
+    case _CS_POSIX_V7_ILP32_OFFBIG_LDFLAGS:
+    case _CS_POSIX_V7_ILP32_OFFBIG_LIBS:
+    case _CS_POSIX_V7_LP64_OFF64_CFLAGS:
+    case _CS_POSIX_V7_LP64_OFF64_LDFLAGS:
+    case _CS_POSIX_V7_LP64_OFF64_LIBS:
+    case _CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS:
+    case _CS_POSIX_V7_LPBIG_OFFBIG_LDFLAGS:
+    case _CS_POSIX_V7_LPBIG_OFFBIG_LIBS:
+    case _CS_POSIX_V7_WIDTH_RESTRICTED_ENVS:
+    case _CS_POSIX_V7_THREADS_CFLAGS:
+    case _CS_POSIX_V7_THREADS_LDFLAGS:
+    case _CS_V7_ENV:
+        value = "";
+        break;
+    default:
+        set_errno(EINVAL);
+        return 0;
+    }
+    size_t needed = strlen(value) + 1;
+    if (buf && len) {
+        size_t copy = needed < len ? needed : len;
+        memcpy(buf, value, copy - 1);
+        buf[copy - 1] = '\0';
+    }
+    return needed;
+}
+
+int posix_memalign(void **memptr, size_t alignment, size_t size)
+{
+    /* memptr is declared nonnull; POSIX leaves a null pointer undefined. */
+    if (alignment < sizeof(void *) ||
+        (alignment & (alignment - 1)) != 0)
+        return EINVAL;
+    void *memory = memalign(alignment, size ? size : 1);
+    if (!memory)
+        return ENOMEM;
+    *memptr = memory;
     return 0;
 }
 

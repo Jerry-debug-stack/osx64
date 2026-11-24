@@ -3,9 +3,33 @@
 
 #include_next <unistd.h>
 
+/* POSIX confstr names are only enabled by newlib for Cygwin/RTEMS. */
+#ifndef _CS_PATH
+#define _CS_PATH                                0
+#define _CS_POSIX_V7_ILP32_OFF32_CFLAGS         1
+#define _CS_POSIX_V7_ILP32_OFF32_LDFLAGS        2
+#define _CS_POSIX_V7_ILP32_OFF32_LIBS           3
+#define _CS_POSIX_V7_ILP32_OFFBIG_CFLAGS        5
+#define _CS_POSIX_V7_ILP32_OFFBIG_LDFLAGS       6
+#define _CS_POSIX_V7_ILP32_OFFBIG_LIBS          7
+#define _CS_POSIX_V7_LP64_OFF64_CFLAGS          9
+#define _CS_POSIX_V7_LP64_OFF64_LDFLAGS        10
+#define _CS_POSIX_V7_LP64_OFF64_LIBS           11
+#define _CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS       13
+#define _CS_POSIX_V7_LPBIG_OFFBIG_LDFLAGS      14
+#define _CS_POSIX_V7_LPBIG_OFFBIG_LIBS         15
+#define _CS_POSIX_V7_WIDTH_RESTRICTED_ENVS     17
+#define _CS_POSIX_V7_THREADS_CFLAGS            18
+#define _CS_POSIX_V7_THREADS_LDFLAGS           19
+#define _CS_V7_ENV                             20
+#define _CS_GNU_LIBC_VERSION                  100
+#define _CS_GNU_LIBPTHREAD_VERSION            101
+#endif
+
 /* newlib does not declare the legacy absolute break setter. */
 int brk(void *addr);
 int getentropy(void *buffer, size_t length);
+int issetugid(void);
 int usleep(useconds_t useconds);
 pid_t getpgrp(void);
 int setpgid(pid_t pid, pid_t pgid);
