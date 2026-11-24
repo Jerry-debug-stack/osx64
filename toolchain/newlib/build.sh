@@ -70,6 +70,9 @@ ranlib "$TARGET_PREFIX/lib/libc.a"
 
 # The osx64 Makefile uses the short sysroot prefix. Install-target-newlib writes
 # under PREFIX/x86_64-elf, so publish the same files at PREFIX as well.
+mkdir -p "$TARGET_PREFIX/include/sys"
+cp "$ROOT/usr/newlib/include/sys/socket.h" "$TARGET_PREFIX/include/sys/socket.h"
+cp "$ROOT/usr/newlib/include/sys/un.h" "$TARGET_PREFIX/include/sys/un.h"
 mkdir -p "$PREFIX/lib" "$PREFIX/include"
 cp "$TARGET_PREFIX/lib/libc.a" "$PREFIX/lib/libc.a"
 cp "$TARGET_PREFIX/lib/libm.a" "$PREFIX/lib/libm.a"
