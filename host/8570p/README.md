@@ -22,6 +22,37 @@ The serial nodes are optional. Use SSH when `/dev/ttyUSB0` or
 `/dev/osx64-serial` is absent; `devnet bootstrap` installs a udev rule and an
 `mknod` fallback.
 
+## Target disk and directory layout
+
+The 8570p's internal AHCI disk is `/dev/sda` (512-byte logical sectors, MBR):
+
+| Partition | Start sector | Sector count | Size | Filesystem UUID | Role |
+| --- | ---: | ---: | ---: | --- | --- |
+| `/dev/sda1` | 2048 | 2097152 | 1 GiB | `360eb265-62f8-45e2-8405-563417cdb021` | BOOT, mounted at `/boot` |
+| `/dev/sda2` | 2099200 | 16777216 | 8 GiB | `64034b95-dae9-4691-b1d0-59aed7d4f10a` | SYSTEM, mounted at `/persist` |
+| `/dev/sda3` | 18876416 | 33554432 | 16 GiB | `cb30653f-b91e-442b-8483-1302467732d7` | Not mounted by the current layout |
+
+`root=UUID=...` selects SYSTEM. The kernel finds BOOT on the same disk by its
+bootable MBR flag and `/osx64-boot.marker` at the partition root. The BOOT
+filesystem contains `/boot.cfg`, `/grub/`, and `/kernels/<release>/kernel.elf`;
+`boot.cfg` contains `set os_release=<release>`. The installed release selected
+on this machine is `v00000002`.
+
+| Runtime path | Backing path or purpose |
+| --- | --- |
+| `/` | RAMFS |
+| `/run/os` | Selected disk release under `/persist/os/<release>`; a RAM user bundle when `user=module` |
+| `/bin`, `/usr/bin` | `/run/os/bin` |
+| `/etc`, `/var`, `/root` | `/persist/etc`, `/persist/var`, `/persist/home/root` |
+| `/opt`, `/usr/local` | `/persist/opt`, `/persist/local` |
+| `/usr/include` | `/opt/osx64-sdk/current/sysroot/usr/include` |
+
+The separately installed native toolchain is under `/opt/osx64-sdk/v1`.
+`/opt/osx64-sdk/current` points to `v1`, and command links such as `gcc`,
+`make`, `nasm`, `as`, and `ld` live in `/usr/local/bin`. It is outside the
+versioned OS user bundle. The native GRUB image kit has no installed directory;
+`/boot/grub` contains the files used for booting.
+
 ## One systemd unit
 
 The controller reads the root-owned `/etc/osx64-8570p/dnsmasq.conf` copy.
