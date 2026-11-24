@@ -16,6 +16,7 @@
 #include "view/view.h"
 
 extern GLOBAL_CPU *cpus;
+extern int fd_close(pcb_t *proc, int fd);
 
 #define RESCHED_WAKE_IDLE 1U
 #define RESCHED_WAKE_IO 2U
@@ -671,6 +672,13 @@ _Noreturn void sys_exit(int exit_status){
     pty_restore_task_mode(task);
     
     reparent_children(task);
+    /* Close in the exiting task, before publishing zombie completion.
+     * A parent may read a pipe until EOF before calling waitpid; leaving
+     * the child's writer open until free_task would deadlock that order. */
+    for (int i = 0; i < NR_OPEN_DEFAULT; i++) {
+        if (task->fds[i].file)
+            fd_close(task, i);
+    }
     schedule_exit(exit_status);
 }
 
@@ -891,8 +899,6 @@ bool try_put_to_ready_list_first_irq(pcb_t *task)
     return true;
 }
 
-extern int fd_close(pcb_t *proc, int fd);
-
 static void free_task(pcb_t *task){
     /* A wait timer points into io_wait.  Releasing the PCB while the timer
      * handler still owns a reference is a use-after-free. */
@@ -931,7 +937,7 @@ static void free_task(pcb_t *task){
     if (task->cr3 != (uint64_t)vir_ptable4){
         free_ptable_and_mem(task->cr3);
     }
-    // close all files
+    /* Defensive cleanup for any descriptor left by an incomplete exit. */
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
     {
         fd_close(task,i);
