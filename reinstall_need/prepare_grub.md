@@ -154,12 +154,14 @@ sudo dd if=core.img of=/dev/sdb bs=512 seek=1 count=$sectors conv=notrunc
 如果从已经启动的 osx64 内执行，sbase `dd` 的块设备接口现在按 POSIX 字节流工作：
 
 ```sh
-# MBR：只写前 440 字节，保留 446..511 分区表
-dd if=/root/os/bin/boot.img of=/dev/sdb bs=440 count=1 conv=notrunc
+# MBR：只写前 440 字节，保留 446..511 分区表。
+# GRUB 工具包须包含与 core.img 同一次构建的 boot.img；目前尚无目标机原生工具包。
+GRUB_KIT=/opt/osx64-grub/2.16
+dd if="$GRUB_KIT/i386-pc/boot.img" of=/dev/sdb bs=440 count=1 conv=notrunc
 
 # core.img：从扇区 1 开始。
 # count = ceil(core_size / 512)，例如 159844 字节 -> 313。
-dd if=/root/os/bin/core.img of=/dev/sdb bs=512 seek=1 count=313 conv=notrunc
+dd if=/root/core.img of=/dev/sdb bs=512 seek=1 count=313 conv=notrunc
 ```
 
 `sbase dd` 的 `bs=1` 虽然语义正确，但会触发逐字节 read-modify-write，安装应使用上面的块大小。
