@@ -2018,6 +2018,15 @@ void sync(void)
     __os_sys_sync();
 }
 
+/* Host-side build tools (GRUB's grub-mkimage) call fsync on output files.
+ * osx64 has no per-file flush syscall; sync the filesystem instead. */
+int fsync(int fd)
+{
+    (void)fd;
+    sync();
+    return 0;
+}
+
 /* A release must not be published if a device failed to flush.  POSIX sync()
  * is void, so programs that need that guarantee use this OS extension. */
 int os_sync(void)

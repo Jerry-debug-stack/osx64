@@ -70,5 +70,7 @@ int linkat(int olddirfd, const char *oldpath,
            int newdirfd, const char *newpath, int flags);
 int symlinkat(const char *target, int newdirfd, const char *linkpath);
 ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size);
+void sync(void);
+int fsync(int fd);
 
 #endif
