@@ -718,6 +718,34 @@ gid_t getegid(void)
     return 0;
 }
 
+/* C/C++ startup arrays.  The linker defines these weak symbols even when
+ * there are no constructors/destructors. */
+extern void (*__preinit_array_start[])(void) __attribute__((weak));
+extern void (*__preinit_array_end[])(void) __attribute__((weak));
+extern void (*__init_array_start[])(void) __attribute__((weak));
+extern void (*__init_array_end[])(void) __attribute__((weak));
+extern void (*__fini_array_start[])(void) __attribute__((weak));
+extern void (*__fini_array_end[])(void) __attribute__((weak));
+
+void __libc_init_array(void)
+{
+    for (void (**fn)(void) = __preinit_array_start;
+         fn < __preinit_array_end; fn++)
+        (*fn)();
+    for (void (**fn)(void) = __init_array_start;
+         fn < __init_array_end; fn++)
+        (*fn)();
+}
+
+void __libc_fini_array(void)
+{
+    for (void (**fn)(void) = __fini_array_end;
+         fn > __fini_array_start; ) {
+        --fn;
+        (*fn)();
+    }
+}
+
 int issetugid(void)
 {
     /* osx64 has no setuid binaries or privilege transition. */

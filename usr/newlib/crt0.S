@@ -11,6 +11,8 @@ global _user_start
 extern main
 extern exit
 extern environ
+extern __libc_init_array
+extern __libc_fini_array
 
 section .text
 bits 64
@@ -30,10 +32,14 @@ _user_start:
     jmp .count_args
 
 .call_main:
-    mov rdi, rax                    ; argc
+    mov r14, rax                    ; preserve argc across init
+    call __libc_init_array
+    mov rdi, r14                    ; argc
     mov rsi, r12                    ; argv
     mov rdx, r13                    ; envp
     call main
-    mov edi, eax
+    mov r14d, eax                   ; preserve exit status across fini
+    call __libc_fini_array
+    mov edi, r14d
     call exit
     ud2
