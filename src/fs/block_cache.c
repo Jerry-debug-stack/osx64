@@ -328,9 +328,24 @@ int block_cache_write(block_device_t *disk, uint64_t lba,
             discard_entry(entry);
             return OS_ERR_IO;
         }
+        /* Reserve a dirty slot in the same critical section that checks the
+         * limit. io_lock keeps readers and flushers out until the copy below
+         * has completed; no data copy or device I/O runs with IRQs disabled. */
         spin_lock(&cache.lock);
         bool pressure = !entry->dirty &&
                         cache.dirty_bytes >= BLOCK_CACHE_DIRTY_LIMIT_BYTES;
+        if (!pressure) {
+            uint64_t now = hpet_time_ns();
+            entry->last_gen = ++cache.generation;
+            entry->last_dirty_ns = now;
+            if (!entry->dirty) {
+                entry->dirty = true;
+                entry->first_gen = entry->last_gen;
+                entry->first_dirty_ns = now;
+                cache.dirty_bytes += CACHE_BLOCK_BYTES;
+                list_move_tail(&entry->age_link, &cache.dirty);
+            }
+        }
         spin_unlock(&cache.lock);
         if (pressure) {
             put_entry(entry);
@@ -343,18 +358,6 @@ int block_cache_write(block_device_t *disk, uint64_t lba,
         }
         memcpy(entry->data + in_block, src, length);
         entry->valid = true;
-        spin_lock(&cache.lock);
-        uint64_t now = hpet_time_ns();
-        entry->last_gen = ++cache.generation;
-        entry->last_dirty_ns = now;
-        if (!entry->dirty) {
-            entry->dirty = true;
-            entry->first_gen = entry->last_gen;
-            entry->first_dirty_ns = now;
-            cache.dirty_bytes += CACHE_BLOCK_BYTES;
-            list_move_tail(&entry->age_link, &cache.dirty);
-        }
-        spin_unlock(&cache.lock);
         put_entry(entry);
         offset += length;
         src += length;
