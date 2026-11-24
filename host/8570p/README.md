@@ -85,6 +85,14 @@ controller scripts, unit or polkit rules require another bootstrap.
 Publishing is always an explicit version selection.  There is no background
 process that replaces the active kernel or user bundle.
 
+`pxe/8570p.env` currently selects `PXE_USER_MODE=module`: each published
+release includes the full RAM user tar. `PXE_USER_MODE=disk` publishes only
+the kernel and a GRUB menu that uses the already installed disk user release;
+it does not install or update user programs. The release records its mode, so
+`devnet use` can reactivate either kind. Use disk mode only when the installed
+user release matches the PXE kernel ABI. Older releases without a mode marker
+are treated as module releases.
+
 ```sh
 ./host/8570p/devnet publish                 # current tree, generated id
 ./host/8570p/devnet publish my-release      # choose an id

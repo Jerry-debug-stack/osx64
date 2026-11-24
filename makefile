@@ -254,6 +254,7 @@ STAGED_FILES := $(STAGE_BOOT)/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
 
 # The PXE module supplies an OS_ROOT tree at /run/os during development boots.
 USER_BOOT_BUNDLE := $(USER_PKG_DIR)/boot-bundle-$(PRESET).tar
+PXE_BOOT_BUNDLE := $(if $(filter module,$(PXE_USER_MODE)),$(USER_BOOT_BUNDLE),)
 $(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST) $(STAGE_SYSTEM)/os/kernel.elf $(PRESET_FILE) $(STAGE_READY)
 	@test -z "$(filter-out $(STAGE_SYSTEM)/os/%,$(PACKAGE_INSTALLED))" || { \
   echo 'PXE user bundle currently supports only system/os package files' >&2; exit 1; }
@@ -264,10 +265,10 @@ $(USER_BOOT_BUNDLE): $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST) $(STAGE_SYSTEM)/o
 .PHONY: user-bundle pxe-stage
 user-bundle: $(USER_BOOT_BUNDLE)
 
-pxe-stage: $(target_elf) $(USER_BOOT_BUNDLE) $(PXE_SOURCE_CONFIG) pxe_stage.sh
+pxe-stage: $(target_elf) $(PXE_BOOT_BUNDLE) $(PXE_SOURCE_CONFIG) pxe_stage.sh
 	@test -n "$(PXE_DIR)" || { echo 'Set PXE_DIR in $(PXE_CONFIG)' >&2; exit 2; }
 	@test -n "$(PXE_ROOT_UUID)" || { echo 'Set PXE_ROOT_UUID in $(PXE_CONFIG); refusing to use the install-image UUID' >&2; exit 2; }
-	bash ./pxe_stage.sh $(target_elf) $(USER_BOOT_BUNDLE) "$(PXE_SOURCE_CONFIG)" "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
+	bash ./pxe_stage.sh $(target_elf) "$(if $(PXE_BOOT_BUNDLE),$(PXE_BOOT_BUNDLE),-)" "$(PXE_SOURCE_CONFIG)" "$(PXE_DIR)" "$(PXE_USER_MODE)" "$(PXE_ROOT_UUID)"
 
 IMAGE_LAYOUT := $(STAGE_DIR)/image-layout
 IMAGE_LAYOUT_READY := $(IMAGE_LAYOUT)/.ready
