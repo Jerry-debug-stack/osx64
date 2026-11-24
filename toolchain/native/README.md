@@ -1,5 +1,8 @@
 # Native development tools
 
+For the next on-target experiments with binutils, libgcc, newlib and
+libstdc++, see [SELFHOST-NEXT.md](SELFHOST-NEXT.md).
+
 These are optional packages installed separately from the OS release. The
 system image and `osctl` user bundle do not carry them.
 
