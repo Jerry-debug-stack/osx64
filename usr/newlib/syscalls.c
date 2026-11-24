@@ -2018,21 +2018,23 @@ void sync(void)
     __os_sys_sync();
 }
 
-/* Host-side build tools (GRUB's grub-mkimage) call fsync on output files.
- * osx64 has no per-file flush syscall; sync the filesystem instead. */
-int fsync(int fd)
-{
-    (void)fd;
-    sync();
-    return 0;
-}
-
 /* A release must not be published if a device failed to flush.  POSIX sync()
  * is void, so programs that need that guarantee use this OS extension. */
 int os_sync(void)
 {
     int result = __os_sys_sync();
     return result < 0 ? failed(result) : result;
+}
+
+/* Until the kernel has a per-file flush syscall, fsync uses the stronger
+ * filesystem-wide flush.  Validate the descriptor and report flush errors;
+ * build tools must not mistake a failed writeback for a durable output. */
+int fsync(int fd)
+{
+    int result = __os_sys_fcntl(fd, F_GETFD, 0);
+    if (result < 0)
+        return failed(result);
+    return os_sync();
 }
 
 int getdents(int fd, void *dirp, size_t count)
