@@ -37,6 +37,11 @@ test ! -e "$build"
 test ! -e "$stage"
 mkdir -p "$build" "$stage"
 cp -a "$support/package/root/toolchain/." "$stage/"
+# GCC's newlib specs select -lg whenever a compile uses -g (including -g0).
+# Our newlib build has no separate debugging libc; the same libc.a is valid.
+if [ ! -e "$stage/sysroot/usr/lib/libg.a" ]; then
+    ln -s libc.a "$stage/sysroot/usr/lib/libg.a"
+fi
 
 export PATH="$host/bin:$TOOLCHAIN_SOURCE_ROOT/target-wrap:$support/build-time-tools:$PATH"
 export CC="$host/bin/x86_64-elf-gcc"
