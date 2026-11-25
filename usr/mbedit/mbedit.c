@@ -42,9 +42,6 @@ static int read_mbr(int fd, unsigned char *mbr, partition_t *parts) {
     if (lseek(fd, 0, 0) != 0) return -1;
     if (read(fd, (void *)mbr, rw_size) != (ssize_t)rw_size) return -1;
 
-    if (mbr[MBR_SIGN_OFFSET] != (MBR_SIGNATURE & 0xff) ||
-        mbr[MBR_SIGN_OFFSET + 1] != (MBR_SIGNATURE >> 8)) return -2;
-
     for (int i = 0; i < 4; i++) {
         unsigned char *p = mbr + MBR_PART_OFFSET + i * PART_ENTRY_SIZE;
         parts[i].boot_flag = p[0];
@@ -63,6 +60,8 @@ static int write_mbr(int fd, unsigned char *mbr, partition_t *parts) {
         store_le32(p + 8, parts[i].start_lba);
         store_le32(p + 12, parts[i].sectors);
     }
+    mbr[MBR_SIGN_OFFSET] = MBR_SIGNATURE & 0xff;
+    mbr[MBR_SIGN_OFFSET + 1] = MBR_SIGNATURE >> 8;
     if (lseek(fd, 0, 0) != 0) return -1;
     if (write(fd, (void *)mbr, rw_size) != (ssize_t)rw_size) return -1;
     return 0;
@@ -129,7 +128,7 @@ int main(char *argv[]) {
     } else if ((stat.mode & S_IFMT) == S_IFBLK &&
                (stat.block_size == 512 || stat.block_size == 4096)) {
         printf("A disk opened\n");
-        rw_size = 1;
+        rw_size = stat.block_size;
         mbr_bytes = stat.block_size;
     } else {
         dprintf(2, "mbedit: unsupported device block size or type\n");
@@ -138,8 +137,8 @@ int main(char *argv[]) {
     }
 
 
-    /* A block-device read transfers one full logical block. Keep bytes
-     * beyond the 512-byte MBR unchanged when writing a 4 KiB block. */
+    /* Block-device read/write counts are bytes. Transfer one full logical
+     * block and preserve bytes beyond the MBR on a 4 KiB device. */
     uint8_t *mbr = (uint8_t*)malloc(mbr_bytes);
     if (!mbr) {
         dprintf(2, "mbedit: out of memory\n");
@@ -149,16 +148,21 @@ int main(char *argv[]) {
     partition_t parts[4];
     int ret = read_mbr(fd, mbr, parts);
     if (ret < 0) {
-        if (ret == -2) dprintf(2, "mbedit: invalid MBR signature\n");
-        else dprintf(2, "mbedit: cannot read MBR\n");
+        dprintf(2, "mbedit: cannot read MBR\n");
         free(mbr);
         exit(1);
     }
 
+    int missing_signature =
+        mbr[MBR_SIGN_OFFSET] != (MBR_SIGNATURE & 0xff) ||
+        mbr[MBR_SIGN_OFFSET + 1] != (MBR_SIGNATURE >> 8);
+    if (missing_signature)
+        dprintf(2, "mbedit: no MBR signature; 'w' will add it\n");
+
     printf("Current MBR partition table:\n");
     print_parts(parts);
 
-    int modified = 0;
+    int modified = missing_signature;
     char *line;
 
     while (1) {
@@ -178,7 +182,7 @@ int main(char *argv[]) {
                 if (write_mbr(fd, mbr, parts) == 0) {
                     printf("MBR written. Reloading partitions...\n");
                     close(fd);
-                    if (rw_size == 1) {
+                    if ((stat.mode & S_IFMT) == S_IFBLK) {
                         int reload_result = reload_partition((void *)dev);
                         if (reload_result < 0) {
                             dprintf(2, "mbedit: partition reload failed (%d); reboot before using the new table.\n",
