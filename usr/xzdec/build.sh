@@ -15,9 +15,11 @@ mkdir -p "$OSX_VENDOR_BUILD_DIR"
 tar -xJf "$archive" -C "$OSX_VENDOR_BUILD_DIR"
 mkdir -p "$OSX_VENDOR_BUILD_DIR/build"
 cd "$OSX_VENDOR_BUILD_DIR/build"
+build=x86_64-pc-linux-gnu
+[ "${OSX_NATIVE_BUILD:-0}" = 1 ] && build=x86_64-elf
 CONFIG_SITE="$OSX_SRC_ROOT/usr/xzdec/config.site" \
   "$OSX_VENDOR_BUILD_DIR/xz-5.8.1/configure" \
-  --host=x86_64-elf --build=x86_64-pc-linux-gnu \
+  --host=x86_64-elf --build="$build" \
   --disable-shared --disable-nls --disable-doc --disable-xz \
   --enable-xzdec --disable-lzmadec --disable-threads --enable-small \
   CC="$OSX_SRC_ROOT/toolchain/native/target-cc.sh" AR=ar RANLIB=ranlib \

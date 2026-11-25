@@ -10,6 +10,12 @@ fi
 stage_boot=$1
 stage_system=$2
 img=$3
+image_mib=${IMAGE_SIZE_MIB:-512}
+if [[ ! "$image_mib" =~ ^[0-9]+$ ]] || (( image_mib < 512 )); then
+    echo "IMAGE_SIZE_MIB must be an integer of at least 512" >&2
+    exit 2
+fi
+system_mib=$((image_mib - 34))
 config="$stage_boot/grub/grub.cfg"
 if [[ ! -f "$stage_boot/kernels/fallback/kernel.elf" || ! -f "$stage_boot/osx64-boot.marker" ||
       ! -f "$config" || ! -d "$stage_system" ]]; then
@@ -46,14 +52,28 @@ if [[ ! "$root_uuid" =~ $uuid_pattern ]]; then
     echo "Missing or invalid SYSTEM UUID in $config" >&2
     exit 1
 fi
+if [[ "${UNIQUE_SYSTEM_UUID:-0}" == 1 ]]; then
+    # A removable test image must not share a root UUID with an installed disk.
+    # Change only this image's staged GRUB menu, not the repository or PXE menu.
+    image_root_uuid=$(uuidgen | tr '[:upper:]' '[:lower:]')
+fi
 boot_uuid=$(uuidgen | tr '[:upper:]' '[:lower:]')
 
 mkdir -p "$(dirname -- "$img")"
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/osx64-image.XXXXXX")
 tmp_img=$(mktemp "${img}.XXXXXX")
 
+if [[ "${UNIQUE_SYSTEM_UUID:-0}" == 1 ]]; then
+    mkdir -p "$work_dir/boot"
+    cp -a -- "$stage_boot/." "$work_dir/boot/"
+    sed -i "s/root=UUID=$root_uuid/root=UUID=$image_root_uuid/g" \
+        "$work_dir/boot/grub/grub.cfg"
+    stage_boot="$work_dir/boot"
+    root_uuid=$image_root_uuid
+fi
+
 truncate -s 32M "$work_dir/boot.img"
-truncate -s 478M "$work_dir/system.img"
+truncate -s "${system_mib}M" "$work_dir/system.img"
 mke2fs -q -F -t ext2 -U "$boot_uuid" -d "$stage_boot" "$work_dir/boot.img"
 mke2fs -q -F -t ext2 -U "$root_uuid" -d "$stage_system" "$work_dir/system.img"
 
@@ -81,10 +101,10 @@ if (( boot_start != 1 || core_start != 2 || core_sectors != (core_size - 512 + 5
     exit 1
 fi
 
-truncate -s 512M "$tmp_img"
+truncate -s "${image_mib}M" "$tmp_img"
 parted -s "$tmp_img" mklabel msdos
 parted -s "$tmp_img" mkpart primary ext2 1MiB 33MiB
-parted -s "$tmp_img" mkpart primary ext2 33MiB 511MiB
+parted -s "$tmp_img" mkpart primary ext2 33MiB "$((image_mib - 1))MiB"
 parted -s "$tmp_img" set 1 boot on
 
 dd if="$work_dir/boot.img" of="$tmp_img" bs=1M seek=1 conv=notrunc,sparse status=none
@@ -96,3 +116,5 @@ dd if="$work_dir/core.img" of="$tmp_img" bs=512 seek=1 conv=notrunc status=none
 mv -f -- "$tmp_img" "$img"
 tmp_img=""
 echo "Raw hard disk image created: $img"
+echo "BOOT UUID: $boot_uuid"
+echo "SYSTEM UUID: $root_uuid"

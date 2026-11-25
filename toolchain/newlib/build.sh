@@ -8,37 +8,55 @@ SRC=${SRC:-"$SELF/src-4.6.0"}
 BUILD_DIR=${BUILD_DIR:-"$ROOT/target/build/toolchain/newlib"}
 PREFIX=${PREFIX:-"$ROOT/target/sysroot/newlib"}
 CFLAGS_FOR_TARGET=${CFLAGS_FOR_TARGET:-"-g -O2 -fno-stack-protector -mstackrealign"}
+jobs=${NEWLIB_JOBS:-4}
+case $jobs in *[!0-9]*|'') echo 'NEWLIB_JOBS must be positive' >&2; exit 2;; esac
+[ "$jobs" -gt 0 ] || { echo 'NEWLIB_JOBS must be positive' >&2; exit 2; }
+build_args=
+if [ "${OSX_NATIVE_BUILD:-0}" = 1 ]; then
+    build_args='--build=x86_64-elf --host=x86_64-elf'
+fi
 
 if [ ! -f "$SRC/configure" ]; then
     echo "newlib source not found: $SRC" >&2
     exit 2
 fi
+. "$ROOT/toolchain/native/config-state.sh"
 mkdir -p "$BUILD_DIR" "$PREFIX"
-cd "$BUILD_DIR"
+config_state_write "$BUILD_DIR" \
+    "configure.sha256=$(sha256sum "$SRC/configure" | cut -d ' ' -f1)" \
+    "CC_FOR_TARGET=gcc -m64 AR_FOR_TARGET=ar AS_FOR_TARGET=as LD_FOR_TARGET=ld RANLIB_FOR_TARGET=ranlib CFLAGS_FOR_TARGET=$CFLAGS_FOR_TARGET" \
+    "$SRC/configure $build_args --target=x86_64-elf --prefix=$PREFIX --disable-newlib-supplied-syscalls --disable-multilib --disable-newlib-multithread --enable-newlib-io-float --enable-newlib-io-c99-formats --enable-newlib-io-long-long --disable-libgloss"
 
-CC_FOR_TARGET='gcc -m64' \
-AR_FOR_TARGET=ar \
-AS_FOR_TARGET=as \
-LD_FOR_TARGET=ld \
-RANLIB_FOR_TARGET=ranlib \
-CFLAGS_FOR_TARGET="$CFLAGS_FOR_TARGET" \
-"$SRC/configure" \
-    --target=x86_64-elf \
-    --prefix="$PREFIX" \
-    --disable-newlib-supplied-syscalls \
-    --disable-multilib \
-    --disable-newlib-multithread \
-    --enable-newlib-io-float \
-    --enable-newlib-io-c99-formats \
-    --enable-newlib-io-long-long \
-    --disable-libgloss
+if ! config_state_current "$BUILD_DIR"; then
+    # Newlib's top-level distclean removes both old objects and configuration.
+    if [ -f "$BUILD_DIR/Makefile" ]; then
+        make -C "$BUILD_DIR" distclean
+    fi
+    (
+        cd "$BUILD_DIR"
 
-# Autotools does not treat changed configure flags as dependencies of existing
-# libc objects. Rebuild them so a changed I/O profile reaches the archive.
-if [ -f "$BUILD_DIR/x86_64-elf/newlib/Makefile" ]; then
-    make -C "$BUILD_DIR/x86_64-elf/newlib" clean
+        CC_FOR_TARGET='gcc -m64' \
+        AR_FOR_TARGET=ar \
+        AS_FOR_TARGET=as \
+        LD_FOR_TARGET=ld \
+        RANLIB_FOR_TARGET=ranlib \
+        CFLAGS_FOR_TARGET="$CFLAGS_FOR_TARGET" \
+        "$SRC/configure" \
+            $build_args \
+            --target=x86_64-elf \
+            --prefix="$PREFIX" \
+            --disable-newlib-supplied-syscalls \
+            --disable-multilib \
+            --disable-newlib-multithread \
+            --enable-newlib-io-float \
+            --enable-newlib-io-c99-formats \
+            --enable-newlib-io-long-long \
+            --disable-libgloss
+    )
+    config_state_save "$BUILD_DIR"
 fi
-make -j"$(nproc)" all-target-newlib
+cd "$BUILD_DIR"
+make -j"$jobs" all-target-newlib
 make install-target-newlib
 
 # The pruned target tree does not enable all of libc/posix: its directory and

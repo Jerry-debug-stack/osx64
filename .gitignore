@@ -1,6 +1,6 @@
 target/
+sdk/
 mnt/
 extended.img
 usb_extended.img
 .pxe-control/
-/docs/

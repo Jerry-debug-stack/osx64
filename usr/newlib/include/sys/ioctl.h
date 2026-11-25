@@ -3,6 +3,10 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 struct winsize {
     uint16_t ws_row;
     uint16_t ws_col;
@@ -14,5 +18,9 @@ struct winsize {
 #define TIOCSWINSZ 0x5414
 
 int ioctl(int fd, unsigned long request, ...);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

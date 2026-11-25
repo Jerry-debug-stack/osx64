@@ -1,0 +1,16 @@
+diff --git a/files.c b/files.c
+index 5d9541b..e4bcfde 100644
+--- a/files.c
++++ b/files.c
+@@ -476,7 +476,10 @@ get_pipe(char *name, int type, int *pid_ptr)
+ 	close(type == PIPE_IN);
+ 	IGNORE_RC(dup(remote_fd));
+ 	close(remote_fd);
+-	execl(shell, shell, "-c", name, (char *) 0);
++	{
++	    char *const argv[] = { (char *) shell, "-c", (char *) name, NULL };
++	    execv(shell, argv);
++	}
+ 	errmsg(errno, "failed to exec %s -c \"%s\"", shell, name);
+ 	fflush(stderr);
+ 	_exit(128);

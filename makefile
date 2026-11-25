@@ -6,6 +6,16 @@
 get_srcs:
 	sh toolchain/native/get-srcs.sh
 
+# Run on the Linux development host before copying the repository to osx64.
+.PHONY: prepare-target-sources
+prepare-target-sources:
+	SRC_PACKAGES='gcc binutils newlib gmp mpfr mpc make nasm mawk grub' \
+		sh toolchain/native/get-srcs.sh
+
+.PHONY: target-source-bundle
+target-source-bundle: prepare-target-sources
+	sh toolchain/native/pack-target-sources.sh
+
 nasm            = nasm
 ld              = ld
 gcc             = gcc -O2 -o
@@ -109,7 +119,7 @@ NEWLIB_OBJS := $(NEWLIB_CRT0) $(NEWLIB_CRTI) $(NEWLIB_SYSCALLS)
 NEWLIB_FINI := $(NEWLIB_CRTN)
 NEWLIB_USER_CFLAGS := -D__osx64__ -Iusr/newlib/include $(filter-out -I$(uinc),$(u_cflags))
 
-$(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_INCLUDE)/stdio.h &: $(NEWLIB_SOURCES) toolchain/newlib/build.sh usr/newlib/include/sys/socket.h usr/newlib/include/sys/un.h
+$(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_INCLUDE)/stdio.h &: $(NEWLIB_SOURCES) toolchain/newlib/build.sh toolchain/native/config-state.sh usr/newlib/include/sys/socket.h usr/newlib/include/sys/un.h
 	BUILD_DIR="$(abspath $(NEWLIB_BUILD_DIR))" PREFIX="$(abspath $(NEWLIB_PREFIX))" sh toolchain/newlib/build.sh
 	@test -s $(NEWLIB_LIBC) -a -s $(NEWLIB_LIBM) -a -s $(NEWLIB_INCLUDE)/stdio.h
 
@@ -296,16 +306,67 @@ GRUB_KIT_STAMP := target/toolchain/grub/2.16/.ready
 GRUB_IMAGE := target/images/$(BUILD_CONFIG)/$(PRESET)/hdd-grub.img
 $(GRUB_IMAGE): $(IMAGE_LAYOUT_READY) $(GRUB_KIT_STAMP) makeiso.sh
 	@mkdir -p $(dir $@)
-	GRUB_HOST_PREFIX="$(abspath target/build/toolchain/grub/host-install)" \
+	UNIQUE_SYSTEM_UUID=1 GRUB_HOST_PREFIX="$(abspath target/build/toolchain/grub/host-install)" \
 		bash ./makeiso.sh $(IMAGE_LAYOUT)/boot $(IMAGE_LAYOUT)/system $@
 
 .PHONY: image-grub-kit
 image-grub-kit: $(GRUB_IMAGE)
 
+# The installer consumes only the repository-local SDK staging tree.
+override SDK_PACKAGE_DIR := $(abspath sdk/root/opt/osx64-sdk/v2)
+INSTALLER_IMAGE := target/images/$(BUILD_CONFIG)/$(PRESET)/hdd-installer.img
+.PHONY: sdk-runtime sdk
+sdk-runtime: $(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_CRT0) $(NEWLIB_CRTI) $(NEWLIB_CRTN) $(NEWLIB_SYSCALLS) $(USER_OBJ_DIR)/pub/sysapi.o
+
+sdk: sdk-runtime
+	SDK_USER_OBJ_DIR="$(abspath $(USER_OBJ_DIR))" sh toolchain/native/build-from-src.sh
+
+# These entry points run on osx64 with prepared source trees and the seed SDK.
+# The guard lives in the recipe so Linux cannot silently use host tools.
+.PHONY: target-sdk target-stage target-build
+target-sdk:
+	SDK_USER_OBJ_DIR="$(abspath $(USER_OBJ_DIR))" \
+		sh toolchain/native/build-on-target.sh sdk
+
+target-stage:
+	sh toolchain/native/build-on-target.sh stage "$(IMAGE_LAYOUT_READY)"
+
+target-build:
+	$(MAKE) target-sdk
+	$(MAKE) target-stage
+
+.PHONY: target-stage-path
+target-stage-path:
+	@printf '%s\n' '$(abspath $(IMAGE_LAYOUT))'
+
+.PHONY: installer-image
+installer-image: $(IMAGE_LAYOUT_READY) $(GRUB_KIT_STAMP) sdk makeiso.sh toolchain/native/assemble-installer.sh
+	@test -x "$(SDK_PACKAGE_DIR)/bin/gcc" || \
+		{ echo 'SDK missing in sdk/root; see docs/install/01-installer-image.md' >&2; exit 2; }
+	sh toolchain/native/assemble-installer.sh "$(SDK_PACKAGE_DIR)" \
+		"$(abspath $(IMAGE_LAYOUT))" "$(abspath target/toolchain/grub/2.16)" \
+		"$(abspath target/build/toolchain/grub/host-install)" \
+		"$(abspath $(INSTALLER_IMAGE))"
+
+.PHONY: installer-image-path
+installer-image-path:
+	@printf '%s\n' '$(abspath $(INSTALLER_IMAGE))'
+
+# Compact transfer artifact for writing the raw image from a running target.
+$(GRUB_IMAGE).xz: $(GRUB_IMAGE)
+	@xz -1 -c -- $< > $@.tmp
+	@mv -- $@.tmp $@
+
+.PHONY: image-grub-kit-xz
+image-grub-kit-xz: $(GRUB_IMAGE).xz
+
 all: $(target_bin) $(img)
 
 .PHONY: newlib
-newlib: $(NEWLIB_LIBC) $(NEWLIB_LIBM)
+# Explicit component rebuilds always compare their configusing with the last
+# successful configure; an unchanged configuration retains incremental make.
+newlib:
+	BUILD_DIR="$(abspath $(NEWLIB_BUILD_DIR))" PREFIX="$(abspath $(NEWLIB_PREFIX))" sh toolchain/newlib/build.sh
 
 # Optional GRUB BIOS kit; it is independent of the normal OS image build.
 GRUB_SOURCE_READY := target/sdk-sources/src/grub-2.16/.osx64-source-ready
@@ -313,7 +374,10 @@ $(GRUB_SOURCE_READY):
 	@echo 'Prepare GRUB first: SRC_PACKAGES=grub make get_srcs' >&2
 	@exit 2
 
-$(GRUB_KIT_STAMP): $(GRUB_SOURCE_READY) toolchain/grub/build-kit.sh \
+.PHONY: FORCE_GRUB_CONFIG
+FORCE_GRUB_CONFIG:
+
+$(GRUB_KIT_STAMP): FORCE_GRUB_CONFIG $(GRUB_SOURCE_READY) toolchain/grub/build-kit.sh toolchain/native/config-state.sh \
     toolchain/grub/cross-gcc.sh toolchain/native/grub-mkcore.c \
     usr/newlib/include/termios.h usr/newlib/include/sys/ioctl.h \
     $(NEWLIB_LIBC) $(NEWLIB_LIBM) \
