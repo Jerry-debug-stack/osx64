@@ -1,0 +1,51 @@
+# 3. 在 8570p 上从准备好的源码编译
+
+本阶段以[第一阶段](01-installer-image.md)的安装盘或[第二阶段](02-install-from-installer.md)的内置盘系统启动。使用包含 mawk 的新版安装 SDK：`/opt/osx64-sdk/current` 是编译种子，提供 GCC/G++、GNU Make、binutils、NASM 和 AWK。目标机只接收开发机已校验、解包和打补丁的源码，不运行 `get_srcs`、不下载源码，也不使用开发机的对象文件。
+
+## 开发机准备源码
+
+在 Linux 开发机的 osx64 仓库根目录执行：
+
+```sh
+make prepare-target-sources
+make target-source-bundle
+```
+
+第一个入口读取 `toolchain/native/sources.tsv`，准备 GCC、binutils、newlib、GMP、MPFR、MPC、Make、NASM、mawk 和 GRUB。第二个入口生成 `target/transfer/osx64-target-sources.tar`，包含当前仓库代码及 `target/sdk-sources/src/` 中的已准备源码；不含开发机的 `target/build/`、镜像、SDK 安装树或 Git 历史。它是普通未压缩 tar，便于目标机直接解开。将该文件复制到一只可由 8570p 读取的 U 盘。
+
+源码及其本地修改必须在**打包前**放入开发机的源码树；目标机构建只读取包中的工作树，不重新套补丁，因此不会覆盖源码修改。仓库的 `toolchain/native/patches/` 和 `sources.tsv` 也随包保留，供以后对照。
+
+## 目标机编译
+
+将源码包复制或挂载到目标机后，在持久盘上解开。下面的 `SOURCE_TAR` 应指向实际 U 盘或已复制文件，不要写死设备编号：
+
+```sh
+SOURCE_TAR=/path/to/osx64-target-sources.tar
+mkdir -p /root/osx64-src
+tar -xf "$SOURCE_TAR" -C /root/osx64-src
+cd /root/osx64-src
+make target-sdk
+make target-stage
+make -s target-stage-path
+```
+
+`make target-build` 按顺序执行 `target-sdk`、`target-stage`。可用 `SDK_JOBS=2 make target-sdk` 调整并发。两个入口会先确认运行系统是 osx64、种子 SDK 有 GCC/G++/AWK，并编译、运行一个小型 C 程序，避免把不可用的种子编译器带入长时间构建。
+
+`target-sdk` 首先从仓库中的裁剪 newlib 源码重编 libc、libm 和启动对象，然后从准备好的源码重编 GMP、MPFR、MPC、binutils、Make、NASM、mawk 和 GCC C/C++。对象留在 `target/build/native-sdk/`；安装候选树在 `target/build/native-sdk/package/`；全部必需文件存在后发布到 `sdk/root/opt/osx64-sdk/v3/`。它不会改动当前 `/opt/osx64-sdk/current`，也不会自动安装 v3。
+
+`target-stage` 使用当前已安装的 SDK，生成内核、所选 preset 的用户程序和如下暂存树，不调用 Linux 的 `makeiso.sh`：
+
+| 产物 | 仓库内位置 |
+| --- | --- |
+| 内核 | `target/build/<配置>/kernel/kernel.elf` |
+| 用户包 | `target/stage/<配置>/<preset>/system/os/` |
+| BOOT 与 SYSTEM 暂存树 | `target/stage/<配置>/<preset>/image-layout/{boot,system}/` |
+| 本次重编的 SDK | `sdk/root/opt/osx64-sdk/v3/` |
+
+`target-stage-path` 给出实际暂存树路径，避免猜测配置哈希。`target-stage` 对用户包里的 patch、xzdec 构建使用目标机的构建三元组；普通 `make all` 仍是 Linux 镜像入口，不应在目标机调用。
+
+## 验收和边界
+
+先确认种子 GCC 在目标机能编译、链接并运行一个小程序，再检查 `target-sdk` 的 `gcc/g++/cc1/cc1plus`、libc、libstdc++ 和暂存树中的内核与用户程序。新的 v3 只是待安装结果；将它安装到持久 `/opt` 并切换 `current` 是单独操作。
+
+本入口尚未从源码**在目标机重编 GRUB BIOS 模块**。安装盘已有 `/opt/osx64-grub/2.16/` 工具包，可供[第四阶段](04-install-target-build.md)制作引导区；目标机自编 GRUB 仍需独立验证。`target-sdk` 和 `target-stage` 的真实运行也须在 8570p 上完成，开发机的构建成功不能代替该验收。

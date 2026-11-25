@@ -1,74 +1,37 @@
-# Native development tools
+# 原生 SDK：仓库内构建约定
 
-For the on-target build plan covering GCC, binutils, runtimes and SDK tools,
-see [FULL-SDK-BUILD.md](FULL-SDK-BUILD.md).
-The pinned source versions, hashes, osx64 newlib patch and the explicit
-host-side `make get_srcs` workflow are in [SOURCES.md](SOURCES.md).
+本目录维护 SDK 源码清单、补丁和构建方案。源码由
+[get-srcs.sh](get-srcs.sh) 准备到 `target/sdk-sources/src/`；
+对象文件、临时 sysroot 和宿主构建工具放在 `target/build/`；
+可安装的目标机目录放在 Git 忽略的 `sdk/root/opt/osx64-sdk/<版本>/`。
+这些路径都以 osx64 仓库为根。完整来源、哈希和补丁见
+[SOURCES.md](SOURCES.md)。
 
-These are optional packages installed separately from the OS release. The
-system image and `osctl` user bundle do not carry them.
+## 构建入口
 
-| Path on osx64 | Content |
+在仓库根目录准备固定源码后运行 `make sdk`；它会构建项目 newlib、
+启动对象，以及从固定源码生成宿主交叉工具、目标机依赖库、
+binutils、Make、NASM 和 GCC C/C++。安装树位于
+`sdk/root/opt/osx64-sdk/v2/`。`make installer-image` 依赖这个入口，
+生成带 SDK 的安装镜像。完整命令见
+[安装文档](../../docs/install/01-installer-image.md)，阶段、配置缓存和
+目标机自编边界见 [FULL-SDK-BUILD.md](FULL-SDK-BUILD.md)。
+
+在开发机执行 `make target-source-bundle` 可准备并打包源码；将包
+解到目标机仓库目录后，运行 `make target-sdk` 重编 v3 SDK，运行
+`make target-stage` 构建内核和用户程序暂存树。这两个入口不调用
+Linux 制盘脚本；命令顺序见[目标机编译](../../docs/install/03-build-on-target.md)。
+
+## 安装后的路径
+
+| 目标机路径 | 用途 |
 | --- | --- |
-| `/opt/osx64-sdk/v1/` | Existing C-only native GCC 16.2.0 SDK |
-| `/opt/osx64-sdk/v2/` | C/C++ native GCC 16.2.0 SDK, including `g++`, `cc1plus`, C++ headers and static libraries |
-| `/opt/osx64-sdk/current` | Symlink to the selected installed SDK directory |
-| `/usr/local/bin/{gcc,cc,cpp,as,ld,ar,make,nasm,...}` | Symlinks to `/opt/osx64-sdk/current/bin/<tool>` |
-| `/usr/include` | Boot-created symlink to `/opt/osx64-sdk/current/sysroot/usr/include` |
-| `/opt/osx64-grub/2.16/` | Separately built native GRUB BIOS image kit: `grub-mkimage`, BIOS modules and `boot.img` from one build |
-| `/boot/grub/` | GRUB files consumed when booting; separate from the image-building kit |
+| `/opt/osx64-sdk/<版本>/` | 编译器、binutils、静态库和 sysroot |
+| `/opt/osx64-sdk/current` | 当前版本链接 |
+| `/usr/local/bin/` | 指向 `current/bin/` 的公开命令链接 |
+| `/usr/include` | 指向 SDK sysroot 头文件的运行时链接 |
 
-`/opt` and `/usr/local` are backed by the SYSTEM partition. The paths remain
-stable when `/run/os` switches to another OS release. Each `gcc` is configured
-with its absolute target prefix and matching `sysroot`; changing the SDK version requires rebuilding GCC
-for the new prefix. The symlink `current` selects the public command names;
-it does not rewrite GCC's built-in sysroot. `<...>` C headers come from the
-compiler's built-in headers and that newlib sysroot, without a `-B` flag.
-
-`build-sdk.sh` is the older **Linux-host cross-build** path. It still reads
-the external `toolchain-src/src/gcc-clean` tree and support outputs. It is
-separate from `make get_srcs` and from the 8570p self-build plan; it does not
-install anything on the running target. Example with the existing external
-support tree:
-
-```sh
-TOOLCHAIN_SOURCE_ROOT=/home/jerry/Develop/osdev/toolchain-src \
-NATIVE_SUPPORT_ROOT=/home/jerry/Develop/osdev/toolchain-src/native-final-20261123 \
-NATIVE_BUILD_ROOT=/home/jerry/Develop/osdev/toolchain-src/work/sdk-v2-build \
-SDK_STAGING_ROOT=/home/jerry/Develop/osdev/toolchain-src/work/sdk-v2-package \
-SDK_VERSION=v2 SDK_LANGUAGES=c,c++ \
-    toolchain/native/build-sdk.sh
-```
-
-The staged package root is `SDK_STAGING_ROOT/opt/osx64-sdk/v2`, and the script
-also produces `NATIVE_BUILD_ROOT/sdk-v2.tar`. The transport archive contains
-only regular files and directories so the current `tarx` can unpack it. On
-the target, after transferring that archive (installing v2 is a separate action):
-
-```sh
-mkdir /opt/osx64-sdk
-mkdir /opt/osx64-sdk/v2
-tarx /root/sdk-v2.tar /opt/osx64-sdk/v2
-rm /opt/osx64-sdk/current
-ln -s v2 /opt/osx64-sdk/current
-ln -s /opt/osx64-sdk/current/bin/gcc /usr/local/bin/gcc
-ln -s /opt/osx64-sdk/current/bin/gcc /usr/local/bin/cc
-ln -s /opt/osx64-sdk/current/bin/g++ /usr/local/bin/g++
-ln -s /opt/osx64-sdk/current/bin/as /usr/local/bin/as
-ln -s /opt/osx64-sdk/current/bin/ld /usr/local/bin/ld
-ln -s /opt/osx64-sdk/current/bin/make /usr/local/bin/make
-ln -s /opt/osx64-sdk/current/bin/nasm /usr/local/bin/nasm
-```
-
-The other binutils can be invoked by their full SDK paths or linked into
-`/usr/local/bin` as needed. The reproducible GRUB 2.16 BIOS toolkit now has
-its own optional [`../grub/README.md`](../grub/README.md) build. The earlier
-kit at `../toolchain-src/grub-kit/2.16` is an experimental external artifact;
-it has not been installed on the target. `grub-mkcore.c` remains the versioned
-source of its `mkcore` wrapper. Normal `make all` still uses host-installed
-GRUB; `make image-grub-kit` uses the source-built matching host kit.
-
-The v2 package was tested in a disposable KVM guest: native `g++` compiled and
-linked a program using `<vector>`, and the resulting program printed
-`NATIVE_CPP_OK 42`. This test mounted the staged package on a second virtual
-disk; v2 has not been installed on the 8570p.
+GCC 在配置时写入最终前缀和 sysroot；移动目录或只改 `current`
+不会修改这些内建路径。SDK 属于 SYSTEM 分区，不属于 `/run/os`
+所选的用户程序版本。磁盘位置见
+[安装布局](../../docs/install/disk-layout.md)。

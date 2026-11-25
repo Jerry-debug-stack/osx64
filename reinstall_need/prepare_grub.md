@@ -1,5 +1,11 @@
 # 手动准备 GRUB 引导文件指南（适用于自制操作系统）
 
+**out of date!!**
+> 旧的手工记录。当前 8570p 自编译、安装第二只启动 U 盘的总纲在
+> [安装文档](../docs/install/README.md)；实际 GRUB
+> 构建产物和当前镜像布局以 [`toolchain/grub/README.md`](../toolchain/grub/README.md)
+> 为准。下文的示例不能直接当作现行安装命令执行。
+
 这是与 `deepseek` 讨论的构建 `boot.img` 与 `core.img` 的方法，作为自制系统安装器的参考。当前仓库的镜像制作仍由宿主 `makeiso.sh` 完成；任意目标盘的自动安装器仍未完成。当前布局只有独立的 BOOT 和 SYSTEM 分区。
 
 当前已有用户态 `mkfs.ext2`、UUID 工具、POSIX 字节流的块设备文件接口和 sbase `dd`，内核按 UUID 挂载 SYSTEM。分区表创建仍由宿主工具完成，操作系统内的完整空盘安装器仍待实现。以下原始命令示例按 BIOS/MBR、512 字节逻辑扇区说明，4Kn 盘需要单独验证引导文件及扇区写入语义。
@@ -157,7 +163,7 @@ sudo dd if=core.img of=/dev/sdb bs=512 seek=1 count=$sectors conv=notrunc
 # MBR：只写前 440 字节，保留 446..511 分区表。
 # GRUB 工具包须包含与 core.img 兼容的 boot.img 和模块；目标机工具包安装在 /opt/osx64-grub/2.16。
 GRUB_KIT=/opt/osx64-grub/2.16
-dd if="$GRUB_KIT/i386-pc/boot.img" of=/dev/sdb bs=440 count=1 conv=notrunc
+dd if="$GRUB_KIT/boot.img" of=/dev/sdb bs=440 count=1 conv=notrunc
 
 # core.img：从扇区 1 开始。
 # count = ceil(core_size / 512)，例如 159844 字节 -> 313。

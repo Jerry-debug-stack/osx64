@@ -1,5 +1,7 @@
 # osctl 与磁盘版本
 
+BOOT、SYSTEM 和运行时路径的完整对应关系见 [磁盘布局](../../docs/install/disk-layout.md)。
+
 `osctl` 使用 newlib 构建。SYSTEM 挂载在 `/persist`，磁盘用户程序位于
 `/persist/os/fallback` 或 `/persist/os/vXXXXXXXX`，当前运行版本由 `/run/os` 链接指向。BOOT 挂载在
 `/boot`，匹配的内核位于 `/boot/kernels/<ID>/kernel.elf`；
