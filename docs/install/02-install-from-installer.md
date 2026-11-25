@@ -7,6 +7,11 @@ core。内置盘原有分区和数据会被覆盖。没有自动选盘程序；*
 再执行每一步**。本流程限 Legacy BIOS、512 字节逻辑扇区、容量不超过
 MBR 32 位 LBA 范围的磁盘；4Kn 和 UEFI 不在本页范围内。
 
+重新安装时，目标盘上原有的用户服务配置不会随系统程序复制：
+`/etc/services/user/` 中的 `.service` 和 `.enabled` 文件都在持久
+SYSTEM 分区。若要沿用，请在格式化目标盘前把它们保存到安装盘或
+另一块盘；相关服务的自定义可执行文件也要一并保存。
+
 以下命令在安装盘的系统中执行。图形、串口或 SSH 默认启动的是
 `osh`；先输入 `sh` 进入 `/bin/sh`，以使用变量和算术展开。每一步
 失败都停下检查，不继续格式化或写引导区。需要能工作的新版
@@ -160,6 +165,22 @@ cp -a /persist/local/. "$SYSTEM_MNT/local/"
 SSH 主机私钥、日志与个人文件复制到内置盘。`cp -a` 保留 SDK
 和 `local/` 内的符号链接。SYSTEM 的 `os/fallback/kernel.elf`
 由上面的版本目录复制一并带入。
+
+系统自带的服务定义已随 `os/fallback/` 复制；用户自建服务在持久
+`/etc/services/user/`，不会自动进入新 SYSTEM。若要沿用安装盘上
+的用户服务，可在卸载目标 SYSTEM 之前复制定义和启用标记：
+
+```sh
+if [ -d /etc/services/user ]; then
+    mkdir -p "$SYSTEM_MNT/etc/services/user"
+    cp -a /etc/services/user/. "$SYSTEM_MNT/etc/services/user/"
+fi
+```
+
+若服务来自被重装的旧目标盘，应改从格式化前保存的副本复制。
+`/etc/services/manager.conf` 如有自定义设置也须单独复制；服务
+引用的程序和数据文件须放到新盘对应位置。`/var/log/service-manager/`
+只是旧日志，不必为启动服务而复制。
 
 安装盘菜单的 `root=UUID=` 指向安装盘 SYSTEM。把**所有**该 UUID
 改成新 SYSTEM UUID，生成目标 BOOT 的菜单；`boot.cfg` 已选择
