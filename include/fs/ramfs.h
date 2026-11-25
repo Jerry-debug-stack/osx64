@@ -17,6 +17,7 @@ typedef struct ramfs_node {
     int64_t          mtime_sec;
     int64_t          ctime_sec;
     struct list_head dir_entries;    // 目录项链表头（仅当目录时使用）
+    uint64_t         next_dir_cookie; // 单调目录游标；删除条目不使后续项前移
     spinlock_t       lock;           // 保护节点内部
     struct list_head hash_list;      // 全局哈希表链表
 } ramfs_node_t;
@@ -25,6 +26,7 @@ typedef struct ramfs_node {
 typedef struct ramfs_dirent {
     char            *name;
     uint64_t         ino;            // 子节点 ino
+    uint64_t         cookie;         // 在本目录中唯一、单调递增
     struct list_head list;
 } ramfs_dirent_t;
 

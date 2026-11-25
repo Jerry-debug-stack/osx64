@@ -42,7 +42,8 @@ rm(int dirfd, const char *name, struct stat *st, void *data, struct recursor *r)
 	return;
 
 err:
-	if (!ignore) {
+	/* -f ignores a missing name, not a failed removal of an existing one. */
+	if (!ignore || errno != ENOENT) {
 		weprintf("cannot remove '%s':", r->path);
 		rm_status = 1;
 	}

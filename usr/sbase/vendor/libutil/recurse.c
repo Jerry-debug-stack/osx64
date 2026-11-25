@@ -32,7 +32,8 @@ recurse(int dirfd, const char *name, void *data, struct recursor *r)
 		flags |= AT_SYMLINK_NOFOLLOW;
 
 	if (fstatat(dirfd, name, &st, flags) < 0) {
-		if (!(r->flags & SILENT)) {
+		if (!(r->flags & SILENT) &&
+		    (!(r->flags & IGNORE) || errno != ENOENT)) {
 			weprintf("stat %s:", r->path);
 			recurse_status = 1;
 		}

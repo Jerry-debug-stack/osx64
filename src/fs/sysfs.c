@@ -358,9 +358,9 @@ static ssize_t sysfs_write(file_t *file, const char __user *buf, size_t count,
 static int sysfs_readdir(file_t *file, struct dirent *dirp, unsigned int count)
 {
     dentry_t *child;
-    uint64_t index = 0;
+    uint64_t cursor = (uint64_t)file->pos;
     list_for_each_entry(child, &file->dentry->child_list, child_list_item) {
-        if (index++ != file->pos)
+        if (child->inode->ino < cursor)
             continue;
         size_t length = strlen(child->name) + 1;
         size_t bytes = sizeof(*dirp) + length;
@@ -373,7 +373,7 @@ static int sysfs_readdir(file_t *file, struct dirent *dirp, unsigned int count)
         entry->d_reclen = (uint16_t)bytes;
         memcpy(entry->d_name, child->name, length);
         memcpy(dirp, entry, bytes);
-        file->pos++;
+        file->pos = child->inode->ino + 1;
         return bytes;
     }
     return 0;

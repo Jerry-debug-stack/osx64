@@ -158,15 +158,14 @@ static int devfs_root_open(UNUSED inode_t *inode,UNUSED file_t *file) {
 
 static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned int count){
     dentry_t *dentry = file->dentry;
-    int pos = (int)file->pos;
+    uint64_t cursor = (uint64_t)file->pos;
 
     _Alignas(struct dirent) char buf[VFS_DIRENT_MAX_BYTES] = {0};
     struct dirent *ud = (void *)buf;
 
     dentry_t *child;
-    int i = 0;
     list_for_each_entry(child,&dentry->child_list,child_list_item){
-        if (i == pos){
+        if (child->inode->ino >= cursor){
             ud->d_ino = child->inode->ino;
             ud->d_type = (child->flags & DENTRY_CHARACTER_DEV) ? DT_CHR : DT_BLK;
             size_t namelen = strlen(child->name) + 1;
@@ -176,10 +175,9 @@ static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned i
             ud->d_reclen = (uint16_t)(sizeof(*ud) + namelen);
             memcpy(ud->d_name,child->name,namelen);
             memcpy(dirp, ud, ud->d_reclen);
-            file->pos++;
+            file->pos = child->inode->ino + 1;
             return ud->d_reclen;
         }
-        i++;
     }
     return 0;
 }

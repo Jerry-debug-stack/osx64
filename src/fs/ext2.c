@@ -1758,8 +1758,12 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
     ext2_fs_info_t *fsi = inode->sb->private_data;
     uint32_t block_size = fsi->block_size;
     uint32_t blocks = (inode->size + block_size - 1) / block_size;
-    uint32_t target = (uint32_t)file->pos;  // 要读取的目录项序号
-    uint32_t cur = 0;                        // 当前已扫描的有效目录项计数
+    /* A physical byte offset survives removal of earlier entries. ext2
+     * merges the removed record into its predecessor without shifting the
+     * start of any later record. */
+    uint64_t cursor = (uint64_t)file->pos;
+    uint64_t first_block = cursor / block_size;
+    if (first_block >= blocks) return 0;
     uint32_t block_idx;
     uint8_t *buf = kmalloc(block_size);
     if (!buf) return OS_ERR_NO_MEMORY;
@@ -1770,7 +1774,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
     ext2_write_inode(inode->sb,inode->ino,inode_ei);
     #endif
 
-    for (block_idx = 0; block_idx < blocks; block_idx++) {
+    for (block_idx = (uint32_t)first_block; block_idx < blocks; block_idx++) {
         uint32_t phys = ext2_bmap(inode, block_idx);
         if ((int32_t)phys < 0) {
             kfree(buf);
@@ -1792,7 +1796,8 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
             }
             struct ext2_dir_entry_2 *de = (struct ext2_dir_entry_2 *)(buf + offset);
             if (de->inode != 0) {
-                if (cur == target) {
+                uint64_t entry_start = (uint64_t)block_idx * block_size + offset;
+                if (entry_start >= cursor) {
                     uint16_t name_len = de->name_len;
                     uint16_t reclen = sizeof(struct dirent) + name_len + 1;
                     if (reclen > count) {
@@ -1821,12 +1826,11 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
                     memcpy(name_ptr, de->name, name_len);
                     name_ptr[name_len] = 0;
                 
-                    file->pos = target + 1;
+                    file->pos = entry_start + de->rec_len;
                     kfree(buf);
                     return reclen;
                 
                 }
-                cur++;
             }
             offset += de->rec_len;
         }

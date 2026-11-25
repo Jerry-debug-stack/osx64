@@ -245,6 +245,7 @@ static int ramfs_create(inode_t *dir, dentry_t *dentry, int mode) {
 
     ramfs_attach_inode(inode, child_node);
     spin_lock(&dir_node->lock);
+    de->cookie = dir_node->next_dir_cookie++;
     list_add_tail(&de->list, &dir_node->dir_entries);
     spin_unlock(&dir_node->lock);
 
@@ -287,6 +288,7 @@ static int ramfs_mknod(inode_t *dir, dentry_t *dentry, int mode,
 
     ramfs_attach_inode(inode, child_node);
     spin_lock(&dir_node->lock);
+    de->cookie = dir_node->next_dir_cookie++;
     list_add_tail(&de->list, &dir_node->dir_entries);
     spin_unlock(&dir_node->lock);
     dentry->inode = inode;
@@ -333,6 +335,7 @@ static int ramfs_symlink(inode_t *dir, dentry_t *dentry, const char *target)
 
     ramfs_attach_inode(inode, child_node);
     spin_lock(&dir_node->lock);
+    de->cookie = dir_node->next_dir_cookie++;
     list_add_tail(&de->list, &dir_node->dir_entries);
     spin_unlock(&dir_node->lock);
     dentry->inode = inode;
@@ -398,6 +401,7 @@ static int ramfs_mkdir(inode_t *dir, dentry_t *dentry, int mode)
     // 5. 将目录项加入父目录的内部链表
     ramfs_attach_inode(inode, child_node);
     spin_lock(&dir_node->lock);
+    de->cookie = dir_node->next_dir_cookie++;
     list_add_tail(&de->list, &dir_node->dir_entries);
     spin_unlock(&dir_node->lock);
 
@@ -638,6 +642,7 @@ static int ramfs_link(inode_t *dir, inode_t *target, const char *name)
             return OS_ERR_EXISTS;
         }
     }
+    entry->cookie = dir_node->next_dir_cookie++;
     list_add_tail(&entry->list, &dir_node->dir_entries);
     atomic_inc(&target_node->link_count);
     spin_unlock(&dir_node->lock);
@@ -680,7 +685,10 @@ static int ramfs_rename(inode_t *old_dir, dentry_t *old_dentry,
             }
             char *old_name = de->name;
             de->name = replacement;
-            list_move_tail(&de->list, &new_dir_node->dir_entries);
+            if (old_dir_node != new_dir_node) {
+                de->cookie = new_dir_node->next_dir_cookie++;
+                list_move_tail(&de->list, &new_dir_node->dir_entries);
+            }
             if (second != first)
                 spin_unlock(&second->lock);
             spin_unlock(&first->lock);
@@ -785,14 +793,14 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
     ramfs_node_t *dir_node = (ramfs_node_t *)inode->private_data;
     super_block_t *sb = inode->sb;
 
-    uint64_t index = 0;
+    uint64_t cookie = 0;
     bool found = false;
     ramfs_dirent_t *de;
     uint64_t child_ino;
 
     spin_lock(&dir_node->lock);
     list_for_each_entry(de, &dir_node->dir_entries, list) {
-        if (index == file->pos) {
+        if (de->cookie >= (uint64_t)file->pos) {
             size_t name_len = strlen(de->name);
             if (name_len > MAX_NAME) {
                 spin_unlock(&dir_node->lock);
@@ -804,11 +812,11 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
                 return OS_ERR_INVALID;
             }
             child_ino = de->ino;
+            cookie = de->cookie;
             strcpy(ud->d_name, de->name);
             found = true;
             break;
         }
-        index++;
     }
     spin_unlock(&dir_node->lock);
     if (!found)
@@ -835,7 +843,7 @@ static int ramfs_readdir(struct file *file, struct dirent *dirp, unsigned int co
     ud->d_reclen = reclen;
     memcpy(dirp, ud, reclen);
 
-    file->pos++;
+    file->pos = cookie + 1;
     return reclen;
 }
 
