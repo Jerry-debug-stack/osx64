@@ -9,6 +9,7 @@
 #define EXT2_1024_MAX_SECTOR_COUNT (1UL << 32)
 #define EXT2_2048_MAX_SECTOR_COUNT (2UL << 32)
 #define EXT2_4096_MAX_SECTOR_COUNT (2UL << 32)
+#define PROGRESS_INTERVAL_NS (3ULL * 1000000000ULL)
 
 struct ext2_params {
     uint32_t block_size;                     // 块大小（字节）
@@ -36,6 +37,36 @@ static int fd;
 static bool is_norm;
 /* File and raw block-device I/O both use byte offsets and byte counts. */
 static size_t rw_one_block;
+static uint64_t progress_last_ns;
+
+static uint64_t progress_now_ns(void) {
+    utimespec_t now;
+    if (clock_getmonotonic(&now) < 0)
+        return 0;
+    return now.tv_sec * 1000000000ULL + now.tv_nsec;
+}
+
+static void progress_start(const char *phase) {
+    dprintf(2, "mkfs.ext2: %s\n", phase);
+    progress_last_ns = progress_now_ns();
+}
+
+static void progress_update(const char *phase, uint64_t done,
+                            uint64_t total, const char *unit) {
+    uint64_t now = progress_now_ns();
+    if (!now || !total)
+        return;
+    if (now < progress_last_ns) {
+        progress_last_ns = now;
+        return;
+    }
+    if (now - progress_last_ns < PROGRESS_INTERVAL_NS)
+        return;
+    progress_last_ns = now;
+    dprintf(2, "mkfs.ext2: %s %lu/%lu %s (%u%%)\n", phase,
+            (unsigned long)done, (unsigned long)total, unit,
+            (unsigned)(done * 100 / total));
+}
 
 static uint64_t xorshift64(uint64_t *seed) {
     uint64_t x = *seed;
@@ -489,6 +520,7 @@ static int init_block_bitmap(void) {
             free(bitmap_buf);
             return -1;
         }
+        progress_update("block bitmaps", group + 1, groups, "groups");
     }
 
     free(bitmap_buf);
@@ -552,6 +584,7 @@ static int init_inode_bitmap(void) {
             free(bitmap_buf);
             return -1;
         }
+        progress_update("inode bitmaps", group + 1, groups, "groups");
     }
 
     free(bitmap_buf);
@@ -597,6 +630,11 @@ static int init_inode_tables(void) {
                 dprintf(2, "mkfs.ext2: Failed to write zero to inode table block %u\n", block_num);
                 free(zero_buf);
                 return -1;
+            }
+            if ((i & 127u) == 127u || i + 1 == inode_table_blocks) {
+                uint64_t done = (uint64_t)group * inode_table_blocks + i + 1;
+                uint64_t total = (uint64_t)groups * inode_table_blocks;
+                progress_update("inode tables", done, total, "blocks");
             }
         }
     }
@@ -793,16 +831,22 @@ int create_initial_dirs(void) {
 }
 
 static int format_ext2(void){
+    progress_start("writing primary superblock");
     if (write_superblock())
         return -1;
+    progress_start("writing group descriptors");
     if (write_group_descriptors())
         return -1;
+    progress_start("writing block bitmaps");
     if (init_block_bitmap())
         return -1;
+    progress_start("writing inode bitmaps");
     if (init_inode_bitmap())
         return -1;
+    progress_start("zeroing inode tables");
     if (init_inode_tables())
         return -1;
+    progress_start("creating root and lost+found");
     if (create_initial_dirs())
         return -1;
     return 0;
@@ -822,6 +866,7 @@ int main(char *argv[]) {
     }
 
     // 打开设备
+    dprintf(2, "mkfs.ext2: opening %s\n", device);
     fd = open(device, O_RDWR, 0);
     if (fd < 0) {
         dprintf(2, "mkfs.ext2: Failed to open device %s\n", device);
@@ -829,6 +874,7 @@ int main(char *argv[]) {
     }
 
     // 获取设备大小
+    dprintf(2, "mkfs.ext2: reading device size\n");
     lseek(fd, 0, SEEK_SET);
     int64_t device_bytes = lseek(fd, 0, SEEK_END);
     int64_t start = lseek(fd,0,SEEK_SET);
@@ -867,6 +913,7 @@ int main(char *argv[]) {
 
     get_block_size();
 
+    dprintf(2, "mkfs.ext2: computing layout\n");
     if (compute_layout() < 0) {
         dprintf(2, "mkfs.ext2: Layout computation failed\n");
         close(fd);
