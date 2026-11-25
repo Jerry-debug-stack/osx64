@@ -1,6 +1,11 @@
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 
+# Explicit host-side source preparation; never part of the OS image build.
+.PHONY: get_srcs
+get_srcs:
+	sh toolchain/native/get-srcs.sh
+
 nasm            = nasm
 ld              = ld
 gcc             = gcc -O2 -o

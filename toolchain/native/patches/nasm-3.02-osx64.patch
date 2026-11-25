@@ -1,0 +1,24 @@
+--- a/include/bytesex.h
++++ b/include/bytesex.h
+@@ -13,6 +13,21 @@
+ #define NASM_BYTEORD_H
+ 
+ #include "compiler.h"
++
++/*
++ * Newlib's <sys/endian.h> exposes htole16/htole32/htole64 and the
++ * little-endian-to-host helpers as macros.  NASM defines its own inline
++ * functions with those names; undefine the system macros first when the
++ * target headers provide them.
++ */
++#if defined(HAVE_SYS_ENDIAN_H) || defined(HAVE_MACHINE_ENDIAN_H) || defined(HAVE_ENDIAN_H)
++# undef htole16
++# undef htole32
++# undef htole64
++# undef le16toh
++# undef le32toh
++# undef le64toh
++#endif
+ 
+ /*
+  * Endian control functions which work on a single integer

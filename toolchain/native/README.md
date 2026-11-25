@@ -2,6 +2,8 @@
 
 For the on-target build plan covering GCC, binutils, runtimes and SDK tools,
 see [FULL-SDK-BUILD.md](FULL-SDK-BUILD.md).
+The pinned source versions, hashes, osx64 newlib patch and the explicit
+host-side `make get_srcs` workflow are in [SOURCES.md](SOURCES.md).
 
 These are optional packages installed separately from the OS release. The
 system image and `osctl` user bundle do not carry them.
@@ -23,10 +25,11 @@ for the new prefix. The symlink `current` selects the public command names;
 it does not rewrite GCC's built-in sysroot. `<...>` C headers come from the
 compiler's built-in headers and that newlib sysroot, without a `-B` flag.
 
-`build-sdk.sh` rebuilds the target-native GCC driver from the external clean
-GCC source and cross-build support, then stages it alongside the previously
-built prefix-independent tools and runtime. It does not install anything on
-the running target. Example, with the current external source tree:
+`build-sdk.sh` is the older **Linux-host cross-build** path. It still reads
+the external `toolchain-src/src/gcc-clean` tree and support outputs. It is
+separate from `make get_srcs` and from the 8570p self-build plan; it does not
+install anything on the running target. Example with the existing external
+support tree:
 
 ```sh
 TOOLCHAIN_SOURCE_ROOT=/home/jerry/Develop/osdev/toolchain-src \
