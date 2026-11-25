@@ -31,6 +31,11 @@ extern __os_sys_lseek
 lseek:
     jmp __os_sys_lseek
 
+global os_poll
+extern __os_sys_poll
+os_poll:
+    jmp __os_sys_poll
+
 global mkdir
 extern __os_sys_mkdir
 mkdir:

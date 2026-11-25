@@ -4,11 +4,21 @@
 #include "uprintf.h"
 #include "ustring.h"
 #include "mem.h"
+#include "usignal.h"
 
-#define DISPLAY_CAPACITY 8192
 #define COMMAND_CAPACITY 16
+#define DISPLAY_LIMIT (1024 * 1024)
+#define ESCAPE_WAIT_MS 60
 
 enum edit_mode { MODE_NORMAL, MODE_INSERT, MODE_COMMAND };
+enum edit_key { KEY_UP = 256, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_IGNORE };
+static volatile int resize_pending;
+
+static void window_resized(int signum)
+{
+    (void)signum;
+    resize_pending = 1;
+}
 
 typedef struct editor {
     char *path;
@@ -21,6 +31,7 @@ typedef struct editor {
     size_t left_column;
     char *display;
     size_t display_length;
+    size_t display_capacity;
     unsigned int rows;
     unsigned int columns;
     enum edit_mode mode;
@@ -30,6 +41,7 @@ typedef struct editor {
     int dirty;
     int running;
     int first_draw;
+    int pending_byte;
     termios_t saved_mode;
 } editor_t;
 
@@ -58,7 +70,8 @@ static int load_file(editor_t *ed)
     if (reserve(ed, 1024)) return -1;
     ed->text[0] = 0;
     int fd = open(ed->path, O_RDONLY, 0);
-    if (fd < 0) return 0; /* A new file is created on :w. */
+    if (fd == OS_ERR_NOT_FOUND) return 0; /* A new file is created on :w. */
+    if (fd < 0) return -1;
     stat_t stat;
     if (fstat(fd, &stat) || !S_ISREG(stat.mode)) {
         close(fd);
@@ -172,7 +185,7 @@ static int save_file(editor_t *ed)
 
 static int display_append(editor_t *ed, const char *data, size_t length)
 {
-    if (length > DISPLAY_CAPACITY - ed->display_length) return -1;
+    if (length > ed->display_capacity - ed->display_length) return -1;
     memcpy(ed->display + ed->display_length, data, length);
     ed->display_length += length;
     return 0;
@@ -183,8 +196,30 @@ static int display_string(editor_t *ed, const char *text)
     return display_append(ed, text, strlen(text));
 }
 
+static int refresh_size(editor_t *ed)
+{
+    tty_size_t size;
+    if (tty_getsize(0, &size) || size.rows < 2 || size.columns < 2)
+        return -1;
+    if (ed->rows == size.rows && ed->columns == size.columns)
+        return 0;
+    size_t capacity = (size_t)size.rows * ((size_t)size.columns + 32) + 256;
+    if (capacity > DISPLAY_LIMIT)
+        return -1;
+    char *display = realloc(ed->display, capacity);
+    if (!display)
+        return -1;
+    ed->display = display;
+    ed->display_capacity = capacity;
+    ed->rows = size.rows;
+    ed->columns = size.columns;
+    ed->first_draw = 1;
+    return 0;
+}
+
 static int redraw(editor_t *ed)
 {
+    if (refresh_size(ed)) return -1;
     size_t line = 0;
     for (size_t i = 0; i < ed->cursor; i++)
         if (ed->text[i] == '\n') line++;
@@ -277,8 +312,64 @@ static void execute_command(editor_t *ed)
     ed->command[0] = 0;
 }
 
-static void handle_key(editor_t *ed, unsigned char c)
+static int input_byte(editor_t *ed)
 {
+    if (ed->pending_byte >= 0) {
+        int c = ed->pending_byte;
+        ed->pending_byte = -1;
+        return c;
+    }
+    unsigned char c;
+    ssize_t n = read(0, (char *)&c, 1);
+    return n == 1 ? c : n < 0 ? (int)n : -1;
+}
+
+static int escaped_byte(editor_t *ed)
+{
+    os_pollfd_t input = {.fd = 0, .events = OS_POLLIN};
+    int ready = os_poll(&input, 1, ESCAPE_WAIT_MS);
+    if (ready <= 0) return ready < 0 ? ready : -1;
+    if (!(input.revents & OS_POLLIN)) return -1;
+    return input_byte(ed);
+}
+
+static int read_key(editor_t *ed)
+{
+    int c = input_byte(ed);
+    if (c != 0x1b) return c;
+    int next = escaped_byte(ed);
+    if (next == -1) return 0x1b;
+    if (next < 0) return next;
+    if (next != '[' && next != 'O') {
+        ed->pending_byte = next;
+        return 0x1b;
+    }
+    for (int i = 0; i < 12; i++) {
+        c = escaped_byte(ed);
+        if (c < 0) return c == -1 ? KEY_IGNORE : c;
+        if (c >= 0x40 && c <= 0x7e) {
+            if (c == 'A') return KEY_UP;
+            if (c == 'B') return KEY_DOWN;
+            if (c == 'C') return KEY_RIGHT;
+            if (c == 'D') return KEY_LEFT;
+            return KEY_IGNORE;
+        }
+    }
+    return KEY_IGNORE;
+}
+
+static void handle_key(editor_t *ed, int c)
+{
+    if (c >= KEY_UP && c <= KEY_LEFT) {
+        if (ed->mode != MODE_COMMAND) {
+            if (c == KEY_UP) move_vertical(ed, -1);
+            if (c == KEY_DOWN) move_vertical(ed, 1);
+            if (c == KEY_RIGHT) move_horizontal(ed, 1);
+            if (c == KEY_LEFT) move_horizontal(ed, -1);
+        }
+        return;
+    }
+    if (c == KEY_IGNORE) return;
     if (ed->mode == MODE_COMMAND) {
         if (c == 0x1b) {
             ed->mode = MODE_NORMAL;
@@ -352,31 +443,39 @@ int main(char *argv[])
     editor_t *ed = calloc(1, sizeof(*ed));
     if (!ed) exit(1);
     ed->path = malloc(strlen(argv[0]) + 1);
-    ed->display = malloc(DISPLAY_CAPACITY);
-    if (!ed->path || !ed->display) exit(1);
+    if (!ed->path) exit(1);
     strcpy(ed->path, argv[0]);
     if (load_file(ed)) {
         dprintf(2, "vi: cannot read regular file: %s\n", ed->path);
         exit(1);
     }
-    tty_size_t size;
-    if (tty_getattr(0, &ed->saved_mode) || tty_getsize(0, &size) ||
-        size.rows < 2 || size.columns < 2) {
+    if (tty_getattr(0, &ed->saved_mode) || refresh_size(ed)) {
         dprintf(2, "vi: standard input is not a terminal\n");
         exit(1);
     }
-    ed->rows = size.rows > 50 ? 50 : size.rows;
-    ed->columns = size.columns > 120 ? 120 : size.columns;
     termios_t raw = ed->saved_mode;
     raw.c_lflag &= ~(ICANON | ECHO);
     if (tty_setattr(0, &raw)) exit(1);
+    if (signal(SIGWINCH, window_resized) == SIG_ERR) {
+        tty_setattr(0, &ed->saved_mode);
+        exit(1);
+    }
     ed->running = 1;
     ed->first_draw = 1;
+    ed->pending_byte = -1;
     while (ed->running) {
-        if (redraw(ed)) break;
-        unsigned char c;
-        ssize_t n = read(0, (char *)&c, 1);
-        if (n != 1) break;
+        resize_pending = 0;
+        if (redraw(ed)) {
+            if (resize_pending) {
+                ed->first_draw = 1;
+                continue;
+            }
+            break;
+        }
+        if (resize_pending) continue;
+        int c = read_key(ed);
+        if (c == OS_ERR_INTERRUPTED) continue;
+        if (c < 0) break;
         handle_key(ed, c);
     }
     tty_setattr(0, &ed->saved_mode);
