@@ -1,0 +1,11 @@
+--- a/grub-core/lib/gnulib/getprogname.c
++++ b/grub-core/lib/gnulib/getprogname.c
+@@ -287,6 +287,8 @@ getprogname (void)
+       close (fd);
+     }
+   return "?";
++# elif defined(__osx64__)
++  return "grub-mkimage";
+ # else
+ #  error "getprogname module not ported to this OS"
+ # endif

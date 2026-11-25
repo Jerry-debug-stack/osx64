@@ -11,12 +11,22 @@ stage_boot=$1
 stage_system=$2
 img=$3
 config="$stage_boot/grub/grub.cfg"
-if [[ ! -f "$stage_boot/kernel.elf" || ! -f "$stage_boot/osx64-boot.marker" ||
+if [[ ! -f "$stage_boot/kernels/fallback/kernel.elf" || ! -f "$stage_boot/osx64-boot.marker" ||
       ! -f "$config" || ! -d "$stage_system" ]]; then
     echo "Incomplete staged partitions" >&2
     exit 1
 fi
-grub_dir="/usr/lib/grub/i386-pc"
+if [[ -n "${GRUB_HOST_PREFIX:-}" ]]; then
+    grub_dir="$GRUB_HOST_PREFIX/lib/grub/i386-pc"
+    grub_mkimage="$GRUB_HOST_PREFIX/bin/grub-mkimage"
+else
+    grub_dir="/usr/lib/grub/i386-pc"
+    grub_mkimage=$(command -v grub-mkimage || true)
+fi
+if [[ ! -f "$grub_dir/boot.img" || ! -x "$grub_mkimage" ]]; then
+    echo "Incomplete host GRUB kit: $grub_dir" >&2
+    exit 1
+fi
 work_dir=""
 tmp_img=""
 
@@ -55,7 +65,7 @@ search --fs-uuid --set=root $boot_uuid
 set prefix=(\$root)/grub
 normal
 EOF
-grub-mkimage -O i386-pc -d "$grub_dir" -p /grub \
+"$grub_mkimage" -O i386-pc -d "$grub_dir" -p /grub \
     -c "$work_dir/load.cfg" -o "$work_dir/core.img" \
     biosdisk part_msdos ext2 search search_fs_uuid normal configfile multiboot all_video
 core_size=$(stat -c %s "$work_dir/core.img")

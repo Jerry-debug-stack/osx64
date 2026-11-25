@@ -61,10 +61,12 @@ ln -s /opt/osx64-sdk/current/bin/nasm /usr/local/bin/nasm
 ```
 
 The other binutils can be invoked by their full SDK paths or linked into
-`/usr/local/bin` as needed. A GRUB 2.16 BIOS kit has been staged outside the
-repository at `../toolchain-src/grub-kit/2.16`; it has not been installed on
-the target. `grub-mkcore.c` is the versioned source of its `mkcore` wrapper.
-The host-side `makeiso.sh` continues to use the host GRUB utilities.
+`/usr/local/bin` as needed. The reproducible GRUB 2.16 BIOS toolkit now has
+its own optional [`../grub/README.md`](../grub/README.md) build. The earlier
+kit at `../toolchain-src/grub-kit/2.16` is an experimental external artifact;
+it has not been installed on the target. `grub-mkcore.c` remains the versioned
+source of its `mkcore` wrapper. Normal `make all` still uses host-installed
+GRUB; `make image-grub-kit` uses the source-built matching host kit.
 
 The v2 package was tested in a disposable KVM guest: native `g++` compiled and
 linked a program using `<vector>`, and the resulting program printed

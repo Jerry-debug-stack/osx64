@@ -224,7 +224,7 @@ $(error Boot service has no selected package unit: $(filter-out $(SERVICE_UNITS)
 endif
 -include $(KERNEL_C_OBJS:.o=.d) $(PUB_OBJS:.o=.d) $(USER_OBJS:.o=.d)
 
-$(STAGE_BOOT)/kernel.elf: $(target_elf) $(STAGE_READY)
+$(STAGE_BOOT)/kernels/fallback/kernel.elf: $(target_elf) $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 
@@ -253,7 +253,7 @@ $(BOOT_SERVICE_LIST): $(SYSTEM_SERVICE_FILES) $(PRESET_FILE) $(STAGE_READY)
 	done
 	@mv -- $@.tmp $@
 
-STAGED_FILES := $(STAGE_BOOT)/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
+STAGED_FILES := $(STAGE_BOOT)/kernels/fallback/kernel.elf $(STAGE_BOOT)/grub/grub.cfg \
     $(STAGE_BOOT)/osx64-boot.marker $(STAGE_SYSTEM)/os/kernel.elf \
     $(PACKAGE_INSTALLED) $(BOOT_SERVICE_LIST)
 
@@ -279,23 +279,52 @@ IMAGE_LAYOUT := $(STAGE_DIR)/image-layout
 IMAGE_LAYOUT_READY := $(IMAGE_LAYOUT)/.ready
 $(IMAGE_LAYOUT_READY): $(STAGED_FILES) makefile
 	@rm -rf -- $(IMAGE_LAYOUT)
-	@mkdir -p $(IMAGE_LAYOUT)/boot/kernels/fallback $(IMAGE_LAYOUT)/system/os/fallback
+	@mkdir -p $(IMAGE_LAYOUT)/boot $(IMAGE_LAYOUT)/system/os/fallback
 	@mkdir -p $(IMAGE_LAYOUT)/system/etc $(IMAGE_LAYOUT)/system/var \
 		$(IMAGE_LAYOUT)/system/home/root $(IMAGE_LAYOUT)/system/opt \
 		$(IMAGE_LAYOUT)/system/local/bin $(IMAGE_LAYOUT)/system/local/lib
 	cp -a -- $(STAGE_BOOT)/. $(IMAGE_LAYOUT)/boot/
 	cp -a -- $(STAGE_SYSTEM)/os/. $(IMAGE_LAYOUT)/system/os/fallback/
-	cp -- $(target_elf) $(IMAGE_LAYOUT)/boot/kernels/fallback/kernel.elf
 	@touch $@
 
 $(img): $(IMAGE_LAYOUT_READY) makeiso.sh
 	@mkdir -p $(dir $@)
 	bash ./makeiso.sh $(IMAGE_LAYOUT)/boot $(IMAGE_LAYOUT)/system $@
 
+# A separate image built with the pinned GRUB source kit, leaving normal `all` unchanged.
+GRUB_KIT_STAMP := target/toolchain/grub/2.16/.ready
+GRUB_IMAGE := target/images/$(BUILD_CONFIG)/$(PRESET)/hdd-grub.img
+$(GRUB_IMAGE): $(IMAGE_LAYOUT_READY) $(GRUB_KIT_STAMP) makeiso.sh
+	@mkdir -p $(dir $@)
+	GRUB_HOST_PREFIX="$(abspath target/build/toolchain/grub/host-install)" \
+		bash ./makeiso.sh $(IMAGE_LAYOUT)/boot $(IMAGE_LAYOUT)/system $@
+
+.PHONY: image-grub-kit
+image-grub-kit: $(GRUB_IMAGE)
+
 all: $(target_bin) $(img)
 
 .PHONY: newlib
 newlib: $(NEWLIB_LIBC) $(NEWLIB_LIBM)
+
+# Optional GRUB BIOS kit; it is independent of the normal OS image build.
+GRUB_SOURCE_READY := target/sdk-sources/src/grub-2.16/.osx64-source-ready
+$(GRUB_SOURCE_READY):
+	@echo 'Prepare GRUB first: SRC_PACKAGES=grub make get_srcs' >&2
+	@exit 2
+
+$(GRUB_KIT_STAMP): $(GRUB_SOURCE_READY) toolchain/grub/build-kit.sh \
+    toolchain/grub/cross-gcc.sh toolchain/native/grub-mkcore.c \
+    usr/newlib/include/termios.h usr/newlib/include/sys/ioctl.h \
+    $(NEWLIB_LIBC) $(NEWLIB_LIBM) \
+    $(NEWLIB_CRT0) $(NEWLIB_SYSCALLS) $(USER_OBJ_DIR)/pub/sysapi.o
+	GRUB_CRT0="$(abspath $(NEWLIB_CRT0))" \
+	GRUB_SYSCALLS="$(abspath $(NEWLIB_SYSCALLS))" \
+	GRUB_SYSAPI="$(abspath $(USER_OBJ_DIR)/pub/sysapi.o)" \
+	sh toolchain/grub/build-kit.sh
+
+.PHONY: grub-kit
+grub-kit: $(GRUB_KIT_STAMP)
 
 clean:
 	rm -rf target
@@ -329,7 +358,8 @@ copy: $(target_elf)
 	@test -b "$(PARTITION)" || { echo "Not a block device: $(PARTITION)" >&2; exit 1; }
 	@mount_dir=$$(mktemp -d); \
 	  sudo mount "$(PARTITION)" "$$mount_dir" || { rmdir "$$mount_dir"; exit 1; }; \
-	  sudo cp "$(target_elf)" "$$mount_dir/boot/kernel.elf"; result=$$?; \
+	  sudo mkdir -p "$$mount_dir/kernels/fallback" && \
+	    sudo cp "$(target_elf)" "$$mount_dir/kernels/fallback/kernel.elf"; result=$$?; \
 	  sudo umount "$$mount_dir" || result=1; \
 	  rmdir "$$mount_dir" || result=1; \
 	  exit $$result

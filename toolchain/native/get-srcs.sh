@@ -15,10 +15,11 @@ for name in $packages; do
     row=$(awk -F '|' -v name="$name" '$1 == name { print; found++ } END { if (found != 1) exit 1 }' "$manifest") || {
         echo "unknown or duplicate source: $name" >&2; exit 2;
     }
-    IFS='|' read -r item archive hash url patch_file <<EOF
+    IFS='|' read -r item archive hash url patch_file source_dir <<EOF
 $row
 EOF
-    source_dir=${archive%.tar.*}
+    source_dir=${source_dir:-${archive%.tar.*}}
+    case $source_dir in *[!a-zA-Z0-9._-]*|''|.|..) echo "invalid source directory: $source_dir" >&2; exit 2;; esac
     archive_path="$cache/$archive"
     dest="$work/$source_dir"
     patch_digest=-
