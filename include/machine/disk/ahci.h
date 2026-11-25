@@ -1,6 +1,8 @@
 #ifndef OS_AHCI_H
 #define OS_AHCI_H
 #include <stdint.h>
+#define AHCI_PRDT_ENTRIES 8
+#define AHCI_PRDT_BYTES (AHCI_PRDT_ENTRIES * 4096U)
 typedef enum {
     FIS_TYPE_REG_H2D = 0x27, // Register FIS - host to device
     FIS_TYPE_REG_D2H = 0x34, // Register FIS - device to host
@@ -385,7 +387,7 @@ typedef struct ahci_request {
     int finished;
     int status;              // 0 成功，<0 错误码
     uint16_t prdtl;
-    hba_prdt_entry_t prdt[8];       // Prepared before taking the device lock
+    hba_prdt_entry_t prdt[AHCI_PRDT_ENTRIES]; // Prepared before taking the device lock
     wait_queue_t wq;
     list_head_t list;
 } ahci_request_t;

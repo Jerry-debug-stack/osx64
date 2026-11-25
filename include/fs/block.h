@@ -148,7 +148,7 @@ typedef struct {
 
 int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf);
 int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *buf);
-/* Filesystem writes may use the opt-in AHCI writeback cache. */
+/* Filesystem writes may use the AHCI writeback cache. */
 int partition_write_fs(block_device_t *dev, uint64_t lba, uint32_t cnt,
                        const void *buf);
 int write_uuid(partition_t *part, char uuid[37]);

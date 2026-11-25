@@ -41,8 +41,6 @@ static hba_mem_t *ahci_hbas[8];
 static uint8_t ahci_hba_count;
 extern uint64_t *vir_ptable4;
 
-#define AHCI_PRDT_ENTRIES 8
-#define AHCI_PRDT_BYTES (AHCI_PRDT_ENTRIES * 4096)
 #define AHCI_PORT_FATAL_IS (HBA_PxIS_TFES | HBA_PxIS_HBFS | HBA_PxIS_HBDS | HBA_PxIS_IFS)
 #define AHCI_RECOVERY_POLL_US 100
 #define AHCI_RECOVERY_POLLS 10000

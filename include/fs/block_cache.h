@@ -10,13 +10,13 @@ struct block_device;
 #define BLOCK_CACHE_DIRTY_LIMIT_BYTES (64ULL * 1024 * 1024)
 #define BLOCK_CACHE_DIRTY_AGE_NS (5ULL * 1000000000)
 
-/* The mode is selected at boot. Writeback is opt-in until the QEMU failure
- * and power-cut checks have completed. */
+/* Writeback is the default. The boot command line can select read or off. */
 enum block_cache_mode {
     BLOCK_CACHE_OFF = 0,
     BLOCK_CACHE_READ = 1,
     BLOCK_CACHE_WRITEBACK = 2,
 };
+#define BLOCK_CACHE_DEFAULT BLOCK_CACHE_WRITEBACK
 
 void block_cache_set_mode(enum block_cache_mode mode);
 enum block_cache_mode block_cache_get_mode(void);
@@ -26,6 +26,7 @@ typedef struct block_cache_stats {
     uint64_t hits;
     uint64_t misses;
     uint64_t writeback_blocks;
+    uint64_t writeback_commands;
     uint64_t writeback_errors;
 } block_cache_stats_t;
 void block_cache_get_stats(block_cache_stats_t *out);

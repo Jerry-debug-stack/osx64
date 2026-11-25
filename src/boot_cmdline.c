@@ -32,7 +32,7 @@ static bool parse_block_cache(const char *cmdline, size_t length)
 {
     static const char prefix[] = "block.cache=";
     bool found = false;
-    enum block_cache_mode selected = BLOCK_CACHE_OFF;
+    enum block_cache_mode selected = BLOCK_CACHE_DEFAULT;
     for (size_t start = 0; start < length;) {
         while (start < length && is_separator(cmdline[start])) start++;
         size_t end = start;

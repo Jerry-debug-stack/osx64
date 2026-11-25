@@ -136,6 +136,7 @@ static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
         case 7: value = stats.misses; break;
         case 8: value = stats.writeback_blocks; break;
         case 9: value = stats.writeback_errors; break;
+        case 10: value = stats.writeback_commands; break;
         default: return OS_ERR_BAD_FORMAT;
         }
         text_size = sprintf(clock_text, "%lu\n", sizeof(clock_text), value);
@@ -691,7 +692,8 @@ int sysfs_populate_boot_info(void)
         !sysfs_add_block_cache_locked(block_cache, "hits", 6) ||
         !sysfs_add_block_cache_locked(block_cache, "misses", 7) ||
         !sysfs_add_block_cache_locked(block_cache, "writeback_blocks", 8) ||
-        !sysfs_add_block_cache_locked(block_cache, "writeback_errors", 9))
+        !sysfs_add_block_cache_locked(block_cache, "writeback_errors", 9) ||
+        !sysfs_add_block_cache_locked(block_cache, "writeback_commands", 10))
         goto out;
     if (!sysfs_add_clock_locked(clock, "wall_seconds", 1) ||
         !sysfs_add_clock_locked(clock, "rtc_seconds", 2) ||
