@@ -8,7 +8,6 @@
 #include "../osctl/vendor/miniz/miniz.h"
 
 #define INPUT_BYTES 4096U
-#define OUTPUT_LIMIT (256U * 1024U * 1024U)
 
 typedef struct gzip_input {
     int fd;
@@ -131,8 +130,7 @@ static int decompress_file(int source, int target)
             input->bytes + input->at, &available,
             window, window + at, &produced, TINFL_FLAG_HAS_MORE_INPUT);
         input->at += available;
-        if (produced > OUTPUT_LIMIT - total ||
-            (target >= 0 && write_all(target, window + at, produced))) {
+        if (target >= 0 && write_all(target, window + at, produced)) {
             failed = 1; break;
         }
         crc = mz_crc32(crc, window + at, produced);
@@ -184,9 +182,6 @@ static int compress_file(int source, int target, int fast)
         ssize_t size = read(source, (char *)input, 16384);
         if (size < 0) { failed = 1; break; }
         if (!size) break;
-        if ((uint32_t)size > OUTPUT_LIMIT - total) {
-            failed = 1; break;
-        }
         crc = mz_crc32(crc, input, (size_t)size);
         total += (uint32_t)size;
         if (tdefl_compress_buffer(compressor, input, (size_t)size,
@@ -210,6 +205,27 @@ int main(char *argv[])
 {
     int decompress = 0, test = 0, fast = 0;
     char *source, *output = NULL;
+    /* sbase tar invokes gzip -cdf with a pipe on standard input.  Keep this
+       path byte-transparent: a success message would corrupt the tar stream. */
+    if (argv[0] && (!strcmp(argv[0], "-cdf") ||
+                    !strcmp(argv[0], "-cd"))) {
+        if (argv[1] && argv[2]) {
+            dprintf(2, "usage: gzip -cdf [INPUT]\n");
+            return 2;
+        }
+        int from = 0;
+        if (argv[1] && strcmp(argv[1], "-")) {
+            from = open(argv[1], O_RDONLY | O_NOFOLLOW, 0);
+            if (from < 0) {
+                dprintf(2, "gzip: cannot read input file\n");
+                return 1;
+            }
+        }
+        int result = decompress_file(from, 1);
+        if (from != 0 && close(from)) result = -1;
+        if (result) dprintf(2, "gzip: invalid input or I/O error\n");
+        return result ? 1 : 0;
+    }
     if (argv[0] && (!strcmp(argv[0], "-d") ||
                     !strcmp(argv[0], "-t") ||
                     !strcmp(argv[0], "-1") ||

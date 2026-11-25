@@ -27,7 +27,7 @@ newlib 补丁由官方 tar 包与仓库已有的 `toolchain/newlib/src-4.6.0` �
 | --- | --- |
 | dash 0.5.12 | `/bin/sh` 已由用户包提供；仅需重编 shell 时使用其源码 |
 | GRUB 2.16 | 独立 BIOS 启动工具包，不属于 GCC SDK |
-| tar 1.35、xz 5.8.1、patch 2.8 | 真机直接解包、应用补丁所需的工具候选；tar 还可考虑从较新的 sbase 源码移植，当前 `get_srcs` 在开发机运行 |
+| sbase tar、xzdec 5.8.1、GNU patch 2.8 | 已在 `usr/sbase`、`usr/xzdec`、`usr/patch` 中接入默认用户包；原有 `usr/gzip` 也补了 `tar -xzf` 所需的管道接口。目标机可解包并打补丁，`get_srcs` 仍在开发机运行 |
 | gawk 5.3.1、mawk 1.3.4.20250131 | 两种 awk 候选，构建时只需一个可用实现；本轮不编译它们 |
 | m4 1.4.21、bison 3.8.2、flex 2.6.4 | 若重新生成 configure 或语法文件才需要；不属于当前核心源码构建结果 |
 | diffutils 3.11、autoconf 2.69、automake 1.15.1、libtool 2.4.7、perl 5.40.2 | 构建辅助候选；本轮不纳入最终 SDK |
@@ -36,4 +36,4 @@ newlib 补丁由官方 tar 包与仓库已有的 `toolchain/newlib/src-4.6.0` �
 
 ## 真机使用边界
 
-开发机准备源码后，原样传入 8570p 的 `/root/sdk-src/`，真机在 `/root/sdk-build/` 编译，最终安装到持久的 `/opt/osx64-sdk/v3/`。命令与未验证的步骤见 [`FULL-SDK-BUILD.md`](FULL-SDK-BUILD.md)。8570p 当前的 `tarx` 对普通 ustar 有 256 MiB 总内容上限，且不支持 xz；可流式处理大归档的 tar、xz 解压器、patch 和下载工具还未作为一套真机工具验证。因此源码获取和真机自编是两个独立阶段。
+开发机准备源码后，可传入 8570p 的 `/root/sdk-src/`，真机在 `/root/sdk-build/` 编译，最终安装到持久的 `/opt/osx64-sdk/v3/`。命令与未验证的步骤见 [`FULL-SDK-BUILD.md`](FULL-SDK-BUILD.md)。旧 `tarx` 仍有 256 MiB 上限；默认用户包中的 `tar` 和 `xzdec` 不受该上限约束。源码下载和整套 `get_srcs` 自动准备流程仍属开发机阶段。

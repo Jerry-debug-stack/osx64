@@ -20,7 +20,7 @@
 
 SDK 核心源码的版本、官方 URL、SHA-256 和补丁由 [`sources.tsv`](sources.tsv) 固定；下载目录里其他包的用途见 [`SOURCES.md`](SOURCES.md)。复制源码时保留目录结构、权限和符号链接。v2 内的 `libgcc.a`、`libstdc++.a` 和 `libsupc++.a` 是已有种子产物。
 
-先在开发机运行 `make get_srcs`，把准备好的源码树传到真机的 `/root/sdk-src/`，并把本仓库放到 `/root/osx64-src/`。本仓库的 `get_srcs` 是**开发机命令**：8570p 当前的 `tarx` 只接受小于 256 MiB 的普通 ustar，不能解 GCC 的 `.tar.xz`；真机直接处理源包还需要可流式解压的 xz 工具、能读取 PAX 归档的 tar、patch 及下载工具。tar 可考虑移植 sbase 上游版本，设备节点不是这批源码的必要条件；当前仓库固定的 sbase 快照尚未包含 tar。源码传输本身可以借助可挂载的盘或另行准备的网络传输工具，不能把主机侧 `make get_srcs` 误当成真机已经具备的命令。
+可在开发机运行 `make get_srcs`，把准备好的源码树传到真机的 `/root/sdk-src/`，并把本仓库放到 `/root/osx64-src/`。当前默认用户包已加入流式 `tar`、`xzdec`、支持标准输出的 `gzip` 和 GNU `patch`。目标机拿到归档后可分别执行 `tar -xJf 包名.tar.xz -C /root/sdk-src`、`tar -xzf 包名.tar.gz -C /root/sdk-src`，再在源码目录执行 `patch -p1 < 补丁`。`get_srcs` 本身仍是开发机脚本；真机尚无对应的下载、哈希校验及批量应用补丁流程。源码传输可借助可挂载的盘或已有网络工具。上述工具已在 QEMU 测试，但尚未在 8570p 部署。
 
 确认 `/root` 与 `/opt` 在持久分区并检查剩余空间；完整源码和多份构建树会超过先前 6 GiB QEMU 实验盘。`/root/sdk-build/gcc-stage1` 等构建目录应为空目录。`/root/sdk-deps/{gmp,mpfr,mpc}` 需先放入目标机可用的**头文件与静态库**，不是仅放源码；若它们未随 v2 安装，可从开发机现有 `target-{gmp,mpfr,mpc}` 产物传入。`make -j2` 是前次实验值，可按真机内存与 I/O 调整。
 

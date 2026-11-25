@@ -12,6 +12,8 @@ mbedit
 mkfs.ext2
 osctl
 gzip
+xzdec
+patch
 lua
 net
 service

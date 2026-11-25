@@ -19,6 +19,7 @@ $(eval $(call newlib_program,head,usr/sbase/vendor/head.c usr/sbase/vendor/libut
 $(eval $(call newlib_program,echo,usr/sbase/vendor/echo.c usr/sbase/vendor/libutil/putword.c usr/sbase/vendor/libutil/fshut.c,os/bin/echo,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,wc,usr/sbase/vendor/wc.c usr/sbase/vendor/libutf/rune.c usr/sbase/vendor/libutf/runetype.c usr/sbase/vendor/libutf/isspacerune.c usr/sbase/vendor/libutf/fgetrune.c usr/sbase/vendor/libutil/fshut.c,os/bin/wc,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,tail,usr/sbase/vendor/tail.c usr/sbase/vendor/libutf/rune.c usr/sbase/vendor/libutil/concat.c usr/sbase/vendor/libutil/writeall.c,os/bin/tail,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
+$(eval $(call newlib_program,tar,usr/sbase/vendor/tar.c,os/bin/tar,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 
 # Small POSIX tools now supplied by sbase instead of native implementations.
 $(eval $(call newlib_program,basename,usr/sbase/vendor/basename.c,os/bin/basename,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))

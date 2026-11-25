@@ -1,0 +1,2 @@
+ac_cv_tls=none
+gl_cv_func___fpending=yes

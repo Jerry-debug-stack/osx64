@@ -64,3 +64,14 @@ Local OS-specific adjustments:
 The native base implementations of the replaced tools have been removed;
 their sbase versions install to the same paths.  Programs are built with
 newlib_program and link the shared usr/sbase/vendor/libsbase.a archive.
+
+Tar was added from the same pinned sbase upstream snapshot. Its osx64 changes
+make 512-byte archive reads and output writes complete across short pipe I/O,
+check the external decoder's exit status, and reject absolute or parent (`..`)
+archive paths. Extraction deliberately rejects links so source archives
+cannot escape the requested directory through a link. It does not preserve
+archived uid/gid, since osx64 currently has only the root account. Regular
+files, directories, and PAX path records from the pinned SDK source archives
+are supported. `tar -J` extracts through `xzdec`, and `tar -z` extracts through
+the streaming `gzip -cdf` interface. Creating compressed archives through
+`tar -J` or `tar -z` is not provided.

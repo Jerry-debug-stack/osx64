@@ -1,0 +1,88 @@
+--- a/lib/getprogname.c
++++ b/lib/getprogname.c
+@@ -298,7 +298,11 @@
+     }
+   return "?";
+ # else
+-#  error "getprogname module not ported to this OS"
++#  ifdef __osx64__
++  return "patch";
++#  else
++#   error "getprogname module not ported to this OS"
++#  endif
+ # endif
+ }
+ 
+--- a/lib/stddef.in.h
++++ b/lib/stddef.in.h
+@@ -33,7 +33,7 @@
+     /* Avoid warning triggered by "gcc -std=gnu23 -Wsystem-headers" \
+        in Fedora 40 with gcc 14.0.1.                                \
+        <https://gcc.gnu.org/bugzilla/show_bug.cgi?id=114870>.  */   \
+-    && !@STDDEF_NOT_IDEMPOTENT@
++    && 1
+ /* Special invocation convention inside gcc header files.  In
+    particular, <stddef.h> in some ancient versions of GCC blindly
+    redefined NULL when __need_wint_t was defined, even though wint_t
+--- a/lib/utime.in.h
++++ b/lib/utime.in.h
+@@ -30,6 +30,7 @@
+ 
+ /* The include_next requires a split double-inclusion guard.  */
+ #if @HAVE_UTIME_H@
++# include <time.h>
+ # @INCLUDE_NEXT@ @NEXT_UTIME_H@
+ #endif
+ 
+@@ -42,6 +43,7 @@
+ #endif
+ 
+ #if !@HAVE_UTIME_H@
++# include <time.h>
+ # include <sys/utime.h>
+ #endif
+ 
+--- a/lib/open.c
++++ b/lib/open.c
+@@ -60,7 +60,7 @@
+ #endif
+ 
+ int
+-open (const char *filename, int flags, ...)
++rpl_open (const char *filename, int flags, ...)
+ {
+   /* 0 = unknown, 1 = yes, -1 = no.  */
+ #if GNULIB_defined_O_CLOEXEC
+--- a/lib/fchmodat.c
++++ b/lib/fchmodat.c
+@@ -62,7 +62,7 @@
+ 
+ #if HAVE_FCHMODAT
+ int
+-fchmodat (int dir, char const *file, mode_t mode, int flags)
++rpl_fchmodat (int dir, char const *file, mode_t mode, int flags)
+ {
+ # if HAVE_NEARLY_WORKING_FCHMODAT
+   /* Correct the trailing slash handling.  */
+--- a/lib/fseeko.c
++++ b/lib/fseeko.c
+@@ -25,7 +25,7 @@
+ #include "stdio-impl.h"
+ 
+ int
+-fseeko (FILE *fp, off_t offset, int whence)
++rpl_fseeko (FILE *fp, off_t offset, int whence)
+ #undef fseeko
+ #if !HAVE_FSEEKO
+ # undef fseek
+--- a/lib/ftello.c
++++ b/lib/ftello.c
+@@ -28,7 +28,7 @@
+ #include "stdio-impl.h"
+ 
+ off_t
+-ftello (FILE *fp)
++rpl_ftello (FILE *fp)
+ #undef ftello
+ #if !HAVE_FTELLO
+ # undef ftell
