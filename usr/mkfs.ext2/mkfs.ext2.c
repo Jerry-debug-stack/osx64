@@ -30,12 +30,12 @@ struct ext2_params {
     uint32_t lostfound_block;
 } g_params;
 
-static int64_t part_sector_cnt;
 static uint64_t part_bytes;
 static uint32_t device_block_bytes = 512;
 static int fd;
 static bool is_norm;
-static uint64_t rw_one_block;
+/* File and raw block-device I/O both use byte offsets and byte counts. */
+static size_t rw_one_block;
 
 static uint64_t xorshift64(uint64_t *seed) {
     uint64_t x = *seed;
@@ -124,7 +124,6 @@ static void get_block_size(void){
                             printf("block size smaller than device block\n");
                             continue;
                         }
-                        rw_one_block = is_norm ? 1024 : 1024 / device_block_bytes;
                         break;
                     }
                 }else if (g_params.block_size == 2048)
@@ -136,12 +135,10 @@ static void get_block_size(void){
                             printf("block size smaller than device block\n");
                             continue;
                         }
-                        rw_one_block = is_norm ? 2048 : 2048 / device_block_bytes;
                         break;
                     }
                 }else if (g_params.block_size == 4096)
                 {
-                    rw_one_block = is_norm ? 4096 : 4096 / device_block_bytes;
                     break;
                 }else{
                     printf("Unsupported block size.\n");
@@ -149,6 +146,7 @@ static void get_block_size(void){
             }
         }
     }
+    rw_one_block = g_params.block_size;
 }
 
 static int compute_layout(void) {
@@ -308,38 +306,23 @@ static int write_superblock(void) {
 
     /* The primary superblock starts 1024 bytes into the partition, even
      * when the filesystem block size is 2048 or 4096 bytes. */
-    uint8_t *device_buf = NULL;
-    off_t offset = is_norm ? 1024 : device_block_bytes == 512 ? 2 : 0;
-    size_t count = is_norm ? 1024 : device_block_bytes == 512 ? 2 : 1;
-    const void *write_buf = sb_buf;
-    if (!is_norm && device_block_bytes == 4096) {
-        device_buf = malloc(4096);
-        if (!device_buf || lseek(fd, 0, SEEK_SET) != 0 ||
-            read(fd, (char *)device_buf, 1) != 1) {
-            dprintf(2, "mkfs.ext2: Failed to read containing superblock sector\n");
-            free(device_buf);
-            free(sb_buf);
-            return -1;
-        }
-        memcpy(device_buf + 1024, sb_buf, 1024);
-        write_buf = device_buf;
-    }
+    /* Raw block writes now accept bytes; the kernel performs the one-sector
+     * read-modify-write needed for a 4 KiB logical sector. */
+    off_t offset = 1024;
+    size_t count = 1024;
     if (lseek(fd, offset, SEEK_SET) != offset) {
         dprintf(2, "mkfs.ext2: Failed to seek to superblock\n");
-        free(device_buf);
         free(sb_buf);
         return -1;
     }
 
-    ssize_t written = write(fd, write_buf, count);
+    ssize_t written = write(fd, (const char *)sb_buf, count);
     if (written != (ssize_t)count) {
         dprintf(2, "mkfs.ext2: Failed to write superblock (wrote %ld)\n", written);
-        free(device_buf);
         free(sb_buf);
         return -1;
     }
 
-    free(device_buf);
     free(sb_buf);
     return 0;
 }
@@ -420,7 +403,7 @@ static int write_group_descriptors(void) {
         // bg_reserved[3] 已在 memset 中清零
     }
 
-    // 将 GDT 写入设备（注意：偏移量为字节）
+    // 将整个 GDT 写入设备，不能只写第一个文件系统块。
     off_t offset = (off_t)gdt_start_block * rw_one_block;
     if (lseek(fd, offset, SEEK_SET) != offset) {
         dprintf(2, "mkfs.ext2: Failed to seek to GDT start\n");
@@ -428,8 +411,8 @@ static int write_group_descriptors(void) {
         return -1;
     }
 
-    ssize_t written = write(fd, (void *)buf, rw_one_block);
-    if (written != (ssize_t)rw_one_block) {
+    ssize_t written = write(fd, (void *)buf, buf_size);
+    if (written != (ssize_t)buf_size) {
         dprintf(2, "mkfs.ext2: Failed to write GDT (wrote %ld)\n", written);
         free(buf);
         return -1;
@@ -847,9 +830,9 @@ int main(char *argv[]) {
 
     // 获取设备大小
     lseek(fd, 0, SEEK_SET);
-    part_sector_cnt = lseek(fd, 0, SEEK_END);
+    int64_t device_bytes = lseek(fd, 0, SEEK_END);
     int64_t start = lseek(fd,0,SEEK_SET);
-    if (part_sector_cnt < 0 || start < 0) {
+    if (device_bytes < 0 || start < 0) {
         dprintf(2, "mkfs.ext2: Failed to get device size\n");
         close(fd);
         exit(1);
@@ -863,18 +846,12 @@ int main(char *argv[]) {
     }
     if (stat.block_size == 1){
         printf("open a normal file\n");
-        part_sector_cnt /= 512;
-        part_bytes = (uint64_t)part_sector_cnt * 512;
+        part_bytes = (uint64_t)device_bytes / 512 * 512;
         is_norm = true;
     }else if (stat.block_size == 512 || stat.block_size == 4096) {
         printf("open a partition\n");
         device_block_bytes = stat.block_size;
-        if ((uint64_t)part_sector_cnt > UINT64_MAX / device_block_bytes) {
-            dprintf(2, "mkfs.ext2: partition size overflow\n");
-            close(fd);
-            exit(1);
-        }
-        part_bytes = (uint64_t)part_sector_cnt * device_block_bytes;
+        part_bytes = (uint64_t)device_bytes;
         is_norm = false;
     } else {
         dprintf(2, "mkfs.ext2: Unsupported device block size\n");
