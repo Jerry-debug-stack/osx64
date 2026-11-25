@@ -205,17 +205,22 @@ test "$CORE_BYTES" -le 1048064
 
 `boot.img` 内的首扇区指针应为 LBA 1；`core.img` 自带的后续
 扇区块表应从 LBA 2 开始，数量等于剩余字节向上取整后的扇区数。
-用安装盘自带的 `od` 检查同源工具包的这三个值：
+用安装盘自带的 `od` 检查同源工具包的这三个值。这里的
+`-t u` 读取 4 字节无符号整数；8 字节 LBA 分成低、高两个
+4 字节读取，避免安装盘当前 `od` 对 `-t u8` 的解析问题：
 
 ```sh
-BOOT_START=$(od -An -tu4 -j92 -N4 "$GRUB_KIT/boot.img")
-CORE_START=$(od -An -tu8 -j500 -N8 "$CORE")
-CORE_SECTORS=$(od -An -tu2 -j508 -N2 "$CORE")
+BOOT_START=$(od -A n -t u -j 92 -N 4 "$GRUB_KIT/boot.img" | tr -d '[:space:]')
+CORE_START_LO=$(od -A n -t u -j 500 -N 4 "$CORE" | tr -d '[:space:]')
+CORE_START_HI=$(od -A n -t u -j 504 -N 4 "$CORE" | tr -d '[:space:]')
+CORE_SECTORS=$(od -A n -d -j 508 -N 2 "$CORE" | tr -d '[:space:]')
 EXPECTED_SECTORS=$(((CORE_BYTES - 512 + 511) / 512))
-printf 'boot LBA=%s; core continuation LBA=%s; sectors=%s expected=%s\n' \
-    "$BOOT_START" "$CORE_START" "$CORE_SECTORS" "$EXPECTED_SECTORS"
+printf 'boot LBA=%s; core continuation LBA low=%s high=%s; sectors=%s expected=%s\n' \
+    "$BOOT_START" "$CORE_START_LO" "$CORE_START_HI" \
+    "$CORE_SECTORS" "$EXPECTED_SECTORS"
 test "$BOOT_START" -eq 1
-test "$CORE_START" -eq 2
+test "$CORE_START_LO" -eq 2
+test "$CORE_START_HI" -eq 0
 test "$CORE_SECTORS" -eq "$EXPECTED_SECTORS"
 ```
 
