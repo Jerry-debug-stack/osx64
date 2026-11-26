@@ -33,6 +33,7 @@ $(eval $(call newlib_program,yes,usr/sbase/vendor/yes.c,os/bin/yes,sbase,$(SBASE
 $(eval $(call newlib_program,printenv,usr/sbase/vendor/printenv.c,os/bin/printenv,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,cksum,usr/sbase/vendor/cksum.c,os/bin/cksum,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,cmp,usr/sbase/vendor/cmp.c,os/bin/cmp,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
+$(eval $(call newlib_program,diff,usr/sbase/diff.c,os/bin/diff,sbase,,))
 $(eval $(call newlib_program,comm,usr/sbase/vendor/comm.c,os/bin/comm,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,cut,usr/sbase/vendor/cut.c,os/bin/cut,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,expand,usr/sbase/vendor/expand.c,os/bin/expand,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
