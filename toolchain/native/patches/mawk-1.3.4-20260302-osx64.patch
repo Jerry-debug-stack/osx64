@@ -14,3 +14,19 @@ index 5d9541b..e4bcfde 100644
  	errmsg(errno, "failed to exec %s -c \"%s\"", shell, name);
  	fflush(stderr);
  	_exit(128);
+diff --git a/fpe_check.c b/fpe_check.c
+index 06cc84b..0e111f5 100644
+--- a/fpe_check.c
++++ b/fpe_check.c
+@@ -35,8 +35,9 @@ the GNU General Public License, version 2, 1991.
+ #define FPE_ARGS int sig, siginfo_t *sip, void *data
+ #define FPE_DECL int why = sip->si_code
+ #else
+-#define FPE_ARGS int sig, int why
+-#define FPE_DECL		/* nothing */
++/* POSIX signal() supplies only the signal number, not an FPE reason. */
++#define FPE_ARGS int sig
++#define FPE_DECL int why = 0
+ #endif
+ 
+ static void
