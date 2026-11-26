@@ -26,6 +26,7 @@ fi
 mkdir -p "$BUILD_DIR" "$PREFIX"
 config_state_write "$BUILD_DIR" \
     "configure.sha256=$(sha256sum "$SRC/configure" | cut -d ' ' -f1)" \
+    "configure.host.sha256=$(sha256sum "$SRC/newlib/configure.host" | cut -d ' ' -f1)" \
     "CC_FOR_TARGET=gcc -m64 AR_FOR_TARGET=ar AS_FOR_TARGET=as LD_FOR_TARGET=ld RANLIB_FOR_TARGET=ranlib CFLAGS_FOR_TARGET=$CFLAGS_FOR_TARGET" \
     "$SRC/configure $build_args --target=x86_64-elf --prefix=$PREFIX --disable-newlib-supplied-syscalls --disable-multilib --disable-newlib-multithread --enable-newlib-io-float --enable-newlib-io-c99-formats --enable-newlib-io-long-long --disable-libgloss"
 

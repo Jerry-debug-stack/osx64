@@ -7996,7 +7996,8 @@
 -	;;
 -  *)
 +  x86_64-*-elf*)
- 	newlib_cflags="${newlib_cflags} -DMISSING_SYSCALL_NAMES"
+-	newlib_cflags="${newlib_cflags} -DMISSING_SYSCALL_NAMES"
++	newlib_cflags="${newlib_cflags} -DMISSING_SYSCALL_NAMES -DHAVE_MKDIR"
  	syscall_dir=
 +	;;
 +  *)
