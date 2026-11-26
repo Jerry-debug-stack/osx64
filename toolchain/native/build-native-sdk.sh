@@ -135,7 +135,12 @@ cp "$src/mawk-1.3.4-20260302/COPYING" \
     "$stage/share/licenses/mawk-COPYING"
 
 echo '[target-sdk 4/6] GCC C and C++'
+# Host tools keep -mstackrealign, while target libgcc needs the normal ABI:
+# GCC rejects stack realignment in its __builtin_eh_return unwinder.
+target_runtime_cflags='-O2 -g -mno-stackrealign -fno-stack-protector -fno-pie -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L'
 configure_component gcc "$src/gcc-16.2.0" \
+    CFLAGS_FOR_TARGET="$target_runtime_cflags" \
+    CXXFLAGS_FOR_TARGET="$target_runtime_cflags" \
     --build="$target" --host="$target" --target="$target" \
     --prefix="$prefix" --with-sysroot="$prefix/sysroot" \
     --with-build-sysroot="$sysroot" --with-build-time-tools="$seed/bin" \
