@@ -13,6 +13,11 @@ make target-source-bundle
 
 第一个入口读取 `toolchain/native/sources.tsv`，准备 GCC、binutils、newlib、GMP、MPFR、MPC、Make、NASM、mawk 和 GRUB。第二个入口生成 `target/transfer/osx64-target-sources.tar`，包含当前仓库代码及 `target/sdk-sources/src/` 中的已准备源码；不含开发机的 `target/build/`、镜像、SDK 安装树或 Git 历史。它是普通未压缩 tar，便于目标机直接解开。将该文件复制到一只可由 8570p 读取的 U 盘。
 
+打包时会把仓库内的头文件符号链接展开为普通文件，因为目标机的
+`tar` 为防止归档路径越界而拒绝解包链接。旧源码包如果在
+`include/uerror.h` 报此错误，应重新运行 `make target-source-bundle`
+并替换 U 盘上的归档；不需要关闭目标机的链接检查。
+
 源码及其本地修改必须在**打包前**放入开发机的源码树；目标机构建只读取包中的工作树，不重新套补丁，因此不会覆盖源码修改。仓库的 `toolchain/native/patches/` 和 `sources.tsv` 也随包保留，供以后对照。
 
 ## 目标机编译

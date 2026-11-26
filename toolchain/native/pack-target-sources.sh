@@ -15,9 +15,28 @@ done
 mkdir -p "$(dirname "$output")"
 temp="$output.tmp.$$"
 trap 'rm -f -- "$temp"' EXIT HUP INT TERM
-tar --format=posix -cf "$temp" -C "$repo" \
+# The target tar deliberately rejects links. Only regular-file links whose
+# targets stay within this checkout may be materialized into the bundle.
+find "$repo" -path "$repo/.git" -prune -o -path "$repo/target" -prune -o \
+    -path "$repo/sdk" -prune -o -type l -print |
+while IFS= read -r link; do
+    resolved=$(realpath -e -- "$link") || exit 2
+    case "$resolved" in
+        "$repo"/*) [ -f "$resolved" ] || exit 2 ;;
+        *) echo "Link escapes checkout: $link" >&2; exit 2 ;;
+    esac
+done
+find "$src" -type l -print |
+while IFS= read -r link; do
+    resolved=$(realpath -e -- "$link") || exit 2
+    case "$resolved" in
+        "$repo"/*) [ -f "$resolved" ] || exit 2 ;;
+        *) echo "Link escapes checkout: $link" >&2; exit 2 ;;
+    esac
+done
+tar --format=posix --dereference --hard-dereference -cf "$temp" -C "$repo" \
     --exclude='./.git' --exclude='./target' --exclude='./sdk' .
-tar --format=posix -rf "$temp" -C "$repo" \
+tar --format=posix --dereference --hard-dereference -rf "$temp" -C "$repo" \
     --exclude='*/.git' target/sdk-sources/src
 mv -f -- "$temp" "$output"
 echo "Target source bundle: $output"
