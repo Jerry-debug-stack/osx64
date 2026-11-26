@@ -83,7 +83,7 @@ export LDFLAGS='-static -no-pie'
 echo '[target-sdk 2/6] GMP, MPFR, MPC'
 configure_component gmp "$src/gmp-6.3.0" \
     --build="$target" --host="$target" --prefix="$deps" \
-    --disable-shared --enable-static
+    --disable-shared --enable-static --disable-assembly
 make -C "$root/gmp" -j"$jobs"
 make -C "$root/gmp" install
 configure_component mpfr "$src/mpfr-4.2.1" \
