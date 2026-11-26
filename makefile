@@ -61,7 +61,9 @@ $(error Unknown preset: $(PRESET))
 endif
 include $(PRESET_FILE)
 
-ALL_PACKAGES := $(shell sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$$/d' usr/pkglist)
+# Keep usr/pkglist as package names only. Reading it within make avoids
+# depending on a child process while parsing a recursive native build.
+ALL_PACKAGES := $(file <usr/pkglist)
 ifneq ($(words $(ALL_PACKAGES)),$(words $(sort $(ALL_PACKAGES))))
 $(error Duplicate package in usr/pkglist)
 endif
