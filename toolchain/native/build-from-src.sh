@@ -106,16 +106,24 @@ cp "$SDK_USER_OBJ_DIR/newlib/crt0.o" "$SDK_USER_OBJ_DIR/newlib/crti.o" \
 ln -sfn libc.a "$sysroot/usr/lib/libg.a"
 make -C "$root/host-gcc" -j"$jobs" all-target-libgcc
 make -C "$root/host-gcc" install-target-libgcc
-SDK_RUNTIME_HASH=$(find "$sysroot/usr/include" -type f | LC_ALL=C sort |
+SDK_HEADERS_HASH=$(find "$sysroot/usr/include" -type f | LC_ALL=C sort |
     while IFS= read -r header; do sha256sum "$header"; done | sha256sum | cut -d ' ' -f1)
+# Statically linked target tools embed the syscall adapter and libc. A change
+# to either must invalidate their object trees even if their own sources did
+# not change.
+SDK_RUNTIME_HASH=$({ printf '%s\n' "$SDK_HEADERS_HASH";
+    sha256sum "$sysroot/usr/lib/crt0.o" "$sysroot/usr/lib/crti.o" \
+        "$sysroot/usr/lib/crtn.o" "$sysroot/usr/lib/syscalls.o" \
+        "$sysroot/usr/lib/sysapi.o" "$sysroot/usr/lib/libc.a" \
+        "$sysroot/usr/lib/libm.a"; } | sha256sum | cut -d ' ' -f1)
 export SDK_RUNTIME_HASH
 hash_file="$root/host-gcc/.osx64-headers-hash"
-if [ -f "$hash_file" ] && [ "$(cat "$hash_file")" != "$SDK_RUNTIME_HASH" ]; then
+if [ -f "$hash_file" ] && [ "$(cat "$hash_file")" != "$SDK_HEADERS_HASH" ]; then
     rm -rf -- "$root/host-gcc/$target/libstdc++-v3"
 fi
 make -C "$root/host-gcc" -j"$jobs" all-target-libstdc++-v3
 make -C "$root/host-gcc" install-target-libstdc++-v3
-printf '%s\n' "$SDK_RUNTIME_HASH" > "$hash_file"
+printf '%s\n' "$SDK_HEADERS_HASH" > "$hash_file"
 
 echo '[sdk 4/8] target GMP, MPFR, MPC'
 SDK_CROSS_HASH=$(sha256sum "$host/bin/$target-gcc" \
