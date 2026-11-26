@@ -370,7 +370,9 @@ static int ext2_delete(struct inode *inode)
         /* The VFS name is gone. Keep the disk inode allocated until it no
          * longer refers to blocks; a failed write leaves an orphan for fsck. */
         ei->i_links_count = 0;
-        if (ext2_shrink_to_direct(inode, 0) < 0) {
+        /* A fast symlink stores text in i_block, not block numbers. */
+        if (!(S_ISLNK(inode->mode) && ei->i_blocks == 0) &&
+            ext2_shrink_to_direct(inode, 0) < 0) {
             ret = -1;
         } else {
             ext2_inode_t cleared = {0};
@@ -637,12 +639,14 @@ static int ext2_symlink(struct inode *dir, struct dentry *dentry,
     if (!dir || !dentry || !target || !target[0])
         return OS_ERR_INVALID;
     size_t length = strlen(target);
-    if (length > 60)
-        return OS_ERR_TOO_LARGE;
     if (strlen(dentry->name) > MAX_NAME)
         return OS_ERR_TOO_LARGE;
 
     struct super_block *sb = dir->sb;
+    ext2_fs_info_t *fsi = sb->private_data;
+    uint32_t block_size = fsi->block_size;
+    if (length > (size_t)EXT2_NDIR_BLOCKS * block_size)
+        return OS_ERR_TOO_LARGE;
     int allocated_ino = ext2_alloc_inode(sb);
     if (allocated_ino < 0)
         return allocated_ino;
@@ -657,24 +661,68 @@ static int ext2_symlink(struct inode *dir, struct dentry *dentry,
     ei.i_atime = ei.i_ctime = ei.i_mtime = (uint32_t)get_time();
     ei.i_links_count = 1;
     ei.i_blocks = 0;
-    memcpy(ei.i_block, target, length);
+    if (length <= sizeof(ei.i_block)) {
+        memcpy(ei.i_block, target, length);
+    } else {
+        uint8_t *block = kmalloc(block_size);
+        if (!block) {
+            ext2_free_inode(sb, ino);
+            return OS_ERR_NO_MEMORY;
+        }
+        uint32_t count = (length + block_size - 1) / block_size;
+        int failure = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            int allocated = ext2_alloc_block(sb);
+            if (allocated < 0) {
+                failure = allocated;
+                break;
+            }
+            ei.i_block[i] = (uint32_t)allocated;
+            ei.i_blocks += block_size / 512;
+            size_t offset = (size_t)i * block_size;
+            size_t chunk = length - offset;
+            if (chunk > block_size) chunk = block_size;
+            memset(block, 0, block_size);
+            memcpy(block, target + offset, chunk);
+            if (ext2_rw_block(sb, ei.i_block[i], block, false) < 0) {
+                failure = OS_ERR_IO;
+                break;
+            }
+        }
+        kfree(block);
+        if (failure < 0) {
+            for (uint32_t i = 0; i < count; i++)
+                if (ei.i_block[i]) ext2_free_block(sb, ei.i_block[i]);
+            ext2_free_inode(sb, ino);
+            return failure;
+        }
+    }
 
     int written = ext2_write_inode(sb, ino, &ei);
     if (written < 0) {
+        if (ei.i_blocks)
+            for (uint32_t i = 0; i < EXT2_NDIR_BLOCKS; i++)
+                if (ei.i_block[i]) ext2_free_block(sb, ei.i_block[i]);
         ext2_free_inode(sb, ino);
         return written;
     }
 
     inode_t *inode = ext2_create_VFS_inode(sb, &ei, ino);
     if (!inode) {
+        if (ei.i_blocks)
+            for (uint32_t i = 0; i < EXT2_NDIR_BLOCKS; i++)
+                if (ei.i_block[i]) ext2_free_block(sb, ei.i_block[i]);
         ext2_free_inode(sb, ino);
         return OS_ERR_NO_MEMORY;
     }
 
     int added = ext2_dir_add_entry(dir, dentry->name, ino, EXT2_FT_SYMLINK);
     if (added < 0) {
-        ext2_free_inode(sb, ino);
         inode_put(inode);
+        if (ei.i_blocks)
+            for (uint32_t i = 0; i < EXT2_NDIR_BLOCKS; i++)
+                if (ei.i_block[i]) ext2_free_block(sb, ei.i_block[i]);
+        ext2_free_inode(sb, ino);
         return added;
     }
     dentry->inode = inode;
@@ -690,14 +738,34 @@ static ssize_t ext2_readlink(struct inode *inode, char *buf, size_t size)
     if (!inode || !buf || (inode->mode & S_IFMT) != S_IFLNK)
         return OS_ERR_INVALID;
     struct ext2_inode *ei = inode->private_data;
-    if (!ei || ei->i_blocks != 0)
-        return OS_ERR_UNSUPPORTED;
+    if (!ei)
+        return OS_ERR_BAD_FORMAT;
     size_t length = ei->i_size;
-    if (length > 60)
+    ext2_fs_info_t *fsi = inode->sb->private_data;
+    uint32_t block_size = fsi->block_size;
+    if (length > (size_t)EXT2_NDIR_BLOCKS * block_size ||
+        (ei->i_blocks == 0 && length > sizeof(ei->i_block)))
         return OS_ERR_BAD_FORMAT;
     if (length > size)
         length = size;
-    memcpy(buf, ei->i_block, length);
+    if (ei->i_blocks == 0) {
+        memcpy(buf, ei->i_block, length);
+    } else {
+        uint8_t *block = kmalloc(block_size);
+        if (!block) return OS_ERR_NO_MEMORY;
+        for (size_t offset = 0; offset < length; offset += block_size) {
+            uint32_t index = offset / block_size;
+            if (!ei->i_block[index] ||
+                ext2_rw_block(inode->sb, ei->i_block[index], block, true) < 0) {
+                kfree(block);
+                return OS_ERR_IO;
+            }
+            size_t chunk = length - offset;
+            if (chunk > block_size) chunk = block_size;
+            memcpy(buf + offset, block, chunk);
+        }
+        kfree(block);
+    }
     return (ssize_t)length;
 }
 
