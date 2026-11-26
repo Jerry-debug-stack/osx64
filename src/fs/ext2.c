@@ -8,6 +8,8 @@
 #include "lib/timer.h"
 
 #define NOATIME
+#define EXT2_READ_WINDOW_BYTES (32U * 1024U)
+#define EXT2_READ_WINDOW_BLOCKS (EXT2_READ_WINDOW_BYTES / EXT2_DEFAULT_BLOCK_SIZE)
 
 static int ext2_create(struct inode *dir, struct dentry *dentry, int mode);
 static int ext2_delete(struct inode *dir);
@@ -50,6 +52,9 @@ static int ext2_dir_remove_entry(struct inode *dir, const char *name,
                                  uint32_t ino, uint8_t *removed_type);
 static inode_t *ext2_iget(struct super_block *sb, uint32_t ino, int *error);
 static int ext2_bmap(struct inode *inode, uint32_t logical_block);
+static int ext2_bmap_range(struct inode *inode, uint32_t logical_block,
+                           uint32_t count, uint32_t *blocks,
+                           uint32_t *ind_buf, uint32_t *dind_buf);
 static inode_t *ext2_create_VFS_inode(struct super_block *sb, struct ext2_inode *ei,uint64_t ino);
 static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_inode *ei);
 static int ext2_rw_block(struct super_block *sb, uint32_t block_no, void *buf,bool read);
@@ -1444,7 +1449,8 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
 }
 
 
-static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t *ppos)
+static ssize_t ext2_read_single(struct file *file, char __user *buf,
+                                size_t len, loff_t *ppos)
 {
     inode_t *inode = file->inode;
     ext2_fs_info_t *fsi = inode->sb->private_data;
@@ -1516,6 +1522,109 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t
         ret += to_read;
     }
 
+    *ppos = pos;
+    return ret;
+}
+
+/* Map one bounded read window before issuing any data I/O. Within the window,
+ * adjacent physical blocks can share a partition read and an AHCI command. */
+static ssize_t ext2_read(struct file *file, char __user *buf, size_t len,
+                         loff_t *ppos)
+{
+    inode_t *inode = file->inode;
+    ext2_fs_info_t *fsi = inode->sb->private_data;
+    uint32_t block_size = fsi->block_size;
+    if (block_size < EXT2_DEFAULT_BLOCK_SIZE ||
+        block_size > EXT2_READ_WINDOW_BYTES / 2 ||
+        EXT2_READ_WINDOW_BYTES % block_size || len < block_size * 2)
+        return ext2_read_single(file, buf, len, ppos);
+
+    loff_t pos = *ppos;
+    if (pos < 0) return OS_ERR_INVALID;
+    if ((uint64_t)pos >= inode->size) return 0;
+    size_t remaining = len;
+    if (remaining > inode->size - (uint64_t)pos)
+        remaining = inode->size - (uint64_t)pos;
+    if (remaining < block_size * 2)
+        return ext2_read_single(file, buf, len, ppos);
+    block_device_t *dev = &inode->sb->part->device;
+    if (!dev->read || !dev->block_size || block_size < dev->block_size ||
+        block_size % dev->block_size)
+        return ext2_read_single(file, buf, len, ppos);
+
+    uint32_t first_offset = (uint32_t)(pos % block_size);
+    size_t wanted = remaining + first_offset;
+    if (wanted > EXT2_READ_WINDOW_BYTES) wanted = EXT2_READ_WINDOW_BYTES;
+    uint32_t window_bytes = (uint32_t)((wanted + block_size - 1) /
+                                       block_size) * block_size;
+    uint32_t data_pages = (window_bytes + 4095) / 4096;
+    uint64_t data_phy = alloc_n_pages_4k(data_pages);
+    if (!data_phy) return ext2_read_single(file, buf, len, ppos);
+    uint8_t *data = easy_phy2linear(data_phy);
+    uint32_t *ind_buf = kmalloc(block_size);
+    uint32_t *dind_buf = kmalloc(block_size);
+    if (!ind_buf || !dind_buf) {
+        if (ind_buf) kfree(ind_buf);
+        if (dind_buf) kfree(dind_buf);
+        free_n_pages_4k(data_pages, data_phy);
+        return ext2_read_single(file, buf, len, ppos);
+    }
+
+#ifndef NOATIME
+    ext2_inode_t *inode_ei = inode->private_data;
+    inode_ei->i_atime = (uint32_t)get_time();
+    ext2_write_inode(inode->sb, inode->ino, inode_ei);
+#endif
+
+    uint32_t sectors_per_block = block_size / dev->block_size;
+    ssize_t ret = 0;
+    while (remaining) {
+        uint32_t offset = (uint32_t)(pos % block_size);
+        size_t take = remaining;
+        if (take > window_bytes - offset)
+            take = window_bytes - offset;
+        uint32_t nblocks = (uint32_t)((offset + take + block_size - 1) /
+                                       block_size);
+        uint32_t blocks[EXT2_READ_WINDOW_BLOCKS];
+        int mapped = ext2_bmap_range(inode, (uint32_t)(pos / block_size),
+                                     nblocks, blocks, ind_buf, dind_buf);
+        if (mapped < 0) {
+            if (!ret) ret = mapped;
+            break;
+        }
+        int io_error = 0;
+        for (uint32_t i = 0; i < nblocks;) {
+            uint32_t run = 1;
+            if (!blocks[i]) {
+                memset(data + i * block_size, 0, block_size);
+            } else {
+                while (i + run < nblocks && blocks[i + run] &&
+                       blocks[i + run] == blocks[i + run - 1] + 1)
+                    run++;
+                io_error = dev->read(dev,
+                                     (uint64_t)blocks[i] * sectors_per_block,
+                                     run * sectors_per_block,
+                                     data + i * block_size);
+                if (io_error < 0) break;
+            }
+            i += run;
+        }
+        if (io_error < 0) {
+            if (!ret) ret = OS_ERR_IO;
+            break;
+        }
+        if (copy_to_user(buf, data + offset, take) != 0) {
+            if (!ret) ret = OS_ERR_BAD_ADDRESS;
+            break;
+        }
+        pos += take;
+        buf += take;
+        remaining -= take;
+        ret += take;
+    }
+    kfree(dind_buf);
+    kfree(ind_buf);
+    free_n_pages_4k(data_pages, data_phy);
     *ppos = pos;
     return ret;
 }
@@ -2684,6 +2793,62 @@ static int ext2_bmap(struct inode *inode, uint32_t logical_block)
     // 这里省略三级间接，因为小文件系统可能用不到
 
     return OS_ERR_TOO_LARGE;  // 超出范围
+}
+
+static int ext2_bmap_range(struct inode *inode, uint32_t logical_block,
+                           uint32_t count, uint32_t *blocks,
+                           uint32_t *ind_buf, uint32_t *dind_buf)
+{
+    ext2_fs_info_t *fsi = inode->sb->private_data;
+    ext2_inode_t *ei = inode->private_data;
+    uint32_t per_block = fsi->block_size / sizeof(uint32_t);
+    uint64_t logical = logical_block;
+    while (count) {
+        uint32_t take;
+        if (logical < EXT2_NDIR_BLOCKS) {
+            take = EXT2_NDIR_BLOCKS - logical;
+            if (take > count) take = count;
+            memcpy(blocks, &ei->i_block[logical], take * sizeof(*blocks));
+        } else if (logical < EXT2_NDIR_BLOCKS + per_block) {
+            uint32_t index = logical - EXT2_NDIR_BLOCKS;
+            take = per_block - index;
+            if (take > count) take = count;
+            if (!ei->i_block[EXT2_IND_BLOCK]) {
+                memset(blocks, 0, take * sizeof(*blocks));
+            } else {
+                if (ext2_rw_block(inode->sb, ei->i_block[EXT2_IND_BLOCK],
+                                  ind_buf, true) < 0) return OS_ERR_IO;
+                memcpy(blocks, ind_buf + index, take * sizeof(*blocks));
+            }
+        } else if (logical < EXT2_NDIR_BLOCKS + per_block +
+                             (uint64_t)per_block * per_block) {
+            uint64_t offset = logical - EXT2_NDIR_BLOCKS - per_block;
+            uint32_t top = (uint32_t)(offset / per_block);
+            uint32_t index = (uint32_t)(offset % per_block);
+            take = per_block - index;
+            if (take > count) take = count;
+            if (!ei->i_block[EXT2_DIND_BLOCK]) {
+                memset(blocks, 0, take * sizeof(*blocks));
+            } else {
+                if (ext2_rw_block(inode->sb, ei->i_block[EXT2_DIND_BLOCK],
+                                  dind_buf, true) < 0) return OS_ERR_IO;
+                uint32_t child = dind_buf[top];
+                if (!child) {
+                    memset(blocks, 0, take * sizeof(*blocks));
+                } else {
+                    if (ext2_rw_block(inode->sb, child, ind_buf, true) < 0)
+                        return OS_ERR_IO;
+                    memcpy(blocks, ind_buf + index, take * sizeof(*blocks));
+                }
+            }
+        } else {
+            return OS_ERR_TOO_LARGE;
+        }
+        logical += take;
+        blocks += take;
+        count -= take;
+    }
+    return 0;
 }
 
 static inode_t *ext2_create_VFS_inode(struct super_block *sb, struct ext2_inode *ei,uint64_t ino)

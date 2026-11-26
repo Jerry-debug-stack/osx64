@@ -25,6 +25,8 @@ typedef struct block_cache_stats {
     uint64_t dirty_bytes;
     uint64_t hits;
     uint64_t misses;
+    uint64_t read_fill_blocks;
+    uint64_t read_fill_commands;
     uint64_t writeback_blocks;
     uint64_t writeback_commands;
     uint64_t writeback_errors;
