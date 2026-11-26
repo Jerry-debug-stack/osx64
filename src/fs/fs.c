@@ -2632,8 +2632,12 @@ static int sys_link_start(dentry_t *old_start, dentry_t *new_start,
 
     /* The backend has created the directory entry and updated its own link
      * count.  Publish the new dentry and the VFS link count only now. */
+    new_dentry->in_mnt = parent->in_mnt;
     dentry_set_parent(parent, new_dentry);
     atomic_inc(&old_dentry->inode->link_count);
+    /* The namespace keeps a zero-reference dentry in its cache.  Retaining
+     * the creation reference would also pin its parent after unlink. */
+    dentry_put(new_dentry);
     ret = 0;
 
 out:
@@ -2748,7 +2752,11 @@ static int sys_symlink_start(dentry_t *start, const char *target,
         dentry_delete(new_dentry);
         goto out;
     }
+    new_dentry->in_mnt = parent->in_mnt;
     dentry_set_parent(parent, new_dentry);
+    /* Match mkdir/mknod: the new name is cached, not permanently referenced
+     * by its creator.  Otherwise unlink leaves its parent busy forever. */
+    dentry_put(new_dentry);
     ret = 0;
 
 out:
