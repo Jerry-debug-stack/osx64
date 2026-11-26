@@ -8919,3 +8919,18 @@
 +#define DT_LNK     7
 +
 +#endif
+--- a/newlib/libc/posix/engine.c
++++ b/newlib/libc/posix/engine.c
+@@ -186,2 +186,2 @@
+-				while (dp < stop && charjump[(unsigned char) *dp])
+-					dp += charjump[(unsigned char) *dp];
++				while (dp < stop && charjump[(char) *dp])
++					dp += charjump[(char) *dp];
+@@ -203 +203 @@
+-				cj = charjump[(unsigned char) *dp];
++				cj = charjump[(char) *dp];
+--- a/newlib/libc/posix/regcomp.c
++++ b/newlib/libc/posix/regcomp.c
+@@ -1989 +1989 @@
+-		g->charjump[(unsigned char) g->must[mindex]] = g->mlen - mindex - 1;
++		g->charjump[(char) g->must[mindex]] = g->mlen - mindex - 1;
