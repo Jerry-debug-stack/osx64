@@ -153,8 +153,11 @@ configure_component gcc "$src/gcc-16.2.0" \
     --disable-libstdcxx-time --disable-libstdcxx-pch \
     --disable-tls --disable-lto --disable-plugin --disable-multilib \
     --disable-libgloss --without-isl --without-zstd
-make -C "$root/gcc" -j"$jobs" all-gcc all-target-libgcc \
-    all-target-libstdc++-v3
+make -C "$root/gcc" -j"$jobs" all-gcc all-target-libgcc
+# libstdc++ configure performs link tests with the just-built xgcc.  Give
+# that compiler the osx64 startup objects and newlib syscall wrappers now.
+sh "$self/install-specs.sh" "$root/gcc/gcc/xgcc" "$root/gcc/gcc/specs"
+make -C "$root/gcc" -j"$jobs" all-target-libstdc++-v3
 make -C "$root/gcc" DESTDIR="$dest" install-gcc \
     install-target-libgcc install-target-libstdc++-v3
 
