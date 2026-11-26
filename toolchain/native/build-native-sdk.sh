@@ -52,7 +52,7 @@ echo '[target-sdk 1/6] newlib and startup objects'
 OSX_NATIVE_BUILD=1 NEWLIB_JOBS="$jobs" make -C "$repo" sdk-runtime
 rm -rf -- "$sysroot/usr/include"
 mkdir -p "$sysroot/usr/include" "$sysroot/usr/lib"
-cp -a "$repo/target/sysroot/newlib/include/." "$sysroot/usr/include/"
+cp -R "$repo/target/sysroot/newlib/include/." "$sysroot/usr/include/"
 for header in $(cd "$repo/usr/newlib/include" && find . -type f); do
     if ! grep -q '#include_next' "$repo/usr/newlib/include/$header"; then
         mkdir -p "$sysroot/usr/include/$(dirname "$header")"
@@ -163,8 +163,8 @@ make -C "$root/gcc" DESTDIR="$dest" install-gcc \
 
 echo '[target-sdk 5/6] package runtime'
 mkdir -p "$stage/sysroot/usr" "$stage/include/osx64"
-cp -a "$sysroot/usr/." "$stage/sysroot/usr/"
-cp -a "$repo/usr/newlib/include/." "$stage/include/osx64/"
+cp -R "$sysroot/usr/." "$stage/sysroot/usr/"
+cp -R "$repo/usr/newlib/include/." "$stage/include/osx64/"
 cp "$deps/lib/libgmp.a" "$deps/lib/libmpfr.a" "$deps/lib/libmpc.a" \
     "$stage/sysroot/usr/lib/"
 for library in libstdc++.a libsupc++.a; do
@@ -206,7 +206,7 @@ done
 mkdir -p "$(dirname "$release")"
 candidate="$release.tmp.$$"
 rm -rf -- "$candidate"
-cp -a "$stage" "$candidate"
+mv -- "$stage" "$candidate"
 rm -rf -- "$release"
 mv -- "$candidate" "$release"
 printf '%s\n' "$input_key" > "$published_key.tmp.$$"
