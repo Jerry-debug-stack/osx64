@@ -1,6 +1,22 @@
+diff --git a/gcc/config/i386/i386.h b/gcc/config/i386/i386.h
+index fc3d8b3..8190e66 100644
+--- a/gcc/config/i386/i386.h
++++ b/gcc/config/i386/i386.h
+@@ -37,6 +37,9 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+    ADDR_BEG, ADDR_END, PRINT_IREG, PRINT_SCALE, PRINT_B_I_S, and many
+    that start with ASM_ or end in ASM_OP.  */
+ 
++/* tm.h reaches this header in libgcc before other GCC headers define bool.  */
++#include <stdbool.h>
++
+ /* Redefines for option macros.  */
+ 
+ #define TARGET_CMPXCHG16B	TARGET_CX16
+diff --git a/libiberty/clock.c b/libiberty/clock.c
+index 9e425e8..e813ca4 100644
 --- a/libiberty/clock.c
 +++ b/libiberty/clock.c
-@@ -66,7 +66,7 @@
+@@ -66,7 +66,7 @@ number of seconds used.
  
  /* FIXME: should be able to declare as clock_t. */
  
