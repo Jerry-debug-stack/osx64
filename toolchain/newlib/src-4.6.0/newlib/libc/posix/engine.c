@@ -183,8 +183,8 @@ matcher(
 			pp = mustlast;
 			for (dp = start+g->mlen-1; dp < stop;) {
 				/* Fast skip non-matches */
-				while (dp < stop && charjump[(unsigned char) *dp])
-					dp += charjump[(unsigned char) *dp];
+				while (dp < stop && charjump[(char) *dp])
+					dp += charjump[(char) *dp];
 
 				if (dp >= stop)
 					break;
@@ -200,7 +200,7 @@ matcher(
 
 				/* Jump to next possible match */
 				mj = matchjump[pp - mustfirst];
-				cj = charjump[(unsigned char) *dp];
+				cj = charjump[(char) *dp];
 				dp += (cj < mj ? mj : cj);
 				pp = mustlast;
 			}
