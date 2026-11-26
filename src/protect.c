@@ -358,6 +358,12 @@ void exception_handler(exception_frame_t *frame)
                 sizeof(diagnostic), current->name, interrupt_num,
                 fault_address, error_no, rip, cs, rsp);
             uart_write_emergency(diagnostic, written);
+            written = sprintf(diagnostic,
+                "[SIGREG] rax=%#lx rbx=%#lx rcx=%#lx rdx=%#lx rbp=%#lx r12=%#lx r13=%#lx r14=%#lx r15=%#lx brk=%#lx\n",
+                sizeof(diagnostic), frame->rax, frame->rbx, frame->rcx,
+                frame->rdx, frame->rbp, frame->r12, frame->r13,
+                frame->r14, frame->r15, current->user_brk);
+            uart_write_emergency(diagnostic, written);
             registers_t regs = exception_registers(frame);
             signal_dispatch_synchronous(&regs, signum);
             store_exception_registers(frame, &regs);
