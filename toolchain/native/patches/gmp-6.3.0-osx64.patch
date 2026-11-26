@@ -1,0 +1,32 @@
+diff --git a/configure b/configure
+index 7910aa0..bae4758 100755
+--- a/configure
++++ b/configure
+@@ -8742,6 +8742,11 @@ echo "define_not_for_expansion(\`HAVE_ABI_$ABI_nodots')" >> $gmp_tmpconfigm4p
+   test -n "$tmp" || eval tmp=\"\$cyclecounter_size$abi2\"
+   cyclecounter_size="$tmp"
+ 
++  # The optional speed cycle counter is assembly too.  A generic-C build
++  # must not require m4 merely to configure the tuning helper.
++  if test "$enable_assembly" = no; then
++    SPEED_CYCLECOUNTER_OBJ=
++  fi
+   if test -n "$SPEED_CYCLECOUNTER_OBJ"; then
+ 
+ cat >>confdefs.h <<_ACEOF
+diff --git a/configure.ac b/configure.ac
+index 082077b..b763d04 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2484,6 +2484,11 @@ if test $found_compiler = yes; then
+   test -n "$tmp" || eval tmp=\"\$cyclecounter_size$abi2\"
+   cyclecounter_size="$tmp"
+ 
++  # The optional speed cycle counter is assembly too.  A generic-C build
++  # must not require m4 merely to configure the tuning helper.
++  if test "$enable_assembly" = no; then
++    SPEED_CYCLECOUNTER_OBJ=
++  fi
+   if test -n "$SPEED_CYCLECOUNTER_OBJ"; then
+     AC_DEFINE_UNQUOTED(HAVE_SPEED_CYCLECOUNTER, $cyclecounter_size,
+     [Tune directory speed_cyclecounter, undef=none, 1=32bits, 2=64bits)])
