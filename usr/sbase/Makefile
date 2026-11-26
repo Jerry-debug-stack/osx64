@@ -67,6 +67,7 @@ $(eval $(call newlib_program,touch,usr/sbase/vendor/touch.c,os/bin/touch,sbase,$
 $(eval $(call newlib_program,ls,usr/sbase/vendor/ls.c,os/bin/ls,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,find,usr/sbase/vendor/find.c,os/bin/find,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,grep,usr/sbase/vendor/grep.c,os/bin/grep,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
+$(eval $(call package_file,usr/sbase/egrep.sh,os/bin/egrep,sbase))
 $(eval $(call newlib_program,sed,usr/sbase/vendor/sed.c,os/bin/sed,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,du,usr/sbase/vendor/du.c,os/bin/du,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
 $(eval $(call newlib_program,whoami,usr/sbase/vendor/whoami.c,os/bin/whoami,sbase,$(SBASE_INCLUDE),$(SBASE_LIB)))
