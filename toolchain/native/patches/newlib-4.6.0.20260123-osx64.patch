@@ -8931,6 +8931,9 @@
 +				cj = charjump[(char) *dp];
 --- a/newlib/libc/posix/regcomp.c
 +++ b/newlib/libc/posix/regcomp.c
+@@ -280 +280 @@
+-			free(g->charjump);
++			free(&g->charjump[CHAR_MIN]);
 @@ -1989 +1989 @@
 -		g->charjump[(unsigned char) g->must[mindex]] = g->mlen - mindex - 1;
 +		g->charjump[(char) g->must[mindex]] = g->mlen - mindex - 1;
