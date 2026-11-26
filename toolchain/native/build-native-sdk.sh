@@ -158,6 +158,10 @@ make -C "$root/gcc" -j"$jobs" all-gcc all-target-libgcc
 # that compiler the osx64 startup objects and newlib syscall wrappers now.
 sh "$self/install-specs.sh" "$root/gcc/gcc/xgcc" "$root/gcc/gcc/specs"
 make -C "$root/gcc" -j"$jobs" all-target-libstdc++-v3
+# GCC's unstripped cc1/cc1plus are hundreds of MiB each.  Strip their
+# debug sections before install so the target filesystem never copies the
+# large temporary images into the release tree.
+"$seed/bin/strip" --strip-debug "$root/gcc/gcc/cc1" "$root/gcc/gcc/cc1plus"
 make -C "$root/gcc" DESTDIR="$dest" install-gcc \
     install-target-libgcc install-target-libstdc++-v3
 
