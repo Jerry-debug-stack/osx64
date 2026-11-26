@@ -13,7 +13,9 @@ case $jobs in *[!0-9]*|'') echo 'NEWLIB_JOBS must be positive' >&2; exit 2;; esa
 [ "$jobs" -gt 0 ] || { echo 'NEWLIB_JOBS must be positive' >&2; exit 2; }
 build_args=
 if [ "${OSX_NATIVE_BUILD:-0}" = 1 ]; then
-    build_args='--build=x86_64-elf --host=x86_64-elf'
+    # The top-level configure omits target-newlib for a native host/target
+    # unless --with-newlib explicitly removes it from skipdirs.
+    build_args='--build=x86_64-elf --host=x86_64-elf --with-newlib'
 fi
 
 if [ ! -f "$SRC/configure" ]; then
@@ -56,15 +58,24 @@ if ! config_state_current "$BUILD_DIR"; then
     config_state_save "$BUILD_DIR"
 fi
 cd "$BUILD_DIR"
+if ! grep -q '^TARGET_CONFIGDIRS = .*newlib' Makefile; then
+    echo 'newlib configure did not enable target-newlib' >&2
+    exit 1
+fi
 make -j"$jobs" all-target-newlib
 make install-target-newlib
+TARGET_PREFIX="$PREFIX/x86_64-elf"
+if [ ! -f "$TARGET_PREFIX/include/sys/cdefs.h" ] ||
+   [ ! -f "$TARGET_PREFIX/lib/libc.a" ]; then
+    echo 'newlib install did not produce its headers and libc.a' >&2
+    exit 1
+fi
 
 # The pruned target tree does not enable all of libc/posix: its directory and
 # process wrappers overlap the osx64 target. Compile only the upstream pattern
 # matching implementation into the installed target archive.
 POSIX_BUILD="$BUILD_DIR/osx64-posix"
 POSIX_SRC="$SRC/newlib/libc/posix"
-TARGET_PREFIX="$PREFIX/x86_64-elf"
 mkdir -p "$POSIX_BUILD"
 GCC_INCLUDE=$(gcc -print-file-name=include)
 # newlib hides lstat() for targets other than Cygwin/RTEMS.  osx64 has it
