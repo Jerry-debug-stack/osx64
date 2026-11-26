@@ -1488,7 +1488,7 @@ long sysconf(int name)
     case _SC_CLK_TCK: return 5000;
     case _SC_OPEN_MAX: return 64;
     case _SC_PAGESIZE: return 4096;
-    case _SC_ARG_MAX: return EXEC_ARG_BYTES_LIMIT;
+    case _SC_ARG_MAX: return EXEC_ARG_PUBLIC_MAX;
     case _SC_CHILD_MAX: return 256;
     case _SC_NGROUPS_MAX: return 0;
     case _SC_STREAM_MAX: return 64;
@@ -1741,32 +1741,35 @@ int execvp(const char *file, char *const argv[])
     const char *path = getenv("PATH");
     if (!path)
         path = "/bin:/usr/bin:/usr/local/bin";
-    while (*path) {
+    int saw_eacces = 0;
+    for (;;) {
         const char *end = strchr(path, ':');
         size_t len = end ? (size_t)(end - path) : strlen(path);
-        if (len == 0)
-            len = 1, path = ".";
         char candidate[PATH_MAX];
         if (len + strlen(file) + 2 >= sizeof(candidate)) {
-            path = end ? end + 1 : path + len;
+            if (!end)
+                break;
+            path = end + 1;
             continue;
         }
-        if (len == 1 && path[0] == '.') {
+        if (len == 0) {
             snprintf(candidate, sizeof(candidate), "./%s", file);
         } else {
             memcpy(candidate, path, len);
             candidate[len] = '/';
             strcpy(candidate + len + 1, file);
         }
-        __os_sys_execve(candidate, argv, environ);
+        execve(candidate, argv, environ);
         int err = errno;
-        if (err != ENOENT && err != ENOTDIR) {
-            set_errno(err);
+        if (err == EACCES)
+            saw_eacces = 1;
+        else if (err != ENOENT && err != ENOTDIR)
             return -1;
-        }
-        path = end ? end + 1 : path + len;
+        if (!end)
+            break;
+        path = end + 1;
     }
-    set_errno(ENOENT);
+    set_errno(saw_eacces ? EACCES : ENOENT);
     return -1;
 }
 pid_t wait(int *status)

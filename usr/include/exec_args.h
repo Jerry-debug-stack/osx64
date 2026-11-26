@@ -7,5 +7,8 @@
 #define EXEC_ARG_BYTES_LIMIT 61440
 #define EXEC_ARG_AREA_SIZE   65536
 #define EXEC_ARG_ALIGNMENT   8U
+/* sysconf(_SC_ARG_MAX) leaves room for pointer terminators, alignment and
+ * callers that batch arguments before accounting for the next entry. */
+#define EXEC_ARG_PUBLIC_MAX  (EXEC_ARG_BYTES_LIMIT - 4096)
 
 #endif
