@@ -22,7 +22,12 @@ make target-source-bundle
 
 ## 目标机编译
 
-将源码包复制或挂载到目标机后，在持久盘上解开。下面的 `SOURCE_TAR` 应指向实际 U 盘或已复制文件，不要写死设备编号：
+将装有源码包的 U 盘挂载到目标机后，直接从 U 盘上的 tar 顺序读取，
+把文件解到内置盘。不要先将整个 tar 复制到 `/root`：当前 ext2
+实现尚无三级间接块；如果 SYSTEM 使用 1 KiB 文件系统块，单文件
+最多 67,383,296 字节，大源码包会在此处报 `Value too large for
+defined data type`。下面的 `SOURCE_TAR` 应指向实际 U 盘文件，
+不要写死设备编号：
 
 ```sh
 SOURCE_TAR=/path/to/osx64-target-sources.tar
