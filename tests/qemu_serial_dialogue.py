@@ -31,7 +31,7 @@ def digest(path):
 
 def parse_step(value):
     expected, separator, line = value.partition("::")
-    if not separator or not expected or "\n" in line:
+    if not separator or not expected:
         raise argparse.ArgumentTypeError("step must be EXPECTED::LINE")
     return expected, line
 
@@ -106,14 +106,20 @@ def main():
                         help="pause between serial input bytes for slow guest line editors")
     parser.add_argument("--verify-echo", action="store_true",
                         help="wait for guest echo before sending each byte")
+    parser.add_argument("--burst", action="store_true",
+                        help="send each step's whole input at once; LINE may contain newlines")
+    parser.add_argument("--burst-bps", type=int, default=0,
+                        help="pace --burst input in 16-byte chunks at this serial bit rate")
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--keep-overlays", action="store_true",
                         help="retain disposable disks for inspecting or resuming a long build")
     parser.add_argument("--step", action="append", type=parse_step, required=True)
     parser.add_argument("--reject", action="append", default=[])
     args = parser.parse_args()
-    if args.cpus < 1 or args.memory_mib < 256 or args.timeout <= 0 or args.char_delay < 0:
+    if args.cpus < 1 or args.memory_mib < 256 or args.timeout <= 0 or args.char_delay < 0 or args.burst_bps < 0:
         parser.error("cpus and timeout must be positive, memory-mib >= 256, and char-delay nonnegative")
+    if args.burst_bps and not args.burst:
+        parser.error("--burst-bps requires --burst")
     if args.extra_drive_physical_block_size and not args.extra_drive:
         parser.error("--extra-drive-physical-block-size requires --extra-drive")
 
@@ -174,7 +180,16 @@ def main():
                     cursor = (match.end() if expected == "@prompt" else cursor + match.end())
                     step_index += 1
                     if line:
-                        if args.verify_echo:
+                        if args.burst:
+                            payload = (line + "\n").encode()
+                            step = 16 if args.burst_bps else len(payload)
+                            for pos in range(0, len(payload), step):
+                                part = payload[pos:pos + step]
+                                process.stdin.write(part)
+                                process.stdin.flush()
+                                if args.burst_bps:
+                                    time.sleep(len(part) * 10 / args.burst_bps)
+                        elif args.verify_echo:
                             if not send_verified(process, log, output, cursor, line,
                                                  args.char_delay, args.timeout):
                                 status = f"incomplete serial echo at step {step_index}"

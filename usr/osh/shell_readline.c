@@ -114,6 +114,7 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
         ssize_t count = read(fd, (char *)&c, 1);
         if (count != 1) {
             result = count == 0 ? INPUT_LINE_EOF :
+                     count == OS_ERR_TRUNCATED ? INPUT_LINE_TTY_OVERFLOW :
                      count == OS_ERR_INTERRUPTED ? INPUT_LINE_INTERRUPTED :
                      INPUT_LINE_ERROR;
             break;

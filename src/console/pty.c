@@ -71,7 +71,7 @@ static void ldisc_init(struct line_discipline *ld)
     ldisc_default_settings(ld);
 }
 
-/* ldisc.lock held; detach lines before changing input mode or reusing a PTY. */
+/* ldisc.lock held; detach queued input when reusing a PTY or reporting loss. */
 static size_t ldisc_flush_input(pty_pair_t *pair,
                                 char *retired[LINE_QUEUE_SIZE])
 {
@@ -91,6 +91,8 @@ static size_t ldisc_flush_input(pty_pair_t *pair,
     ld->input_epoch++;
     ld->line_pos = 0;
     ld->line_overflow = false;
+    ld->raw_overflow = false;
+    ld->queue_overflow = false;
     pair->m2s_head = pair->m2s_tail = 0;
     return count;
 }
@@ -174,6 +176,7 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             if (!(ld->termios.c_lflag & NOFLSH)) {
                 ld->line_pos = 0;
                 ld->line_overflow = false;
+                ld->raw_overflow = false;
                 ld->literal_next = false;
                 pair->m2s_head = pair->m2s_tail = 0;
             }
@@ -187,16 +190,30 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
             new_lines = true;
             continue;
         }
-        if (!(ld->termios.c_lflag & ICANON)) {
-            uint32_t next = (pair->m2s_head + 1) % PTY_BUFSIZE;
-            if (next != pair->m2s_tail) {
+        if (ld->raw_overflow || ld->queue_overflow)
+            continue;
+        /* Preserve arrival order across osh's raw/canonical toggles.  Input
+         * already queued under one mode stays in that mode until drained;
+         * otherwise a later canonical line could overtake raw bytes. */
+        bool canonical = (ld->termios.c_lflag & ICANON) != 0;
+        if (pair->m2s_head != pair->m2s_tail)
+            canonical = false;
+        else if (ld->completed_head != ld->completed_tail || ld->line_pos ||
+                 ld->line_overflow)
+            canonical = true;
+        if (!canonical) {
+            uint32_t next = (pair->m2s_head + 1) % PTY_INPUT_BUFSIZE;
+            if (!ld->raw_overflow && next != pair->m2s_tail) {
                 pair->m2s_buf[pair->m2s_head] = c;
                 pair->m2s_head = next;
                 new_lines = true;
                 if (ld->termios.c_lflag & ECHO)
                     ldisc_echo(pair, &c, 1);
+            } else {
+                /* Never let a truncated command execute as though complete. */
+                ld->raw_overflow = true;
+                new_lines = true;
             }
-            /* The bounded raw queue drops input after it fills. */
             continue;
         }
         bool eof = ld->termios.c_cc[VEOF] &&
@@ -261,8 +278,14 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
                         ld->completed_offsets[ld->completed_head] = 0;
                         ld->completed_head = (ld->completed_head + 1) % LINE_QUEUE_SIZE;
                         new_lines = true;
+                    } else {
+                        ld->queue_overflow = true;
+                        new_lines = true;
                     }
                 }
+            } else {
+                ld->queue_overflow = true;
+                new_lines = true;
             }
         } else if (ld->line_overflow) {
             /* Discard the entire line after its first excess byte. */
@@ -542,12 +565,19 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
             spin_unlock(&ld->lock);
             return OS_ERR_INTERRUPTED;
         }
-        if (!(ld->termios.c_lflag & ICANON) &&
-            pair->m2s_head != pair->m2s_tail) {
+        if (ld->raw_overflow || ld->queue_overflow) {
+            char *retired[LINE_QUEUE_SIZE];
+            size_t retired_count = ldisc_flush_input(pair, retired);
+            spin_unlock(&ld->lock);
+            for (size_t i = 0; i < retired_count; i++)
+                kfree(retired[i]);
+            return OS_ERR_TRUNCATED;
+        }
+        if (pair->m2s_head != pair->m2s_tail) {
             while (count < len && count < sizeof(staged) &&
                    pair->m2s_head != pair->m2s_tail) {
                 staged[count++] = pair->m2s_buf[pair->m2s_tail];
-                pair->m2s_tail = (pair->m2s_tail + 1) % PTY_BUFSIZE;
+                pair->m2s_tail = (pair->m2s_tail + 1) % PTY_INPUT_BUFSIZE;
             }
             spin_unlock(&ld->lock);
             memcpy(buf, staged, count);
@@ -676,9 +706,9 @@ static unsigned pty_slave_poll(struct file *file)
     pty_pair_t *pair = file->private_data;
     unsigned ready = 0;
     spin_lock(&pair->ldisc.lock);
-    bool input = pair->ldisc.completed_head != pair->ldisc.completed_tail ||
-                 (!(pair->ldisc.termios.c_lflag & ICANON) &&
-                  pair->m2s_head != pair->m2s_tail);
+    bool input = pair->ldisc.raw_overflow || pair->ldisc.queue_overflow ||
+                 pair->ldisc.completed_head != pair->ldisc.completed_tail ||
+                 pair->m2s_head != pair->m2s_tail;
     spin_lock(&pair->lock);
     bool peer = pair->master_ref != 0;
     if (input || !peer) ready |= OS_POLLIN;
@@ -721,22 +751,19 @@ int pty_setattr(struct file *file, const termios_t *settings)
     pcb_t *task = get_current();
     if (task->tty_restore_pair && task->tty_restore_pair != pair)
         pty_restore_task_mode(task);
-    char *retired[LINE_QUEUE_SIZE];
     spin_lock(&pair->ldisc.lock);
-    size_t retired_count = 0;
     if (!task->tty_restore_pair) {
         task->tty_restore_pair = pair;
         task->tty_restore_settings = pair->ldisc.termios;
     }
-    if ((pair->ldisc.termios.c_lflag ^ settings->c_lflag) & ICANON)
-        retired_count = ldisc_flush_input(pair, retired);
+    /* tty_setattr is an immediate mode change, not an input flush.  In
+     * particular, osh restores canonical mode after each physical line;
+     * clearing m2s here discarded the remaining lines of a pasted command. */
     pair->ldisc.termios = *settings;
     task->tty_restore_version = ++pair->mode_version;
     wake_up_all(&pair->wq_s_r);
     poll_notify();
     spin_unlock(&pair->ldisc.lock);
-    for (size_t i = 0; i < retired_count; i++)
-        kfree(retired[i]);
     return 0;
 }
 
@@ -746,21 +773,14 @@ void pty_restore_task_mode(struct pcb *task)
     if (!pair)
         return;
     task->tty_restore_pair = NULL;
-    char *retired[LINE_QUEUE_SIZE];
-    size_t retired_count = 0;
     spin_lock(&pair->ldisc.lock);
     if (pair->mode_version == task->tty_restore_version) {
-        if ((pair->ldisc.termios.c_lflag ^
-             task->tty_restore_settings.c_lflag) & ICANON)
-            retired_count = ldisc_flush_input(pair, retired);
         pair->ldisc.termios = task->tty_restore_settings;
         pair->mode_version++;
         wake_up_all(&pair->wq_s_r);
         poll_notify();
     }
     spin_unlock(&pair->ldisc.lock);
-    for (size_t i = 0; i < retired_count; i++)
-        kfree(retired[i]);
 }
 
 int pty_getsize(struct file *file, tty_size_t *size)

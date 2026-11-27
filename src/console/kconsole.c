@@ -43,7 +43,8 @@ void display_notify(void)
  * still runs from this loop; no delayed timer can target a stale TTY. */
 static void display_wait(void)
 {
-    uint64_t deadline = hpet_time_ns() + 20000000ULL;
+    uint64_t deadline = hpet_time_ns() +
+                        (uart_rx_irq_enabled() ? 20000000ULL : 1000000ULL);
     for (;;) {
         spin_lock(&display_wq.lock);
         if (display_event) {
@@ -81,6 +82,7 @@ void display_server(UNUSED void *arg)
         uart_write(message, sizeof(message) - 1);
         halt();
     }
+    (void)uart_start_rx_irq(display_notify);
 
     screen_switch(__atomic_load_n(&current_tty, __ATOMIC_ACQUIRE));
     __atomic_store_n(&tty_ready, true, __ATOMIC_RELEASE);
@@ -130,8 +132,16 @@ void display_server(UNUSED void *arg)
 
         // COM1 has its own line discipline and shell on PTY 8.
         if (master_fds[SERIAL_PTY_INDEX] >= 0) {
-            size_t serial_len = uart_read(io_buf, KEYBOARD_BUFFER_SIZE - 1);
-            if (serial_len > 0)
+            bool serial_overrun = false;
+            size_t serial_len = uart_read(io_buf, KEYBOARD_BUFFER_SIZE - 1,
+                                          &serial_overrun);
+            if (serial_overrun) {
+                /* A partial command must never be run after losing bytes. */
+                kernel_write(master_fds[SERIAL_PTY_INDEX], "\003", 1);
+                static const char warning[] =
+                    "\n[ UART ] input overrun; command discarded\n";
+                uart_write(warning, sizeof(warning) - 1);
+            } else if (serial_len > 0)
                 kernel_write(master_fds[SERIAL_PTY_INDEX], io_buf, serial_len);
         }
 

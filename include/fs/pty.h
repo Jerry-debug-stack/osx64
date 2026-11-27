@@ -15,14 +15,17 @@ struct pcb;
 #define PTY_LOCAL_COUNT 9
 #define PTY_COUNT       32
 #define PTY_BUFSIZE     4096
+#define PTY_INPUT_BUFSIZE 16384
 
 #define LINE_MAX        TTY_CANONICAL_LINE_MAX
-#define LINE_QUEUE_SIZE 16
+#define LINE_QUEUE_SIZE 128
 
 struct line_discipline {
     char line_buf[LINE_MAX];         // 当前编辑行
     int line_pos;                    // 当前行长度
     bool line_overflow;              // 超长行丢弃至下一个换行
+    bool raw_overflow;               // raw input was lost; report before data
+    bool queue_overflow;             // completed lines were lost
     bool literal_next;               // VLNEXT: quote the next byte
     char *completed_lines[LINE_QUEUE_SIZE]; // 已完成行队列（指针）
     bool completed_eof[LINE_QUEUE_SIZE]; // EOF is a one-shot read event
@@ -45,7 +48,7 @@ typedef struct pty_pair {
     uint16_t rows;
     uint16_t columns;
     // master -> slave 缓冲区
-    char m2s_buf[PTY_BUFSIZE];
+    char m2s_buf[PTY_INPUT_BUFSIZE];
     uint32_t m2s_head;
     uint32_t m2s_tail;
     // slave -> master 缓冲区

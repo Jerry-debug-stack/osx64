@@ -230,5 +230,6 @@ typedef struct IoAPIC {
     uint64_t RTENumber;
     uint64_t BspApicId;
 } IO_APIC;
+extern IO_APIC IoAPIC;
 
 #endif
