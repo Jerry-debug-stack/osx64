@@ -11,10 +11,10 @@ get_srcs:
 prepare-target-sources:
 	SRC_PACKAGES='gcc binutils newlib gmp mpfr mpc make nasm mawk grub' \
 		sh toolchain/native/get-srcs.sh
-	sh toolchain/grub/prepare-native-source.sh
 
 .PHONY: target-source-bundle
 target-source-bundle: prepare-target-sources
+	$(MAKE) grub-kit
 	sh toolchain/native/pack-target-sources.sh
 
 nasm            = nasm
@@ -326,13 +326,10 @@ sdk: sdk-runtime
 
 # These entry points run on osx64 with prepared source trees and the seed SDK.
 # The guard lives in the recipe so Linux cannot silently use host tools.
-.PHONY: target-sdk target-grub target-stage target-build
+.PHONY: target-sdk target-stage target-build
 target-sdk:
 	SDK_USER_OBJ_DIR="$(abspath $(USER_OBJ_DIR))" \
 		sh toolchain/native/build-on-target.sh sdk
-
-target-grub:
-	sh toolchain/native/build-on-target.sh grub
 
 target-stage:
 	sh toolchain/native/build-on-target.sh stage "$(IMAGE_LAYOUT_READY)"

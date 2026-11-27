@@ -38,10 +38,6 @@ case $mode in
     sdk)
         : "${SDK_USER_OBJ_DIR:?make target-sdk must supply SDK_USER_OBJ_DIR}"
         sh "$self/build-native-sdk.sh"
-        sh "$repo/toolchain/grub/build-native-kit.sh"
-        ;;
-    grub)
-        sh "$repo/toolchain/grub/build-native-kit.sh"
         ;;
     stage)
         [ "$#" -eq 2 ] || { echo 'target-stage needs the stage target' >&2; exit 2; }
@@ -49,7 +45,7 @@ case $mode in
         make "$2"
         ;;
     *)
-        echo 'usage: build-on-target.sh sdk | grub | stage IMAGE_LAYOUT_READY' >&2
+        echo 'usage: build-on-target.sh sdk | stage IMAGE_LAYOUT_READY' >&2
         exit 2
         ;;
 esac

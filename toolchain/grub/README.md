@@ -122,12 +122,11 @@ separate install step. The `i386-pc` directory is needed while generating the
 core; the current BOOT partition uses modules embedded in that core and does
 not require all of these files under `/boot/grub`.
 
-The host-built kit above is for installer images. For a target-native kit,
-prepare sources on the development host with `make prepare-target-sources`,
-transfer the source bundle, then run `make target-grub` on osx64. This builds
-`grub-mkimage`, `boot.img`, and the i386-pc modules in
-`target/build/native-grub/`, and stages the kit at
-`sdk/root/opt/osx64-grub/2.16/`. The target does not need Python, Bison, or
-Flex; the host prepares their generated GRUB inputs. See the
-[target build](../../docs/install/03-build-on-target.md) and
-[target install](../../docs/install/04-install-target-build.md) steps.
+The kit is cross-built on the development host **for** osx64. Running
+`make target-source-bundle` builds it and puts `target/toolchain/grub/2.16/`
+in the tar sent to the target, while omitting GRUB source and host build
+objects. On osx64, copy this toolkit to the new SYSTEM partition and invoke
+its `grub-mkimage` to create the new BOOT partition's `core.img`, as described
+in the [target install](../../docs/install/04-install-target-build.md) step.
+The target build does not compile GRUB. The source-built BIOS `boot.img` and
+`core.img` have booted the OS in KVM.

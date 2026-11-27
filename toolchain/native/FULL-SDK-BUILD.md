@@ -31,4 +31,4 @@ make installer-image
 
 Linux 与 osx64 两个入口共用 `toolchain/native/sdk-profile.sh` 中的目标 ABI 编译参数、binutils/GCC 功能开关及无调试段策略。`--build`、`--host`、编译种子、sysroot 和安装前缀按入口分别设置：Linux 交叉构建发布 v2，osx64 自编发布 v3。GMP 在两边都禁用汇编，以免目标机构建依赖 m4。SDK 默认不传 `-g`；安装 GCC 前先精简 `cc1`、`cc1plus`，发布前再精简候选树中的所有 ELF 文件和静态库，并拒绝残留的 `.debug_*` 段。内核和普通用户程序的调试选项由主 Makefile 独立管理。
 
-这条入口负责**开发机交叉构建**。开发机可用 `make target-source-bundle` 把仓库、准备好的源码及 GRUB 预生成 C 文件装成未压缩 tar；8570p 上的独立入口为 `make target-sdk`、`make target-grub` 和 `make target-stage`，详见[第三阶段](../../docs/install/03-build-on-target.md)。GRUB 的目标机编译入口已接入 `target-sdk`；真机完整运行和[第四阶段](../../docs/install/04-install-target-build.md)的安装仍需验收。
+这条入口负责**开发机交叉构建**。开发机可用 `make target-source-bundle` 把仓库、准备好的 SDK 源码和宿主构建的 GRUB BIOS 工具包装成未压缩 tar；8570p 上的编译入口为 `make target-sdk` 和 `make target-stage`，详见[第三阶段](../../docs/install/03-build-on-target.md)。GRUB 不在目标机重编；[第四阶段](../../docs/install/04-install-target-build.md)明确从源码包复制该工具包。目标机完整构建与安装仍需验收。

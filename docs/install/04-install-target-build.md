@@ -1,7 +1,7 @@
 # 4. 用 8570p 自编产物安装第二只 U 盘
 
 本阶段从[第三阶段](03-build-on-target.md)的
-`/root/osx64-src/` 读取自编产物，并沿用[第二阶段](02-install-from-installer.md)
+`/root/osx64-src/` 读取自编系统、SDK 和开发机预编的 GRUB 工具包，并沿用[第二阶段](02-install-from-installer.md)
 的手工分区、格式化、生成 UUID、GRUB core 和写入 MBR 的顺序。目标是另一只可清空的
 512 字节逻辑扇区 U 盘；源码 U 盘、系统内置盘和目标 U 盘
 必须按型号、序列号、容量分别识别，不能按 `/dev/sdX` 猜测。
@@ -14,10 +14,10 @@
 | `target/stage/<配置>/default/image-layout/boot/` | BOOT 分区根目录；菜单使用目标 SYSTEM UUID |
 | `target/stage/<配置>/default/image-layout/system/os/fallback/` | SYSTEM `/os/fallback/` |
 | 同次构建的 `kernel.elf` | BOOT `/kernels/fallback/kernel.elf`，SYSTEM `/os/fallback/kernel.elf` |
-| 本次自编的 `sdk/root/opt/osx64-grub/2.16/boot.img` | 整盘 MBR 前 440 字节 |
+| 源码包内 `target/toolchain/grub/2.16/boot.img` | 整盘 MBR 前 440 字节 |
 | 按目标 BOOT UUID 生成的 `core.img` | 整盘 LBA 1 起的嵌入区 |
 | `sdk/root/opt/osx64-sdk/<版本>/` | SYSTEM `/opt/osx64-sdk/<版本>/` |
-| 本次自编的 `sdk/root/opt/osx64-grub/2.16/` | SYSTEM `/opt/osx64-grub/2.16/` |
+| 源码包内 `target/toolchain/grub/2.16/` | SYSTEM `/opt/osx64-grub/2.16/` |
 
 分区与运行时目录的完整协议见[磁盘布局](disk-layout.md)。
 先确认目标盘未挂载且没有打开的分区文件，建立新的 MBR、活动
@@ -33,13 +33,13 @@ BOOT ext2、SYSTEM ext2 和不与其他盘重复的 UUID。复制时
 块大小、`mkcore` 的扇区检查以及最后两个 `dd` 的写入顺序可照第二阶段。
 第二阶段的 `INSTALLER_NAME`、`INSTALLER_BOOT`、`INSTALLER_SYSTEM`
 及其 UUID 校验不适用于这里：构建产物位于当前内置盘的源码目录。
-源文件改用本次自编产物：
+源文件改用本次构建和解包的产物：
 
 ```sh
 cd /root/osx64-src
 STAGE=$(make -s target-stage-path)
 SDK_DIR=/root/osx64-src/sdk/root/opt/osx64-sdk/v3
-GRUB_KIT=/root/osx64-src/sdk/root/opt/osx64-grub/2.16
+GRUB_KIT=/root/osx64-src/target/toolchain/grub/2.16
 test -f "$STAGE/boot/kernels/fallback/kernel.elf"
 test -f "$STAGE/system/os/fallback/bin/sh"
 test -x "$SDK_DIR/bin/gcc"
@@ -61,10 +61,10 @@ printf 'set os_release=fallback\n' > "$BOOT_MNT/boot.cfg"
 **不能照搬**。先查看 `$STAGE/boot/grub/grub.cfg` 中的 `root=UUID=`，
 把它记为 `SOURCE_SYSTEM_UUID`；用第二阶段的 `sed` 命令从这个暂存菜单
 生成目标 BOOT 菜单，将其替换为**新目标 U 盘**的 `SYSTEM_UUID`。
-`GRUB_KIT` 指向第三阶段的目标机自编结果。它尚未安装到运行系统的
-`/opt/osx64-grub/2.16`，因此第二阶段调用已安装 `mkcore` 的一行要换成
-直接调用这次自编的 `grub-mkimage`。在目标 BOOT UUID 已确定、菜单
-已按目标 SYSTEM UUID 改好之后执行：
+`GRUB_KIT` 是源码包携带的开发机预编工具包，尚未安装到当前运行系统的
+`/opt/osx64-grub/2.16`。因此不调用第二阶段使用的已安装 `mkcore`；
+在目标 BOOT UUID 已确定、菜单已按目标 SYSTEM UUID 改好之后，直接用
+工具包内的 `grub-mkimage` 生成专属 core：
 
 ```sh
 CORE=/tmp/target-core.img

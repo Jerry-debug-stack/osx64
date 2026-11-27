@@ -9,8 +9,8 @@ SDK 都位于 osx64 仓库内；目标机也复制同一棵仓库后在其中构
 | --- | --- | --- |
 | 1 | [构建安装镜像](01-installer-image.md) | 开发机从仓库源码构建系统、GRUB 和原生 SDK，生成安装镜像 |
 | 2 | [安装内置盘](02-install-from-installer.md) | 从安装 U 盘手工分区、复制系统、生成 GRUB core 并启动；尚无一键安装器 |
-| 3 | [8570p 仓库内编译](03-build-on-target.md) | `target-sdk` 编 SDK 与 GRUB，`target-stage` 编系统；真机完整运行仍待验证 |
-| 4 | [安装自编 U 盘](04-install-target-build.md) | 需要第 3 阶段产物和目标机安装命令 |
+| 3 | [8570p 仓库内编译](03-build-on-target.md) | 目标机编译 SDK、系统；GRUB 工具包由开发机预编并随源码包提供 |
+| 4 | [安装自编 U 盘](04-install-target-build.md) | 使用第 3 阶段产物及预编 GRUB 工具包手工安装 |
 
 第 1 阶段的源码构建入口已经接通；第 3 阶段的目标机入口仍须
 在 8570p 运行验收。第 2 阶段已有手工操作命令，尚未经过完整真机

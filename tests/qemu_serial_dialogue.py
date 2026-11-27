@@ -3,7 +3,6 @@
 
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -28,15 +27,6 @@ def digest(path):
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             result.update(chunk)
     return result.hexdigest()
-
-
-def image_format(path):
-    result = subprocess.run(["qemu-img", "info", "--output=json", str(path)],
-                            check=True, capture_output=True, text=True)
-    fmt = json.loads(result.stdout)["format"]
-    if fmt not in ("raw", "qcow2"):
-        raise ValueError(f"unsupported QEMU image format: {fmt}")
-    return fmt
 
 
 def parse_step(value):
@@ -98,10 +88,8 @@ def send_unverified(process, log, output, line, char_delay, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True,
-                        help="raw or qcow2 boot image")
+                        help="raw boot image built by make")
     parser.add_argument("--extra-drive", type=Path)
-    parser.add_argument("--asset-drive", type=Path,
-                        help="optional third drive for test scripts or inputs")
     parser.add_argument("--extra-drive-physical-block-size", type=int,
                         choices=(4096,),
                         help="advertise a 512e AHCI test disk")
@@ -131,19 +119,14 @@ def main():
 
     image = args.image.resolve(strict=True)
     extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
-    asset = args.asset_drive.resolve(strict=True) if args.asset_drive else None
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if any(out_dir.iterdir()):
         parser.error("output directory must be empty")
     image_hash = digest(image)
     extra_hash = digest(extra) if extra else None
-    asset_hash = digest(asset) if asset else None
-    image_fmt = image_format(image)
-    extra_fmt = image_format(extra) if extra else None
-    asset_fmt = image_format(asset) if asset else None
     boot_overlay = out_dir / "boot.qcow2"
-    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", image_fmt,
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                     "-b", str(image), str(boot_overlay)], check=True)
     command = ["qemu-system-x86_64", "-accel", args.accel,
                "-cpu", args.cpu, "-smp", str(args.cpus), "-m", str(args.memory_mib),
@@ -153,7 +136,7 @@ def main():
                "-device", "ide-hd,drive=disk0,bus=ahci.0"]
     if extra:
         extra_overlay = out_dir / "extra.qcow2"
-        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", extra_fmt,
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                         "-b", str(extra), str(extra_overlay)], check=True)
         extra_device = "ide-hd,drive=disk1,bus=ahci.1"
         if args.extra_drive_physical_block_size:
@@ -161,12 +144,6 @@ def main():
                              str(args.extra_drive_physical_block_size))
         command.extend(["-drive", f"file={extra_overlay},if=none,id=disk1,format=qcow2",
                         "-device", extra_device])
-    if asset:
-        asset_overlay = out_dir / "asset.qcow2"
-        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", asset_fmt,
-                        "-b", str(asset), str(asset_overlay)], check=True)
-        command.extend(["-drive", f"file={asset_overlay},if=none,id=disk2,format=qcow2",
-                        "-device", "ide-hd,drive=disk2,bus=ahci.2"])
 
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, bufsize=0)
@@ -227,16 +204,12 @@ def main():
             if rejected.encode() in output:
                 status = f"rejected output: {rejected}"
                 break
-    if (digest(image) != image_hash or
-            (extra and digest(extra) != extra_hash) or
-            (asset and digest(asset) != asset_hash)):
+    if digest(image) != image_hash or (extra and digest(extra) != extra_hash):
         status = "original image changed"
     if status == "passed" and not args.keep_overlays:
         boot_overlay.unlink()
         if extra:
             extra_overlay.unlink()
-        if asset:
-            asset_overlay.unlink()
     print(f"{status}: {step_index}/{len(args.step)} steps; log={out_dir / 'serial.log'}")
     return 0 if status == "passed" else 1
 
