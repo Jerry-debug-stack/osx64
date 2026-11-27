@@ -74,3 +74,10 @@ SDK 和 GRUB 的工具链目录约定见 [本机工具链](toolchain/native/READ
 ## 许可证
 
 项目自写代码采用 [MIT 许可证](LICENSE)。仓库内移植和附带的第三方源码保留各自许可证；发布源码、镜像或 SDK 时请同时阅读 [第三方许可证清单](THIRD_PARTY_LICENSES.md) 并保留相应声明。
+
+## 设计与历史测量
+
+- [锁分类](docs/architecture/lock-classification.md)与[锁清册](docs/architecture/lock-inventory.md)：记录审查时的锁协议和调用关系，带有基线日期。
+- [块缓存设计](docs/storage/block-writeback-cache.md)：记录写回边界与一致性选择。
+- [8570p AHCI、网络测量](docs/bench/results-2026-11-15.md)：历史结果，不代表当前版本的吞吐。
+- [宿主 ASIX 网卡资料](host/8570p/asix/README.md)：固定上游源码提交与本地补丁。

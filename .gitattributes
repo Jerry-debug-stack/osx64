@@ -1,2 +1,4 @@
 # Preserve upstream dash source formatting while checking project edits normally.
 usr/sh/vendor/dash/** whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+# The ASIX patch carries upstream CRLF context so it applies without rewriting source files.
+host/8570p/asix/*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

@@ -18,6 +18,7 @@ for osx64's use of that component; the upstream files retain their notices.
 | XZ Utils | `usr/xzdec/vendor/xz-5.8.1.tar.xz` | `xzdec` and liblzma are 0BSD; the complete source archive has files under other licenses. See its `COPYING*` files. The binary image includes `usr/xzdec/COPYING.0BSD`. |
 | GNU patch | `usr/patch/vendor/patch-2.8.tar.xz` | GPL-3.0-or-later; see the archive's `COPYING` and `README`, also extracted as `usr/patch/COPYING` and `README.UPSTREAM` for the binary image. Distributing this program requires complying with its GPL terms; it is not relicensed by osx64's MIT license. |
 | Native toolchain sources | Fetched by `toolchain/native/get-srcs.sh`; osx64 patches in `toolchain/native/patches/` | GCC, binutils, GNU Make, GRUB, and other fetched packages retain their own licenses. Patches that include upstream code or context must be distributed with the applicable upstream notices. See `toolchain/native/SOURCES.md` and each source package. |
+| ASIX host driver patch | `host/8570p/asix/` | The patch is against upstream files marked `GPL-2.0`; see the pinned upstream commit and build notes in that directory. |
 
 The OS and bundled command-line programs are separate executables. A GPL
 program included in a system image does not, merely by being distributed
