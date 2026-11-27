@@ -12,21 +12,27 @@ Legacy BIOS/MBR 安装 U 盘：BOOT 放 GRUB 与内核，SYSTEM 放
 `target/sdk-sources/downloads/`、`target/sdk-sources/src/`、
 `target/build/`、`target/toolchain/grub/2.16/` 和
 `sdk/root/opt/osx64-sdk/v2/`。`target/` 与 `sdk/` 均被 Git 忽略。
-系统的 GCC、Make、NASM、AWK、Bison、Flex、Python 3、curl、tar、
+系统的 Git、GCC、Make、NASM、AWK、Bison、Flex、Python 3、curl、tar、
 patch、sha256sum、parted、mke2fs、uuidgen 和 dd 是开发机
 构建工具，不属于另一个 osx64 构建树。
 
 ## 构建顺序
 
+从干净的 Linux 开发机检出开始，选择一个有足够空间的目录：
+
 ```sh
-cd /path/to/osx64
-SRC_PACKAGES='gcc binutils newlib gmp mpfr mpc make nasm mawk grub' make get_srcs
+git clone git@github.com:Jerry-debug-stack/osx64.git
+cd osx64
+make get_srcs
+SRC_PACKAGES=grub make get_srcs
 make installer-image
 IMAGE=$(make -s installer-image-path)
 test -s "$IMAGE"
 printf '%s\n' "$IMAGE"
 ```
 
+已有仓库时从 `cd osx64` 开始。`make get_srcs` 准备九个 SDK 包，
+第二次显式准备 GRUB；`make installer-image` **不会自动下载源码**。
 `get_srcs` 会校验归档、建立可编辑的源码目录并应用仓库补丁；
 已准备好的源码不会被覆盖。`installer-image` 会先构建本项目
 newlib、完整原生 SDK 和 GRUB BIOS 工具包，再构建内核、用户包并
@@ -35,6 +41,12 @@ newlib、完整原生 SDK 和 GRUB BIOS 工具包，再构建内核、用户包�
 GCC 会较慢；配置不变时各组件复用自己的对象目录。默认 SDK
 并行度为 4，可用 `SDK_JOBS=数字` 调整。构建输入未改变时，
 再次执行 `make installer-image` 会直接复用已发布的 SDK。
+
+镜像在 `target/images/<配置>/<preset>/hdd-installer.img`，也可用上述
+`installer-image-path` 查询绝对路径。`target/toolchain/grub/2.16/`
+含供目标机运行的 `grub-mkimage`、`mkcore`、`boot.img` 和 BIOS 模块；
+它会装进 SYSTEM 的 `/opt/osx64-grub/2.16/`。宿主构建时使用的 GRUB
+工具位于 `target/build/toolchain/grub/host-install/`，不复制到目标机。
 
 `make installer-image` 会构建内核、所选用户包和两分区镜像，
 将 SDK 安装树与 GRUB 制盘工具放进 SYSTEM。它生成新的 BOOT、

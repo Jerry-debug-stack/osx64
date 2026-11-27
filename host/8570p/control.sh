@@ -63,8 +63,7 @@ run() {
         echo 'dnsmasq failed to start' >&2
         exit 1
     }
-    # Remove a stale table/rule left by an older split service or a previous
-    # controller lifetime before claiming the target route.
+    # Remove stale forwarding state from an earlier controller lifetime.
     "$base/network.sh" router-off >/dev/null 2>&1 || true
     "$base/network.sh" router-on || \
         echo 'router setup failed; PXE is still running' >&2

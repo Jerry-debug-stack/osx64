@@ -7,7 +7,7 @@ source "$repo/pxe/8570p.env"
 service=osx64-8570p.service
 requests=/run/osx64-8570p/requests
 results=/run/osx64-8570p/results
-stage_dir=${PXE_STAGE_DIR:-"$repo/../.pxe-stage"}
+stage_dir=${PXE_STAGE_DIR:-"$repo/target/pxe-stage"}
 
 stage() {
     mkdir -p -- "$stage_dir"
@@ -105,7 +105,9 @@ case ${1:-} in
         printf 'current PXE release: '; current_release
         ;;
     install|bootstrap)
-        pkexec bash "$base/install.sh" "$(id -un)" "${2:-$repo/../osx64-docs/net/driver/ax_usb_nic-$(uname -r).ko}"
+        pkexec bash "$base/install.sh" "$(id -un)" \
+            "${2:-$repo/target/asix-driver-src/ax_usb_nic.ko}" \
+            "${3:-$repo/../8570p-network-notes}"
         ;;
-    *) echo "usage: $0 install|bootstrap [ASIX_MODULE]|publish [RELEASE]|use RELEASE|list|delete RELEASE|cleanup|stage|pxe|up|down|status" >&2; exit 2 ;;
+    *) echo "usage: $0 install|bootstrap [ASIX_MODULE] [HOST_CONFIG_DIR]|publish [RELEASE]|use RELEASE|list|delete RELEASE|cleanup|stage|pxe|up|down|status" >&2; exit 2 ;;
 esac

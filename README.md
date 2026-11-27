@@ -59,7 +59,7 @@ MBR盘,两个分区
 
 newlib 源码在 `toolchain/newlib/`；`make` 会按需构建它，也可单独运行 `make newlib`。编译中间产物在 `target/build/toolchain/newlib/`，头文件和静态库安装在 `target/sysroot/newlib/`；`make clean` 会清除这两处。移植说明见 [newlib 构建](toolchain/newlib/README.md)。
 
-图形键盘使用 PTY 0–7（Alt+F1 至 Alt+F8），串口使用 PTY 8。8570p 真机的 PXE、DHCP/TFTP 和路由入口见 [主机开发环境](host/8570p/README.md)。
+图形键盘使用 PTY 0–7（Alt+F1 至 Alt+F8），串口使用 PTY 8。
 
 SDK 和 GRUB 的工具链目录约定见 [本机工具链](toolchain/native/README.md)；它们不进入默认用户包或磁盘镜像。
 

@@ -5,7 +5,7 @@ set -eu
 SELF=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$SELF/../.." && pwd)
 TFTP=${PXE_DIR:-/var/lib/tftp/osx64}
-STAGE=${PXE_STAGE_DIR:-"$REPO/../.pxe-stage"}
+STAGE=${PXE_STAGE_DIR:-"$REPO/target/pxe-stage"}
 PATH=/usr/bin:/bin
 export PATH
 

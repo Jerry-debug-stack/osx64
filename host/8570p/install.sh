@@ -2,7 +2,7 @@
 set -euo pipefail
 
 (( EUID == 0 )) || { echo 'Run once as root: sudo bash host/8570p/install.sh jerry' >&2; exit 1; }
-(( $# >= 1 && $# <= 2 )) || { echo "usage: $0 USER [ASIX_MODULE]" >&2; exit 2; }
+(( $# >= 1 && $# <= 3 )) || { echo "usage: $0 USER [ASIX_MODULE] [HOST_CONFIG_DIR]" >&2; exit 2; }
 operator=$1
 [[ $operator =~ ^[a-z_][a-z0-9_-]*$ ]] && getent passwd "$operator" >/dev/null || {
     echo 'Invalid local operator account.' >&2
@@ -14,7 +14,8 @@ repo=$(cd -- "$base/../.." && pwd)
     echo 'The operator must own the osx64 checkout used for PXE staging.' >&2
     exit 2
 }
-module=${2:-$repo/../osx64-docs/net/driver/ax_usb_nic-$(uname -r).ko}
+module=${2:-$repo/target/asix-driver-src/ax_usb_nic.ko}
+host_config=${3:-$repo/../8570p-network-notes}
 [[ -f $module ]] || { echo "Missing ASIX module: $module" >&2; exit 1; }
 [[ $(modinfo -F name "$module") == ax_usb_nic ]] || {
     echo 'The supplied module is not ax_usb_nic.' >&2
@@ -24,17 +25,32 @@ module=${2:-$repo/../osx64-docs/net/driver/ax_usb_nic-$(uname -r).ko}
     echo 'The ASIX module does not match the running host kernel.' >&2
     exit 1
 }
-bash -n "$base/link.sh" "$base/network.sh" "$base/control.sh" "$base/devnet"
+network_source=$base/network.sh
+rules_source=
+if [[ -e $host_config/network.sh || -e $host_config/router.nft ]]; then
+    [[ -f $host_config/network.sh && -f $host_config/router.nft ]] || {
+        echo 'Host forwarding setup needs both network.sh and router.nft.' >&2
+        exit 1
+    }
+    network_source=$host_config/network.sh
+    rules_source=$host_config/router.nft
+fi
+bash -n "$base/link.sh" "$network_source" "$base/control.sh" "$base/devnet"
 dnsmasq --test --conf-file="$base/dnsmasq.conf"
 
 libexec=/usr/local/libexec/osx64-8570p
 config=/etc/osx64-8570p
 install -d -o root -g root -m 0755 "$libexec" "$libexec/driver" "$config" \
     /etc/polkit-1/rules.d
-install -o root -g root -m 0755 "$base/link.sh" "$base/network.sh" "$base/control.sh" \
+install -o root -g root -m 0755 "$base/link.sh" "$base/control.sh" \
     "$libexec/"
+install -o root -g root -m 0755 "$network_source" "$libexec/network.sh"
 rm -f -- "$libexec/adopt.sh"
-install -o root -g root -m 0644 "$base/router.nft" "$libexec/router.nft"
+if [[ -n $rules_source ]]; then
+    install -o root -g root -m 0644 "$rules_source" "$libexec/router.nft"
+else
+    rm -f -- "$libexec/router.nft"
+fi
 install -o root -g root -m 0644 "$module" "$libexec/driver/ax_usb_nic-$(uname -r).ko"
 install -o root -g root -m 0644 "$base/dnsmasq.conf" "$config/dnsmasq.conf"
 env_file=$(mktemp)

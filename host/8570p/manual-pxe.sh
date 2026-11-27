@@ -12,7 +12,7 @@ set -euo pipefail
     exit 1
 }
 
-tftp=${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)/.pxe-stage}
+tftp=${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)/target/pxe-stage}
 iface=${2:-}
 target_mac=${PXE_TARGET_MAC:-a0:d3:c1:6f:64:58}
 
