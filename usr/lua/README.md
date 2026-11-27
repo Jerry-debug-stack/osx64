@@ -38,5 +38,5 @@ printing is a compact 14-significant-digit implementation, not a correctly
 rounded general-purpose `printf`; this limits display precision but does not
 change Lua's stored binary number values. Literal conversion is also local to
 this executable; common decimal and hexadecimal forms are supported, but the
-full C99 conversion edge cases have not been audited. Lua errors use `_setjmp`/`longjmp`
+full C99 conversion edge cases have not been audited. Lua errors use `setjmp`/`longjmp`
 to unwind to `lua_pcall` without process-wide signal handling.

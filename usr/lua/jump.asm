@@ -1,9 +1,11 @@
 section .text
 global _setjmp
+global setjmp
 global longjmp
 ; jmp_buf begins with eight 64-bit slots. Save the SysV callee-saved registers,
 ; the caller's stack pointer, and its return address. No signal mask is used.
 _setjmp:
+setjmp:
     mov [rdi], rbx
     mov [rdi + 8], rbp
     mov [rdi + 16], r12

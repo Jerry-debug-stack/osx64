@@ -34,9 +34,9 @@ SOURCE_TAR=/path/to/osx64-target-sources.tar
 mkdir -p /root/osx64-src
 tar -xf "$SOURCE_TAR" -C /root/osx64-src
 cd /root/osx64-src
-make target-sdk
-make target-stage
-make -s target-stage-path
+sh -c "SED=/bin/sed make target-sdk"
+sh -c "make target-stage"
+sh -c "make -s target-stage-path"
 ```
 
 `make target-build` 按顺序执行 `target-sdk`、`target-stage`。可用 `SDK_JOBS=2 make target-sdk` 调整并发。两个入口会先确认运行系统是 osx64、种子 SDK 有 GCC/G++/AWK，并编译、运行一个小型 C 程序，避免把不可用的种子编译器带入长时间构建。

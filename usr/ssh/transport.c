@@ -30,9 +30,14 @@ static int deadline_passed(void)
     return stop_requested || (deadline_ms && now_ms() >= deadline_ms);
 }
 
-int *__errno_location(void)
+int *__errno(void)
 {
     return &ssh_errno;
+}
+
+int *__errno_location(void)
+{
+    return __errno();
 }
 
 void ssh_transport_set(int fd)
