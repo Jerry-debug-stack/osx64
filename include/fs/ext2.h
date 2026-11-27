@@ -314,7 +314,7 @@ typedef struct ext2_dir_entry {
 #define EXT2_S_IXOTH  0x0001  // 其他人执行
 
 extern super_operations_t ext2_super_ops;
-void ext2_read_uuid(partition_t *part);
+int ext2_read_uuid(partition_t *part);
 int ext2_write_uuid(partition_t *part, const char *uuid_str);
 
 #endif

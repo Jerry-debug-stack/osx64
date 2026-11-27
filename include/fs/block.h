@@ -151,6 +151,8 @@ int partition_write(block_device_t *dev,uint64_t lba,uint32_t cnt,const void *bu
 /* Filesystem writes may use the AHCI writeback cache. */
 int partition_write_fs(block_device_t *dev, uint64_t lba, uint32_t cnt,
                        const void *buf);
+/* Refresh the cached partition UUID from the current filesystem superblock. */
+int block_refresh_uuid(partition_t *part);
 int write_uuid(partition_t *part, char uuid[37]);
 
 #endif

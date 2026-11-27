@@ -4193,10 +4193,10 @@ int sys_uuid_config(char *path, char uuid[37], bool read){
         goto out_put_dev;
     }
     if (read){
-        if (part->uuid){
+        ret = block_refresh_uuid(part);
+        if (ret == 0 && part->uuid){
             memcpy(uuid_snapshot, part->uuid, sizeof(uuid_snapshot));
-            ret = 0;
-        } else ret = OS_ERR_BAD_FORMAT;
+        } else if (ret == 0) ret = OS_ERR_BAD_FORMAT;
     } else{
         ret = write_uuid(part, uuid_snapshot);
     }

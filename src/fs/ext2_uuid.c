@@ -48,30 +48,36 @@ static void uuid_to_string(uint8_t *uuid, char *out) {
     out[36] = '\0';  // 字符串结束符
 }
 
-void ext2_read_uuid(partition_t *part){
+int ext2_read_uuid(partition_t *part){
     uint64_t lba;
     uint32_t count, offset, bytes;
     if (ext2_uuid_location(part, &lba, &count, &offset, &bytes) != 0)
-        return;
+        return OS_ERR_UNSUPPORTED;
     uint8_t *buf = kmalloc(bytes);
     if (!buf)
-        return;
-    if (partition_read(&part->device, lba, count, buf))
-        goto end;
-    if (!ext2_uuid_super_valid(buf + offset))
-        goto end;
+        return OS_ERR_NO_MEMORY;
+    int ret = partition_read(&part->device, lba, count, buf);
+    if (ret != 0) {
+        kfree(buf);
+        return ret < 0 ? ret : OS_ERR_IO;
+    }
+    if (!ext2_uuid_super_valid(buf + offset)) {
+        kfree(buf);
+        return OS_ERR_BAD_FORMAT;
+    }
     uint8_t *uuid = buf + offset + EXT2_UUID_OFFSET;
     char *new_uuid = kmalloc(37);
-    if (!new_uuid)
-        goto end;
+    if (!new_uuid) {
+        kfree(buf);
+        return OS_ERR_NO_MEMORY;
+    }
     uuid_to_string(uuid,new_uuid);
     char *old_uuid = part->uuid;
     part->uuid = new_uuid;
     if (old_uuid)
         kfree(old_uuid);
-end:
     kfree(buf);
-    return;
+    return 0;
 }
 
 static int uuid_hex_digit(char c) {

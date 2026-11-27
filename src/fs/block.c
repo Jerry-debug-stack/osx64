@@ -804,14 +804,13 @@ static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *di
     return OS_ERR_NOT_DIR;
 }
 
-static void read_uuid(partition_t *part){
+int block_refresh_uuid(partition_t *part){
     switch (part->part_type)
     {
     case PARTITION_LINUX:
-        ext2_read_uuid(part);
-        return;
+        return ext2_read_uuid(part);
     default:
-        return;
+        return OS_ERR_UNSUPPORTED;
     }
 }
 
@@ -878,7 +877,7 @@ static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int inde
         return registered;
     }
 
-    read_uuid(part);
+    (void)block_refresh_uuid(part);
 
     wb_printf("[  MBR  ] loaded primary partition %s start=%u sectors=%u type=0x%x uuid=%s \n",
         part->device.name,
@@ -968,7 +967,7 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
                 return registered;
             }
 
-            read_uuid(part);
+            (void)block_refresh_uuid(part);
 
             wb_printf("[  MBR  ] loaded logical partition %s start=%lu size=%u type=0x%x uuid=%s\n",
                 part->device.name,
