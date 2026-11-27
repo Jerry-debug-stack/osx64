@@ -25,7 +25,13 @@ def screen(session: str, *arguments: str) -> None:
 def hardcopy(session: str, snapshot: Path, history: bool = False) -> str:
     snapshot.unlink(missing_ok=True)
     screen(session, "hardcopy", *(("-h",) if history else ()), str(snapshot))
-    return snapshot.read_text(errors="replace")
+    # screen -X returns before its detached session writes the hardcopy.
+    for _ in range(20):
+        try:
+            return snapshot.read_text(errors="replace")
+        except FileNotFoundError:
+            time.sleep(0.01)
+    raise RuntimeError("screen did not write its hardcopy")
 
 
 def current_input(session: str, snapshot: Path) -> str | None:
@@ -112,6 +118,8 @@ def main() -> int:
     parser.add_argument("--interval-ms", type=int, default=40)
     parser.add_argument("--timeout", type=float, default=10.0,
                         help="seconds to wait for the next shell prompt")
+    parser.add_argument("--echo-timeout", type=float, default=3.0,
+                        help="seconds to wait for all input bytes to echo")
     parser.add_argument("--max-lines", type=int, default=40,
                         help="maximum completed output lines to show")
     parser.add_argument("--no-wait", action="store_true",
@@ -121,7 +129,7 @@ def main() -> int:
     if not args.command or len(args.command) > 512 or not args.command.isascii() or \
        any(ord(ch) < 32 or ord(ch) == 127 for ch in args.command) or \
        args.chunk < 1 or args.chunk > 8 or args.interval_ms < 10 or \
-       args.timeout <= 0 or args.max_lines < 1:
+       args.timeout <= 0 or args.echo_timeout <= 0 or args.max_lines < 1:
         parser.error("command must be 1-512 printable ASCII bytes; chunk 1-8, interval >=10 ms")
 
     with tempfile.TemporaryDirectory(prefix="osx64-serial-") as temporary:
@@ -132,7 +140,8 @@ def main() -> int:
         for chunk, interval in ((args.chunk, args.interval_ms / 1000),
                                 (1, max(args.interval_ms / 1000, 0.05))):
             send_paced(args.session, args.command, chunk, interval)
-            if wait_input(args.session, snapshot, args.command):
+            if wait_input(args.session, snapshot, args.command,
+                          timeout=args.echo_timeout):
                 screen(args.session, "stuff", "\r")
                 if args.no_wait:
                     print(f"serial_send: submitted {len(args.command)} verified bytes")

@@ -61,6 +61,30 @@ def send_verified(process, log, output, start, line, char_delay, timeout):
     return True
 
 
+def send_unverified(process, log, output, line, char_delay, timeout):
+    """Drain redraw output while typing so a long line cannot block QEMU."""
+    for byte in (line + "\n").encode():
+        until = time.monotonic() + timeout
+        while True:
+            if time.monotonic() >= until or process.poll() is not None:
+                return False
+            readable, writable, _ = select.select(
+                [process.stdout], [process.stdin], [], 0.05)
+            if readable:
+                chunk = os.read(process.stdout.fileno(), 4096)
+                if not chunk:
+                    return False
+                output.extend(chunk)
+                log.write(chunk)
+                log.flush()
+            if writable:
+                os.write(process.stdin.fileno(), bytes((byte,)))
+                if char_delay:
+                    time.sleep(char_delay)
+                break
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True,
@@ -70,6 +94,8 @@ def main():
                         choices=(4096,),
                         help="advertise a 512e AHCI test disk")
     parser.add_argument("--cpus", type=int, default=5)
+    parser.add_argument("--memory-mib", type=int, default=4096,
+                        help="guest RAM in MiB (default: 4096)")
     parser.add_argument("--accel", choices=("tcg", "kvm"),
                         default=os.environ.get("QEMU_ACCEL", "tcg"),
                         help="QEMU accelerator (KVM needs /dev/kvm)")
@@ -81,11 +107,13 @@ def main():
     parser.add_argument("--verify-echo", action="store_true",
                         help="wait for guest echo before sending each byte")
     parser.add_argument("--out-dir", required=True, type=Path)
+    parser.add_argument("--keep-overlays", action="store_true",
+                        help="retain disposable disks for inspecting or resuming a long build")
     parser.add_argument("--step", action="append", type=parse_step, required=True)
     parser.add_argument("--reject", action="append", default=[])
     args = parser.parse_args()
-    if args.cpus < 1 or args.timeout <= 0 or args.char_delay < 0:
-        parser.error("cpus and timeout must be positive; char-delay must be nonnegative")
+    if args.cpus < 1 or args.memory_mib < 256 or args.timeout <= 0 or args.char_delay < 0:
+        parser.error("cpus and timeout must be positive, memory-mib >= 256, and char-delay nonnegative")
     if args.extra_drive_physical_block_size and not args.extra_drive:
         parser.error("--extra-drive-physical-block-size requires --extra-drive")
 
@@ -101,7 +129,7 @@ def main():
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                     "-b", str(image), str(boot_overlay)], check=True)
     command = ["qemu-system-x86_64", "-accel", args.accel,
-               "-cpu", args.cpu, "-smp", str(args.cpus), "-m", "4096",
+               "-cpu", args.cpu, "-smp", str(args.cpus), "-m", str(args.memory_mib),
                "-display", "none", "-serial", "stdio", "-monitor", "none",
                "-device", "ahci,id=ahci",
                "-drive", f"file={boot_overlay},if=none,id=disk0,format=qcow2",
@@ -152,11 +180,10 @@ def main():
                                 status = f"incomplete serial echo at step {step_index}"
                                 break
                         else:
-                            for byte in (line + "\n").encode():
-                                process.stdin.write(bytes((byte,)))
-                                process.stdin.flush()
-                                if args.char_delay:
-                                    time.sleep(args.char_delay)
+                            if not send_unverified(process, log, output, line,
+                                                   args.char_delay, args.timeout):
+                                status = f"incomplete serial send at step {step_index}"
+                                break
                     deadline = time.monotonic() + args.timeout
                 if process.poll() is not None and step_index < len(args.step):
                     status = f"QEMU exited at step {step_index + 1}"
@@ -179,7 +206,7 @@ def main():
                 break
     if digest(image) != image_hash or (extra and digest(extra) != extra_hash):
         status = "original image changed"
-    if status == "passed":
+    if status == "passed" and not args.keep_overlays:
         boot_overlay.unlink()
         if extra:
             extra_overlay.unlink()

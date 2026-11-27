@@ -4,3 +4,4 @@ mnt/
 extended.img
 usb_extended.img
 .pxe-control/
+__pycache__/
