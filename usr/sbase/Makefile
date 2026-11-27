@@ -1,4 +1,5 @@
 SBASE_INCLUDE := -Iusr/sbase/vendor
+$(eval $(call package_file,usr/sbase/vendor/LICENSE,os/licenses/sbase-LICENSE,sbase))
 SBASE_LIB_SRCS := $(wildcard usr/sbase/vendor/libutil/*.c) \
                   $(wildcard usr/sbase/vendor/libutf/*.c)
 SBASE_LIB_OBJS := $(patsubst usr/sbase/vendor/%.c,$(USER_OBJ_DIR)/sbase/%.o,$(SBASE_LIB_SRCS))

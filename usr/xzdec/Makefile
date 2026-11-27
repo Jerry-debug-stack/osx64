@@ -7,3 +7,4 @@ $(STAGE_SYSTEM)/os/bin/xzdec: $(USER_PKG_DIR)/xzdec usr/xzdec/Makefile $(PRESET_
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 PACKAGE_INSTALLED += $(STAGE_SYSTEM)/os/bin/xzdec
+$(eval $(call package_file,usr/xzdec/COPYING.0BSD,os/licenses/xzdec-0BSD,xzdec))

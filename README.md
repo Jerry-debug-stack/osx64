@@ -70,3 +70,7 @@ SDK 和 GRUB 的工具链目录约定见 [本机工具链](toolchain/native/READ
 原生用户 ABI 返回 `OS_ERR_*`；`newlib_hello` 和选定的 sbase 工具直接链接 newlib。
 
 用户地址布局定义在 `usr/include/user_layout.h`。ELF 装载器只接受静态 x86-64 `ET_EXEC`；装载段总量上限为 64 MiB(可调)。图形终端需要 GRUB 提供至少 800×600 的 32 位 RGB 帧缓冲模式。硬件支持与兼容性以实际设备测试结果为准。
+
+## 许可证
+
+项目自写代码采用 [MIT 许可证](LICENSE)。仓库内移植和附带的第三方源码保留各自许可证；发布源码、镜像或 SDK 时请同时阅读 [第三方许可证清单](THIRD_PARTY_LICENSES.md) 并保留相应声明。

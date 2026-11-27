@@ -253,6 +253,11 @@ $(STAGE_SYSTEM)/os/kernel.elf: $(target_elf) $(STAGE_READY)
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 
+$(STAGE_SYSTEM)/os/licenses/osx64-MIT: LICENSE $(STAGE_READY)
+	@mkdir -p $(dir $@)
+	cp -- $< $@
+PACKAGE_INSTALLED += $(STAGE_SYSTEM)/os/licenses/osx64-MIT
+
 SYSTEM_SERVICE_FILES := $(addprefix $(STAGE_SYSTEM)/os/etc/services/system/,$(addsuffix .service,$(SERVICE_UNITS)))
 BOOT_SERVICE_LIST := $(STAGE_SYSTEM)/os/etc/services/boot.list
 $(BOOT_SERVICE_LIST): $(SYSTEM_SERVICE_FILES) $(PRESET_FILE) $(STAGE_READY)

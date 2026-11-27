@@ -7,3 +7,5 @@ $(STAGE_SYSTEM)/os/bin/patch: $(USER_PKG_DIR)/patch usr/patch/Makefile $(PRESET_
 	@mkdir -p $(dir $@)
 	cp -- $< $@
 PACKAGE_INSTALLED += $(STAGE_SYSTEM)/os/bin/patch
+$(eval $(call package_file,usr/patch/COPYING,os/licenses/patch-COPYING,patch))
+$(eval $(call package_file,usr/patch/README.UPSTREAM,os/licenses/patch-README,patch))
