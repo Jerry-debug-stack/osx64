@@ -14,10 +14,10 @@
 | `target/stage/<配置>/default/image-layout/boot/` | BOOT 分区根目录；菜单使用目标 SYSTEM UUID |
 | `target/stage/<配置>/default/image-layout/system/os/fallback/` | SYSTEM `/os/fallback/` |
 | 同次构建的 `kernel.elf` | BOOT `/kernels/fallback/kernel.elf`，SYSTEM `/os/fallback/kernel.elf` |
-| 已安装的 `/opt/osx64-grub/2.16/boot.img` | 整盘 MBR 前 440 字节 |
+| 本次自编的 `sdk/root/opt/osx64-grub/2.16/boot.img` | 整盘 MBR 前 440 字节 |
 | 按目标 BOOT UUID 生成的 `core.img` | 整盘 LBA 1 起的嵌入区 |
 | `sdk/root/opt/osx64-sdk/<版本>/` | SYSTEM `/opt/osx64-sdk/<版本>/` |
-| 已安装的 `/opt/osx64-grub/2.16/` | SYSTEM `/opt/osx64-grub/2.16/` |
+| 本次自编的 `sdk/root/opt/osx64-grub/2.16/` | SYSTEM `/opt/osx64-grub/2.16/` |
 
 分区与运行时目录的完整协议见[磁盘布局](disk-layout.md)。
 先确认目标盘未挂载且没有打开的分区文件，建立新的 MBR、活动
@@ -39,9 +39,12 @@ BOOT ext2、SYSTEM ext2 和不与其他盘重复的 UUID。复制时
 cd /root/osx64-src
 STAGE=$(make -s target-stage-path)
 SDK_DIR=/root/osx64-src/sdk/root/opt/osx64-sdk/v3
+GRUB_KIT=/root/osx64-src/sdk/root/opt/osx64-grub/2.16
 test -f "$STAGE/boot/kernels/fallback/kernel.elf"
 test -f "$STAGE/system/os/fallback/bin/sh"
 test -x "$SDK_DIR/bin/gcc"
+test -x "$GRUB_KIT/bin/grub-mkimage"
+test -f "$GRUB_KIT/boot.img"
 
 # 在第二阶段创建并挂载 BOOT_MNT、SYSTEM_MNT 后：
 cp -a "$STAGE/boot/." "$BOOT_MNT/"
@@ -49,7 +52,7 @@ cp -a "$STAGE/system/os/fallback/." "$SYSTEM_MNT/os/fallback/"
 mkdir -p "$SYSTEM_MNT/opt/osx64-sdk" "$SYSTEM_MNT/opt/osx64-grub"
 cp -a "$SDK_DIR" "$SYSTEM_MNT/opt/osx64-sdk/v3"
 ln -s v3 "$SYSTEM_MNT/opt/osx64-sdk/current"
-cp -a /opt/osx64-grub/2.16 "$SYSTEM_MNT/opt/osx64-grub/2.16"
+cp -a "$GRUB_KIT" "$SYSTEM_MNT/opt/osx64-grub/2.16"
 cp -a /persist/local/. "$SYSTEM_MNT/local/"
 printf 'set os_release=fallback\n' > "$BOOT_MNT/boot.cfg"
 ```
@@ -58,11 +61,24 @@ printf 'set os_release=fallback\n' > "$BOOT_MNT/boot.cfg"
 **不能照搬**。先查看 `$STAGE/boot/grub/grub.cfg` 中的 `root=UUID=`，
 把它记为 `SOURCE_SYSTEM_UUID`；用第二阶段的 `sed` 命令从这个暂存菜单
 生成目标 BOOT 菜单，将其替换为**新目标 U 盘**的 `SYSTEM_UUID`。
-本次 8570p 暂存菜单中的旧值为
-`e4111bf5-72e9-488d-8e6f-1a4b3f23eff0`，重编后应重新读取。
-`GRUB_KIT` 使用 `/opt/osx64-grub/2.16`；当前仓库内没有已构建的
-`target/toolchain/grub/2.16/`。在复制、改菜单和检查文件后，再照第二阶段
-生成该 U 盘 BOOT UUID 专属的 core，完成同步、卸载和整盘引导区写入。
+`GRUB_KIT` 指向第三阶段的目标机自编结果。它尚未安装到运行系统的
+`/opt/osx64-grub/2.16`，因此第二阶段调用已安装 `mkcore` 的一行要换成
+直接调用这次自编的 `grub-mkimage`。在目标 BOOT UUID 已确定、菜单
+已按目标 SYSTEM UUID 改好之后执行：
+
+```sh
+CORE=/tmp/target-core.img
+CORE_CFG=/tmp/target-core.cfg
+printf 'search --fs-uuid --set=root %s\nset prefix=($root)/grub\nnormal\n' \
+    "$BOOT_UUID" > "$CORE_CFG"
+"$GRUB_KIT/bin/grub-mkimage" -O i386-pc -d "$GRUB_KIT/i386-pc" \
+    -p /grub -c "$CORE_CFG" -o "$CORE" \
+    biosdisk part_msdos ext2 search search_fs_uuid normal configfile \
+    multiboot all_video
+```
+
+随后照第二阶段检查 `CORE` 大小、首扇区指针及嵌入区容量，并用
+`$GRUB_KIT/boot.img` 和 `$CORE` 完成同步、卸载和整盘引导区写入。
 
 用户自建服务不在版本目录中。若第二只 U 盘启动后也要运行它们，
 另行复制 `/etc/services/user/` 下的服务定义及 `.enabled` 标记，

@@ -1,3 +1,31 @@
+diff --git a/grub-core/genmoddep.awk b/grub-core/genmoddep.awk
+index ab457cb..2771755 100644
+--- a/grub-core/genmoddep.awk
++++ b/grub-core/genmoddep.awk
+@@ -63,7 +63,20 @@ END {
+     }
+     modlist = ""
+     depcount[mod] = 0
+-    n = asorti(uniqmods, w)
++    # POSIX awk has no asorti(). Keep the output deterministic with a small
++    # insertion sort; each module has only a handful of dependencies.
++    n = 0
++    for (depmod in uniqmods)
++      w[++n] = depmod
++    for (i = 2; i <= n; i++) {
++      depmod = w[i]
++      j = i - 1
++      while (j >= 1 && w[j] > depmod) {
++        w[j + 1] = w[j]
++        j--
++      }
++      w[j + 1] = depmod
++    }
+     for (i = 1; i <= n; i++) {
+       depmod = w[i]
+       modlist = modlist " " depmod;
+diff --git a/grub-core/lib/gnulib/getprogname.c b/grub-core/lib/gnulib/getprogname.c
+index 62a4800..f772d43 100644
 --- a/grub-core/lib/gnulib/getprogname.c
 +++ b/grub-core/lib/gnulib/getprogname.c
 @@ -287,6 +287,8 @@ getprogname (void)
