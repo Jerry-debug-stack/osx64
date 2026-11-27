@@ -4,6 +4,7 @@ set -eu
 self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$self/../.." && pwd)
 . "$self/config-state.sh"
+. "$self/sdk-profile.sh"
 src="$repo/target/sdk-sources/src"
 root="$repo/target/build/sdk"
 host="$root/host"
@@ -64,27 +65,25 @@ configure_component() {
 export PATH="$host/bin:$PATH"
 export MAKEINFO=true
 unset CC CXX CFLAGS CXXFLAGS || :
+export CFLAGS=$sdk_host_cflags CXXFLAGS=$sdk_host_cxxflags
 
 echo '[sdk 1/8] host binutils'
 configure_component host-binutils "$src/binutils-2.47" \
     --build="$build" --host="$build" --target="$target" \
-    --prefix="$host" --disable-nls --disable-werror --disable-gdb \
-    --disable-sim --disable-libdecnumber --disable-multilib
+    --prefix="$host" $sdk_binutils_options
 make -C "$root/host-binutils" -j"$jobs" all-binutils all-gas all-ld
 make -C "$root/host-binutils" install-binutils install-gas install-ld
 
 echo '[sdk 2/8] host cross GCC'
 configure_component host-gcc "$src/gcc-16.2.0" \
+    CFLAGS_FOR_TARGET="$sdk_runtime_cflags" \
+    CXXFLAGS_FOR_TARGET="$sdk_runtime_cflags" \
     --build="$build" --host="$build" --target="$target" \
     --prefix="$host" --with-sysroot="$sysroot" \
     --with-native-system-header-dir=/usr/include \
-    --enable-languages=c,c++ --enable-threads=single --with-newlib \
-    --disable-bootstrap --disable-multilib --disable-nls --disable-shared \
-    --disable-libssp --disable-libquadmath --disable-libgomp \
-    --disable-libatomic --disable-gcov --disable-tls --disable-lto \
-    --disable-libstdcxx-pch --disable-libstdcxx-time \
-    --without-isl --without-zstd
+    $sdk_gcc_options
 make -C "$root/host-gcc" -j"$jobs" all-gcc
+strip --strip-debug "$root/host-gcc/gcc/cc1" "$root/host-gcc/gcc/cc1plus"
 make -C "$root/host-gcc" install-gcc
 
 echo '[sdk 3/8] osx64 runtime and C++ library'
@@ -135,11 +134,10 @@ export SDK_BUILD_SYSROOT="$sysroot"
 export SDK_TARGET_DEPS="$deps"
 export CC="$self/sdk-target-cc.sh"
 export CXX="$self/sdk-target-cxx.sh"
-export CFLAGS='-std=gnu11 -O2 -g -mstackrealign -fno-stack-protector -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L'
-export CXXFLAGS='-O2 -g -mstackrealign -fno-stack-protector -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L'
+export CFLAGS=$sdk_target_cflags CXXFLAGS=$sdk_target_cxxflags
 configure_component target-gmp "$src/gmp-6.3.0" \
     --build="$build" --host="$target" --prefix="$deps" \
-    --disable-shared --enable-static
+    --disable-shared --enable-static --disable-assembly
 make -C "$root/target-gmp" -j"$jobs"
 make -C "$root/target-gmp" install
 configure_component target-mpfr "$src/mpfr-4.2.1" \
@@ -160,8 +158,7 @@ mkdir -p "$stage"
 configure_component target-binutils "$src/binutils-2.47" \
     --build="$build" --host="$target" --target="$target" \
     --prefix="$prefix" --with-sysroot="$prefix/sysroot" \
-    --disable-nls --disable-werror --disable-gdb --disable-sim \
-    --disable-libdecnumber --disable-multilib
+    $sdk_binutils_options
 make -C "$root/target-binutils" -j"$jobs" all-binutils all-gas all-ld
 make -C "$root/target-binutils" DESTDIR="$dest" \
     install-binutils install-gas install-ld
@@ -192,19 +189,19 @@ cp "$src/mawk-1.3.4-20260302/COPYING" \
 
 echo '[sdk 6/8] native GCC'
 configure_component target-gcc "$src/gcc-16.2.0" \
+    CFLAGS_FOR_TARGET="$sdk_runtime_cflags" \
+    CXXFLAGS_FOR_TARGET="$sdk_runtime_cflags" \
+    LDFLAGS=-no-pie \
+    LDFLAGS_FOR_BUILD=-no-pie \
     --build="$build" --host="$target" --target="$target" \
     --prefix="$prefix" --with-sysroot="$prefix/sysroot" \
     --with-build-sysroot="$sysroot" --with-build-time-tools="$host/bin" \
     --with-native-system-header-dir=/usr/include \
     --with-gmp="$deps" --with-mpfr="$deps" --with-mpc="$deps" \
-    --with-newlib --enable-languages=c,c++ --enable-threads=single \
-    --disable-bootstrap --disable-shared --enable-static --disable-nls \
-    --disable-gcov --disable-libssp --disable-libquadmath --disable-libgomp \
-    --disable-libatomic --disable-libstdcxx-threads \
-    --disable-libstdcxx-time --disable-libstdcxx-pch \
-    --disable-tls --disable-lto --disable-plugin --disable-multilib \
-    --disable-libgloss --without-isl --without-zstd
+    $sdk_gcc_options
 make -C "$root/target-gcc" -j"$jobs" all-gcc
+"$host/bin/$target-strip" --strip-debug \
+    "$root/target-gcc/gcc/cc1" "$root/target-gcc/gcc/cc1plus"
 make -C "$root/target-gcc" DESTDIR="$dest" install-gcc
 
 echo '[sdk 7/8] package runtime'
@@ -241,13 +238,12 @@ for item in sysroot/usr/lib/libc.a sysroot/usr/lib/libm.a \
     libexec/gcc/$target/16.2.0/cc1plus; do
     test -s "$stage/$item" || { echo "missing SDK file: $item" >&2; exit 1; }
 done
-find "$stage/bin" "$stage/libexec" -type f -exec sh -c '
-    for item do case $(file -b "$item") in ELF*) strip --strip-debug "$item";; esac; done
-' sh {} +
+sh "$self/strip-release.sh" "$stage" \
+    "$host/bin/$target-strip" "$host/bin/$target-readelf"
 mkdir -p "$(dirname "$release")"
 candidate="$release.tmp.$$"
 rm -rf -- "$candidate"
-cp -a -- "$stage" "$candidate"
+mv -- "$stage" "$candidate"
 rm -rf -- "$release"
 mv -- "$candidate" "$release"
 printf '%s\n' "$input_key" > "$published_key.tmp.$$"

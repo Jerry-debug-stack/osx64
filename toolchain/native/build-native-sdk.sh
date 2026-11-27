@@ -4,6 +4,7 @@ set -eu
 self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$self/../.." && pwd)
 . "$self/config-state.sh"
+. "$self/sdk-profile.sh"
 src="$repo/target/sdk-sources/src"
 root="$repo/target/build/native-sdk"
 deps="$root/deps"
@@ -76,8 +77,7 @@ if [ -f "$published_key" ] && [ "$(cat "$published_key")" = "$input_key" ] &&
     echo "Native SDK up to date: $release"
     exit 0
 fi
-export CFLAGS='-std=gnu11 -O2 -g -mstackrealign -fno-stack-protector -fno-pie -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L'
-export CXXFLAGS='-O2 -g -mstackrealign -fno-stack-protector -fno-pie -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L'
+export CFLAGS=$sdk_target_cflags CXXFLAGS=$sdk_target_cxxflags
 export LDFLAGS='-static -no-pie'
 
 echo '[target-sdk 2/6] GMP, MPFR, MPC'
@@ -104,8 +104,7 @@ mkdir -p "$stage/bin"
 configure_component binutils "$src/binutils-2.47" \
     --build="$target" --host="$target" --target="$target" \
     --prefix="$prefix" --with-sysroot="$prefix/sysroot" \
-    --disable-nls --disable-werror --disable-gdb --disable-sim \
-    --disable-libdecnumber --disable-multilib
+    $sdk_binutils_options
 make -C "$root/binutils" -j"$jobs" all-binutils all-gas all-ld
 make -C "$root/binutils" DESTDIR="$dest" \
     install-binutils install-gas install-ld
@@ -135,24 +134,17 @@ cp "$src/mawk-1.3.4-20260302/COPYING" \
     "$stage/share/licenses/mawk-COPYING"
 
 echo '[target-sdk 4/6] GCC C and C++'
-# Host tools keep -mstackrealign, while target libgcc needs the normal ABI:
+# Compiler executables keep -mstackrealign, while target libgcc needs the normal ABI:
 # GCC rejects stack realignment in its __builtin_eh_return unwinder.
-target_runtime_cflags='-O2 -g -mno-stackrealign -fno-stack-protector -fno-pie -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L'
 configure_component gcc "$src/gcc-16.2.0" \
-    CFLAGS_FOR_TARGET="$target_runtime_cflags" \
-    CXXFLAGS_FOR_TARGET="$target_runtime_cflags" \
+    CFLAGS_FOR_TARGET="$sdk_runtime_cflags" \
+    CXXFLAGS_FOR_TARGET="$sdk_runtime_cflags" \
     --build="$target" --host="$target" --target="$target" \
     --prefix="$prefix" --with-sysroot="$prefix/sysroot" \
     --with-build-sysroot="$sysroot" --with-build-time-tools="$seed/bin" \
     --with-native-system-header-dir=/usr/include \
     --with-gmp="$deps" --with-mpfr="$deps" --with-mpc="$deps" \
-    --with-newlib --enable-languages=c,c++ --enable-threads=single \
-    --disable-bootstrap --disable-shared --enable-static --disable-nls \
-    --disable-gcov --disable-libssp --disable-libquadmath --disable-libgomp \
-    --disable-libatomic --disable-libstdcxx-threads \
-    --disable-libstdcxx-time --disable-libstdcxx-pch \
-    --disable-tls --disable-lto --disable-plugin --disable-multilib \
-    --disable-libgloss --without-isl --without-zstd
+    $sdk_gcc_options
 make -C "$root/gcc" -j"$jobs" all-gcc all-target-libgcc
 # libstdc++ configure performs link tests with the just-built xgcc.  Give
 # that compiler the osx64 startup objects and newlib syscall wrappers now.
@@ -185,6 +177,8 @@ for library in libstdc++.a libsupc++.a; do
 done
 sh "$self/install-specs.sh" "$stage/bin/gcc" \
     "$stage/lib/gcc/$target/16.2.0/specs"
+sh "$self/strip-release.sh" "$stage" \
+    "$seed/bin/strip" "$seed/bin/readelf"
 
 echo '[target-sdk 6/6] validate and publish'
 for tool in gcc g++ cpp as ld ar ranlib nm objcopy readelf make nasm awk; do

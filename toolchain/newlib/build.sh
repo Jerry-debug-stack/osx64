@@ -7,7 +7,7 @@ ROOT=$(CDPATH= cd -- "$SELF/../.." && pwd)
 SRC=${SRC:-"$SELF/src-4.6.0"}
 BUILD_DIR=${BUILD_DIR:-"$ROOT/target/build/toolchain/newlib"}
 PREFIX=${PREFIX:-"$ROOT/target/sysroot/newlib"}
-CFLAGS_FOR_TARGET=${CFLAGS_FOR_TARGET:-"-g -O2 -fno-stack-protector -mstackrealign"}
+CFLAGS_FOR_TARGET=${CFLAGS_FOR_TARGET:--O2 -fno-stack-protector -mstackrealign}
 jobs=${NEWLIB_JOBS:-4}
 case $jobs in *[!0-9]*|'') echo 'NEWLIB_JOBS must be positive' >&2; exit 2;; esac
 [ "$jobs" -gt 0 ] || { echo 'NEWLIB_JOBS must be positive' >&2; exit 2; }
@@ -91,7 +91,7 @@ GLOB_EOF
 for name in collate collcmp fnmatch glob regcomp regexec regerror regfree; do
     extra=
     [ "$name" = glob ] && extra="-include $GLOB_COMPAT"
-    gcc -m64 -g -O2 -fno-builtin -fno-stack-protector -D_LIBC -D_GNU_SOURCE $extra \
+    gcc -m64 -O2 -fno-builtin -fno-stack-protector -D_LIBC -D_GNU_SOURCE $extra \
         -nostdinc -isystem "$TARGET_PREFIX/include" -isystem "$GCC_INCLUDE" \
         -I"$POSIX_SRC" -c "$POSIX_SRC/$name.c" -o "$POSIX_BUILD/$name.o"
 done

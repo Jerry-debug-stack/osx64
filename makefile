@@ -121,7 +121,7 @@ NEWLIB_OBJS := $(NEWLIB_CRT0) $(NEWLIB_CRTI) $(NEWLIB_SYSCALLS)
 NEWLIB_FINI := $(NEWLIB_CRTN)
 NEWLIB_USER_CFLAGS := -D__osx64__ -Iusr/newlib/include $(filter-out -I$(uinc),$(u_cflags))
 
-$(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_INCLUDE)/stdio.h &: $(NEWLIB_SOURCES) toolchain/newlib/build.sh toolchain/native/config-state.sh usr/newlib/include/sys/socket.h usr/newlib/include/sys/un.h
+$(NEWLIB_LIBC) $(NEWLIB_LIBM) $(NEWLIB_INCLUDE)/stdio.h &: $(NEWLIB_SOURCES) toolchain/newlib/build.sh toolchain/native/config-state.sh toolchain/native/sdk-profile.sh usr/newlib/include/sys/socket.h usr/newlib/include/sys/un.h
 	BUILD_DIR="$(abspath $(NEWLIB_BUILD_DIR))" PREFIX="$(abspath $(NEWLIB_PREFIX))" sh toolchain/newlib/build.sh
 	@test -s $(NEWLIB_LIBC) -a -s $(NEWLIB_LIBM) -a -s $(NEWLIB_INCLUDE)/stdio.h
 
