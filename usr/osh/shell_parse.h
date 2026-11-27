@@ -5,6 +5,7 @@
 #include "exec_args.h"
 
 #define SHELL_INPUT_MAX 1024
+#define SHELL_COMMAND_MAX 4096
 #define SHELL_EXPANDED_MAX 8192
 #define SHELL_MAX_COMMANDS 16
 #define SHELL_MAX_ARGS (EXEC_MAX_ARGS + 1)
@@ -33,7 +34,7 @@ typedef struct shell_line {
     shell_command_t commands[SHELL_MAX_COMMANDS];
     int count;
     /* The lexer records variable references for expansion during execution. */
-    char storage[SHELL_INPUT_MAX * 2 + 1];
+    char storage[SHELL_COMMAND_MAX * 2 + 1];
     unsigned int used;
     shell_command_t expanded_commands[SHELL_MAX_COMMANDS];
     char expanded_storage[SHELL_EXPANDED_MAX];

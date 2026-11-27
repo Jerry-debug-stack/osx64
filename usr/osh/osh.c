@@ -70,6 +70,55 @@ static const char *shell_positionals[EXEC_MAX_ARGS + 1];
 
 static void shell_sigint(UNUSED int signum) {}
 
+/* A physical line is complete only when quoting, escaping and a trailing
+ * operator allow it.  Backslash-newline is removed; quoted newlines remain
+ * part of the argument. */
+static int command_continuation(const char *text)
+{
+    char quote = 0;
+    int escaped = 0;
+    char trailing_operator = 0;
+    int trailing_pair = 0;
+    int adjacent_operator = 0;
+    for (const char *p = text; *p; p++) {
+        char c = *p;
+        if (escaped) {
+            escaped = 0;
+            trailing_operator = 0;
+            adjacent_operator = 0;
+        } else if (c == '\\' && quote != '\'') {
+            escaped = 1;
+            adjacent_operator = 0;
+        } else if (quote) {
+            if (c == quote) {
+                quote = 0;
+                trailing_operator = 0;
+            }
+            adjacent_operator = 0;
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+            trailing_operator = 0;
+            adjacent_operator = 0;
+        } else if (c == '|' || c == '<' || c == '>' || c == '&') {
+            trailing_pair = adjacent_operator && c == trailing_operator;
+            trailing_operator = c;
+            adjacent_operator = 1;
+        } else if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+            trailing_operator = 0;
+            trailing_pair = 0;
+            adjacent_operator = 0;
+        } else {
+            adjacent_operator = 0;
+        }
+    }
+    if (escaped) return 2;
+    if (quote || trailing_operator == '|' || trailing_operator == '<' ||
+        trailing_operator == '>' ||
+        (trailing_operator == '&' && trailing_pair))
+        return 1;
+    return 0;
+}
+
 #define SHELL_MAX_JOBS 16
 typedef struct shell_job {
     int id;
@@ -218,10 +267,11 @@ int main(char* argv[])
         }
     }
     char* buffer = malloc(SHELL_INPUT_MAX);
+    char* pending = malloc(SHELL_COMMAND_MAX);
     char* path = interactive ? malloc(256) : NULL;
     char* prompt = interactive ? malloc(512) : NULL;
     shell_line_t *line = malloc(sizeof(*line));
-    if (!buffer || !line || (interactive && (!path || !prompt))) {
+    if (!buffer || !pending || !line || (interactive && (!path || !prompt))) {
         dprintf(2, "osh: out of memory\n");
         exit(1);
     }
@@ -242,23 +292,35 @@ int main(char* argv[])
         .read_size = input_fd == 0 && !interactive ? 1 : 0,
     };
     int last_status = 0;
+    size_t pending_length = 0;
+    int continuation = 0;
     shell_history_t history = {0};
     while (1) {
         reap_jobs();
         if (interactive) {
             if (getcwd(path, 256) < 0)
                 path[0] = '\0';
-            u_format(prompt, 512, "[root %s %s]$", &name[0], path);
+            if (continuation)
+                strcpy(prompt, "> ");
+            else
+                u_format(prompt, 512, "[root %s %s]$", &name[0], path);
         }
         int ret = interactive ?
                   shell_readline(input_fd, prompt, buffer, SHELL_INPUT_MAX,
                                  &history) :
                   input_line_next(&reader, buffer, SHELL_INPUT_MAX);
-        if (ret == INPUT_LINE_EOF)
+        if (ret == INPUT_LINE_EOF) {
+            if (pending_length || continuation) {
+                dprintf(2, "osh: incomplete command at end of input\n");
+                last_status = 1;
+            }
             break;
+        }
         if (ret == INPUT_LINE_INTERRUPTED) {
             printf("\n");
             last_status = 128 + SIGINT;
+            pending_length = 0;
+            continuation = 0;
             continue;
         }
         if (ret == INPUT_LINE_ERROR) {
@@ -269,18 +331,43 @@ int main(char* argv[])
         if (ret == INPUT_LINE_INVALID) {
             dprintf(2, "osh: input line too long or contains NUL\n");
             last_status = 1;
+            pending_length = 0;
+            continuation = 0;
             continue;
         }
         if (ret == INPUT_LINE_TTY_OVERFLOW) {
-            dprintf(2, "osh: terminal input line too long\n");
+            dprintf(2, "osh: terminal input overflow or line too long\n");
             last_status = 1;
+            pending_length = 0;
+            continuation = 0;
             continue;
         }
-        const char *first = buffer;
-        while (*first == ' ' || *first == '\t') first++;
-        if (!*first || *first == '#')
+        size_t length = strlen(buffer);
+        if (pending_length + length + 2 > SHELL_COMMAND_MAX) {
+            dprintf(2, "osh: command too long\n");
+            last_status = 1;
+            pending_length = 0;
+            continuation = 0;
             continue;
-        ret = shell_parse(buffer, line);
+        }
+        if (pending_length && continuation == 1)
+            pending[pending_length++] = '\n';
+        memcpy(pending + pending_length, buffer, length + 1);
+        pending_length += length;
+        continuation = command_continuation(pending);
+        if (continuation == 2) {
+            pending[--pending_length] = 0;
+            continue;
+        }
+        if (continuation) continue;
+        const char *first = pending;
+        while (*first == ' ' || *first == '\t') first++;
+        if (!*first || *first == '#') {
+            pending_length = 0;
+            continue;
+        }
+        ret = shell_parse(pending, line);
+        pending_length = 0;
         if (ret == -1) {
             dprintf(2, "osh: syntax error\n");
             last_status = 1;
@@ -297,6 +384,7 @@ int main(char* argv[])
     shell_history_free(&history);
     free(line);
     free(buffer);
+    free(pending);
     exit(last_status);
 }
 
