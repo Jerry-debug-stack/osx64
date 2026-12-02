@@ -6,6 +6,7 @@
 #include "task.h"
 #include "fs/fs.h"
 #include "fs/block.h"
+#include "view/view.h"
 
 /* Only topology threads enumerate devices. The syscall publishes a request
  * and waits without holding a controller, VFS, or block-device lock. */
@@ -36,10 +37,18 @@ void usb_scan_finished(enum usb_scan_host host, uint64_t generation)
 
 static int usb_scan_wait(enum usb_scan_host host, uint64_t generation)
 {
+    static const char *const names[USB_SCAN_HOST_COUNT] = {
+        "EHCI", "UHCI", "xHCI"
+    };
     uint64_t start = hpet_time_ns();
     while (__atomic_load_n(&finished[host], __ATOMIC_ACQUIRE) < generation) {
-        if (hpet_time_ns() - start >= 30 * 1000000000ULL)
+        if (hpet_time_ns() - start >= 30 * 1000000000ULL) {
+            wb_printf("[ USB ] %s scan timed out (request %lu, done %lu)\n",
+                      names[host], (unsigned long)generation,
+                      (unsigned long)__atomic_load_n(&finished[host],
+                                                      __ATOMIC_ACQUIRE));
             return OS_ERR_TIMEOUT;
+        }
         sys_yield();
     }
     return 0;
@@ -54,12 +63,15 @@ int sys_usb_scan(void)
     uint64_t xhci = __atomic_add_fetch(&requested[USB_SCAN_XHCI], 1,
                                        __ATOMIC_RELEASE);
     int result = usb_scan_wait(USB_SCAN_EHCI, ehci);
-    if (result == 0) result = usb_scan_wait(USB_SCAN_XHCI, xhci);
-    if (result == 0) {
-        uint64_t uhci = __atomic_add_fetch(&requested[USB_SCAN_UHCI], 1,
-                                           __ATOMIC_RELEASE);
-        result = usb_scan_wait(USB_SCAN_UHCI, uhci);
-    }
+    int xhci_result = usb_scan_wait(USB_SCAN_XHCI, xhci);
+    /* A stalled EHCI must not suppress the companion or an independent xHCI
+     * scan. UHCI starts only after EHCI has handed off its root ports (or its
+     * wait has expired). Report the first failure after all hosts were tried. */
+    uint64_t uhci = __atomic_add_fetch(&requested[USB_SCAN_UHCI], 1,
+                                       __ATOMIC_RELEASE);
+    int uhci_result = usb_scan_wait(USB_SCAN_UHCI, uhci);
+    if (result == 0) result = xhci_result;
+    if (result == 0) result = uhci_result;
     mutex_unlock(&scan_lock);
     return result;
 }
