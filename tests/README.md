@@ -32,6 +32,10 @@ TFTP, HTTP, source binding, routes, link failover, MAC-specific persistent
 configuration, DNS, and the SSH banner. Logs and overlays remain in the
 chosen output directory.
 
+Some command sandboxes hide `/dev/kvm` even when host KVM works. If a sandboxed
+check cannot see the device, retry the QEMU test with host device access before
+concluding that KVM is unavailable. Do not substitute TCG for this test.
+
 ```sh
 python3 tests/multinic_qemu.py \
   --image target/images/<配置>/default/hdd.img \
