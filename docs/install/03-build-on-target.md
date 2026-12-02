@@ -23,11 +23,9 @@ make target-source-bundle
 ## 目标机编译
 
 将装有源码包的 U 盘挂载到目标机后，直接从 U 盘上的 tar 顺序读取，
-把文件解到内置盘。不要先将整个 tar 复制到 `/root`：当前 ext2
-实现尚无三级间接块；如果 SYSTEM 使用 1 KiB 文件系统块，单文件
-最多 67,383,296 字节，大源码包会在此处报 `Value too large for
-defined data type`。下面的 `SOURCE_TAR` 应指向实际 U 盘文件，
-不要写死设备编号：
+把文件解到内置盘，可避免在 SYSTEM 上额外保存一份大归档。ext2 已
+支持三级间接块；单文件仍受当前 32 位文件大小限制。下面的
+`SOURCE_TAR` 应指向实际 U 盘文件，不要写死设备编号：
 
 ```sh
 SOURCE_TAR=/path/to/osx64-target-sources.tar

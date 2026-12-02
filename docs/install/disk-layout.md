@@ -24,7 +24,7 @@
 | LBA 0，字节 440–511 | 磁盘标识、四项分区表、`55 aa` 签名 | 分区工具创建，不被 `boot.img` 覆盖 |
 | LBA 1–2047 | `core.img`，其余为空 | `core.img` 从 LBA 1 开始且不能覆盖 BOOT |
 | LBA 2048–67583 | 分区 1：32 MiB BOOT，ext2，活动分区 | 独立随机 BOOT UUID |
-| LBA 67584–1046527 | 分区 2：478 MiB SYSTEM，ext2 | 独立随机 SYSTEM UUID |
+| LBA 67584–1046527 | 分区 2：478 MiB SYSTEM，256 字节 inode 的 ext 扩展时间子集 | 独立随机 SYSTEM UUID |
 | LBA 1046528–1048575 | 未分配尾部 1 MiB | 仅当前验证镜像如此 |
 
 `boot.img` 的扇区指针必须指向 LBA 1；当前生成的 `core.img` 首扇区
@@ -99,3 +99,17 @@ SYSTEM 上的 `/os/fallback` 是可启动用户版本，不是 SDK 安装前缀�
 8570p 上从安装盘安装内置盘的[手工步骤](02-install-from-installer.md)
 已经列出；从单个产物自动安装到另一只 U 盘的工具仍待实现，不能把
 `makeiso.sh` 当成目标机命令。
+
+## 目标机磁盘工具
+
+| 操作 | 已有工具 | 格式与边界 |
+| --- | --- | --- |
+| BIOS 安装盘 MBR 分区 | `mbedit` | 按字节访问整盘；保留 LBA 1 起的 GRUB core 嵌入区 |
+| UEFI 盘 GPT 分区 | `gptedit` | 写主副 GPT；ESP、BOOT、SYSTEM 分别建分区 |
+| BIOS BOOT 文件系统 | `mkfs.ext2` | 128 字节 inode，供当前 GRUB core 读取 |
+| SYSTEM 文件系统 | `mkfs.ext2 --ext-time` | 256 字节 inode，扩展文件时间；旧内核不得写挂 |
+| UEFI ESP 文件系统 | `mkfs.fat32` | 写双 FAT、FSInfo 与引导扇区；不负责 EFI 文件安装 |
+
+上述工具已覆盖当前手工安装所需的分区和文件系统创建，因此本轮不引入
+Parted 或其他磁盘编辑库。安装引导代码和 EFI 文件仍按各自的安装步骤
+处理，不能把格式化等同于可启动。
