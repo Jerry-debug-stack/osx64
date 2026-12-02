@@ -67,7 +67,7 @@ FAT32 文件名规则：读写均支持 VFAT 长目录项，读取短目录项�
 
 先完成磁盘格式安全门：ext2 现在只接受本驱动理解的 superblock 特性，拒绝 extents、metadata checksum 等未实现特性；目录 inode 标记为 htree 索引或普通文件使用未实现的高位大小时也拒绝。当前镜像正常启动，双 CPU KVM 的不兼容特性注入由 `tests/ext2_feature_gate_qemu.py` 验证会停止挂载。扩展时间字段尚未启用。
 
-磁盘时间范围、扩展 inode 格式、旧盘兼容与迁移路径见 [ext 文件时间迁移](storage/ext-time-migration.md)。`makeiso.sh` 的新 SYSTEM 和目标机 `mkfs.ext2 --ext-time` 都使用 256 字节 inode 与 `EXTRA_ISIZE`；旧 `mkfs.ext2` 仍生成 128 字节 inode。`tests/ext2_extended_time_qemu.py` 验证两种目标格式化路径、旧格式范围限制、负时间与 2038/2106 后时间的写入及重启读回、原始磁盘字段和 `e2fsck`；畸形扩展字段被拒绝。新 SYSTEM 的完整镜像已在双 CPU KVM 启动。实际旧盘文件迁移与真机安装未在本轮执行。
+磁盘时间范围、扩展 inode 格式、旧盘兼容与迁移路径见 [ext 文件时间迁移](storage/ext-time-migration.md)。`makeiso.sh` 的新 SYSTEM 和目标机 `mkfs.ext2 --ext-time` 都使用 256 字节 inode 与 `EXTRA_ISIZE`；旧 `mkfs.ext2` 仍生成 128 字节 inode。`tests/ext2_extended_time_qemu.py` 验证两种目标格式化路径、旧格式范围限制、负时间与 2038/2106 后时间的写入及重启读回、原始磁盘字段和 `e2fsck`；畸形扩展字段被拒绝。`e2fsck -fy` 还发现并促使修复了格式化器根目录 `..` 项缺失的类型字节，修复后检查无需再修改新卷。新 SYSTEM 的完整镜像已在双 CPU KVM 启动。实际旧盘文件迁移与真机安装未在本轮执行。
 
 - [x] 清点内核计时、`stat`/`utimens` 等用户 ABI、newlib `time_t`、磁盘 inode 字段和安装工具的时间范围；用 2038 前后、负时间及重启后读取区分各层溢出点。
 - [x] 比较方案并确定支持的磁盘格式：采用 ext2 块映射与 ext4 扩展 inode 时间字段，校验 superblock 特性、inode 大小及 `i_extra_isize`；仍拒绝 extents、日志、校验和等未实现特性。

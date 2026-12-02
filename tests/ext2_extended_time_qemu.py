@@ -214,6 +214,14 @@ def main():
         after_part = extract_part(after, work / "extended-after-part.img")
         check_disk_timestamps(after_part)
         fsck(after_part)
+        repaired = work / "extended-e2fsck-write.img"
+        shutil.copyfile(after_part, repaired)
+        checked = subprocess.run(["e2fsck", "-fy", str(repaired)],
+                                 cwd=ROOT, check=True, capture_output=True,
+                                 text=True)
+        if "FILE SYSTEM WAS MODIFIED" in checked.stdout:
+            raise AssertionError("e2fsck repaired a freshly created ext volume")
+        check_disk_timestamps(repaired)
         dialogue(image, after, work / "extended-read",
                  "@prompt::mount /dev/sdb1 /mnt",
                  "@prompt::/mnt/PROBE verify", "EXT_TIME_READBACK_OK::",

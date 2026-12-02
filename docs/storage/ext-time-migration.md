@@ -16,7 +16,7 @@ superblock 上的未知或未实现特性仍拒绝挂载。尤其不能因为采
 
 宿主 `make all` 的 SYSTEM 镜像使用 `mke2fs -t ext2 -I 256 -O extra_isize`；目标机用 `mkfs.ext2 --ext-time DEVICE` 创建新 SYSTEM，块大小仍在交互提示时选择。BOOT 仍用旧格式。旧 `mkfs.ext2 DEVICE` 的 128 字节 inode 行为不变。
 
-`tests/ext2_extended_time_qemu.py` 在双核 KVM 中分别调用目标机两种格式化模式，以 newlib `utimensat/stat` 检查负时间、2040 年、2106 年后的时间和旧格式的范围拒绝；新格式还检查原始磁盘字段、重启后读回及宿主 `e2fsck -fn`。畸形 superblock 最小扩展长度及根 inode 扩展长度会被拒绝。宿主 `debugfs` 1.47.4 对本次 2040 年字段仍显示 2176 年，而 [Linux ext4 编解码](https://github.com/torvalds/linux/blob/master/fs/ext4/ext4.h) 和原始字段与内核读回符合签名低 32 位加 epoch 的定义；不要仅凭 `debugfs stat` 的日期判断此格式是否正确。
+`tests/ext2_extended_time_qemu.py` 在双核 KVM 中分别调用目标机两种格式化模式，以 newlib `utimensat/stat` 检查负时间、2040 年、2106 年后的时间和旧格式的范围拒绝；新格式还检查原始磁盘字段、重启后读回及宿主 `e2fsck -fn/-fy`。`e2fsck -fy` 对新建卷无需修复，并保留扩展时间字段。畸形 superblock 最小扩展长度及根 inode 扩展长度会被拒绝。宿主 `debugfs` 1.47.4 对本次 2040 年字段仍显示 2176 年，而 [Linux ext4 编解码](https://github.com/torvalds/linux/blob/master/fs/ext4/ext4.h) 和原始字段与内核读回符合签名低 32 位加 epoch 的定义；不要仅凭 `debugfs stat` 的日期判断此格式是否正确。
 
 ## 创建、迁移和回退
 

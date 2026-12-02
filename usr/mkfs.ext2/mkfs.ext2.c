@@ -724,6 +724,7 @@ int create_initial_dirs(void) {
     entry = (struct ext2_dir_entry_2 *)(data_buf + 12);
     entry->inode = root_inode_num;
     entry->name_len = 2;
+    entry->file_type = DT_DIR;
     entry->rec_len = 12;   // 暂时设为12，后面会调整第三个目录项
     entry->name[0] = '.';
     entry->name[1] = '.';
