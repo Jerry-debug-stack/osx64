@@ -153,9 +153,15 @@ int xhci_device_alloc_data(const xhci_caps_t *caps,
     if (xhci_dma_take(pages, XHCI_BULK_DATA_ALLOC_PAGES, caps->dma_64bit,
                       &allocation, &mapped) != 0)
         return -1;
-    /* A single Normal TRB may not span a 64 KiB physical boundary. The
-     * third page lets an 8 KiB window start at the next boundary. */
-    uint32_t offset = (allocation & 0xffffu) == 0xf000u ? 4096 : 0;
+    /* One Normal TRB must stay inside a 64 KiB physical window. The extra
+     * pages let the data buffer skip to the next window when necessary. */
+    uint32_t remaining = 0x10000u - (allocation & 0xffffu);
+    uint32_t offset = remaining < XHCI_BULK_DATA_BYTES ? remaining : 0;
+    if (offset + XHCI_BULK_DATA_BYTES >
+        XHCI_BULK_DATA_ALLOC_PAGES * 4096u) {
+        pages->free(XHCI_BULK_DATA_ALLOC_PAGES, allocation, pages->context);
+        return -1;
+    }
     device->data_allocation_physical = allocation;
     device->data_physical = allocation + offset;
     device->data = (uint8_t *)mapped + offset;

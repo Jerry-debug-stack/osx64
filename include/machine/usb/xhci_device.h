@@ -3,8 +3,9 @@
 
 #include "machine/usb/xhci_dma.h"
 
-#define XHCI_BULK_DATA_BYTES 8192u
-#define XHCI_BULK_DATA_ALLOC_PAGES 3u
+#define XHCI_BULK_DATA_BYTES (32u * 1024u)
+/* Eight data pages plus up to seven pages to avoid a 64 KiB TRB crossing. */
+#define XHCI_BULK_DATA_ALLOC_PAGES 15u
 
 /* DMA pages are private to one enabled slot. Reclaim only after Disable Slot
  * completes or HCHalted confirms that the controller has stopped DMA. */
