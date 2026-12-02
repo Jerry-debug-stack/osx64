@@ -2,6 +2,8 @@
 #include "mm/mm.h"
 #include "mm/mmap.h"
 #include "task.h"
+#include "lib/string.h"
+#include "uconst.h"
 #include "uerror.h"
 
 #define VM_PAGE_SIZE 4096ULL
@@ -61,18 +63,8 @@ static bool vm_gap_free(const vm_region_t *regions, uint64_t start,
     return true;
 }
 
-int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
-                 int fd, uint64_t offset)
+static int64_t vm_find_space(const pcb_t *task, uint64_t hint, uint64_t size)
 {
-    pcb_t *task = get_current();
-    if (task->is_ker || !length || fd != -1 || offset)
-        return OS_ERR_INVALID;
-    if (flags != (VM_MAP_PRIVATE | VM_MAP_ANON) ||
-        (prot & ~(VM_PROT_READ | VM_PROT_WRITE)))
-        return OS_ERR_UNSUPPORTED;
-    if (length > USER_MMAP_END - USER_MMAP_START)
-        return OS_ERR_NO_MEMORY;
-    uint64_t size = (length + VM_PAGE_SIZE - 1) & ~(VM_PAGE_SIZE - 1);
     uint64_t start = USER_MMAP_START;
     uint64_t suggested = hint & ~(VM_PAGE_SIZE - 1);
     if (hint && vm_gap_free(task->vm_regions, suggested, size)) {
@@ -86,16 +78,140 @@ int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
         if (start > USER_MMAP_END || size > USER_MMAP_END - start)
             return OS_ERR_NO_MEMORY;
     }
-    vm_region_t *area = kmalloc(sizeof(*area));
-    if (!area) return OS_ERR_NO_MEMORY;
-    area->start = start;
-    area->end = start + size;
-    area->prot = (unsigned)prot;
+    return (int64_t)start;
+}
+
+static void vm_insert_region(pcb_t *task, vm_region_t *area)
+{
     vm_region_t **slot = &task->vm_regions;
-    while (*slot && (*slot)->start < start) slot = &(*slot)->next;
+    while (*slot && (*slot)->start < area->start) slot = &(*slot)->next;
     area->next = *slot;
     *slot = area;
-    return (int64_t)start;
+}
+
+static bool vm_file_span_valid(const inode_t *inode, uint64_t offset,
+                               uint64_t length)
+{
+    if (offset > inode->size) return false;
+    uint64_t available = inode->size - offset;
+    if (length <= available) return true;
+    /* The last partial file page may be mapped with a zero-filled tail.
+     * Whole pages beyond EOF need SIGBUS, which this snapshot API lacks. */
+    return available && (length - 1) / VM_PAGE_SIZE ==
+                        (available - 1) / VM_PAGE_SIZE;
+}
+
+/* File mappings are eager private snapshots. No VFS operation runs from a
+ * page-fault handler, including faults raised under a VFS metadata lock. */
+static int vm_copy_file(pcb_t *task, file_t *file, uint64_t start,
+                        uint64_t length, uint64_t offset, int prot)
+{
+    inode_t *inode = file->inode;
+    uint64_t size = (length + VM_PAGE_SIZE - 1) & ~(VM_PAGE_SIZE - 1);
+    uint64_t populated = 0;
+    int error = 0;
+
+    read_lock(&inode->i_meta_lock);
+    if (!vm_file_span_valid(inode, offset, length)) {
+        error = OS_ERR_INVALID;
+        goto out;
+    }
+    uint64_t available = inode->size - offset;
+    /* Page tables and other tasks need headroom while the snapshot is built.
+     * The physical allocator does not yet recover from total exhaustion. */
+    uint64_t pages = size / VM_PAGE_SIZE;
+    uint64_t free_pages = mm_free_pages_snapshot();
+    if (free_pages < 64 || pages > (free_pages - 64) / 2) {
+        error = OS_ERR_NO_MEMORY;
+        goto out;
+    }
+    for (uint64_t index = 0; index < pages; index++) {
+        uint64_t phy = alloc_n_pages_4k(1);
+        if (!phy) { error = OS_ERR_NO_MEMORY; break; }
+        char *page = easy_phy2linear(phy);
+        memset(page, 0, VM_PAGE_SIZE);
+        uint64_t from = index * VM_PAGE_SIZE;
+        uint64_t want = length - from;
+        if (want > VM_PAGE_SIZE) want = VM_PAGE_SIZE;
+        if (from >= available) want = 0;
+        else if (want > available - from) want = available - from;
+        int64_t pos = (int64_t)(offset + from);
+        uint64_t copied = 0;
+        while (copied < want) {
+            ssize_t n = file->file_ops->read(file, page + copied,
+                                              want - copied, &pos);
+            if (n <= 0 || (uint64_t)n > want - copied) {
+                error = n < 0 ? (int)n : OS_ERR_IO;
+                break;
+            }
+            copied += (uint64_t)n;
+        }
+        if (error) {
+            free_n_pages_4k(1, phy);
+            break;
+        }
+        put_page_4k(phy, start + from, task->cr3,
+                    (prot & VM_PROT_WRITE) ? 1 : 2);
+        populated += VM_PAGE_SIZE;
+    }
+out:
+    read_unlock(&inode->i_meta_lock);
+    if (error && populated)
+        unmap_user_range(start, start + populated, task->cr3);
+    return error;
+}
+
+int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
+                 int fd, uint64_t offset)
+{
+    pcb_t *task = get_current();
+    if (task->is_ker || !length)
+        return OS_ERR_INVALID;
+    if (flags != (VM_MAP_PRIVATE | VM_MAP_ANON) && flags != VM_MAP_PRIVATE)
+        return OS_ERR_UNSUPPORTED;
+    if (prot & ~(VM_PROT_READ | VM_PROT_WRITE))
+        return OS_ERR_UNSUPPORTED;
+    if (length > USER_MMAP_END - USER_MMAP_START)
+        return OS_ERR_NO_MEMORY;
+    bool anonymous = (flags & VM_MAP_ANON) != 0;
+    file_t *file = NULL;
+    if (anonymous) {
+        if (fd != -1 || offset) return OS_ERR_INVALID;
+    } else {
+        if (offset & (VM_PAGE_SIZE - 1)) return OS_ERR_INVALID;
+        if (fd < 0 || fd >= NR_OPEN_DEFAULT || !(file = task->fds[fd].file))
+            return OS_ERR_BAD_FD;
+        if (!file->inode || !S_ISREG(file->inode->mode) ||
+            !file->file_ops || !file->file_ops->read)
+            return OS_ERR_UNSUPPORTED;
+        if ((file->flags & O_ACCMODE) == O_WRONLY)
+            return OS_ERR_BAD_FD;
+    }
+    uint64_t size = (length + VM_PAGE_SIZE - 1) & ~(VM_PAGE_SIZE - 1);
+    int64_t start = vm_find_space(task, hint, size);
+    if (start < 0) return start;
+    vm_region_t *area = kmalloc(sizeof(*area));
+    if (!area) return OS_ERR_NO_MEMORY;
+    area->start = (uint64_t)start;
+    area->end = (uint64_t)start + size;
+    area->prot = (unsigned)prot;
+    area->next = NULL;
+    if (file && prot) {
+        int error = vm_copy_file(task, file, (uint64_t)start,
+                                 length, offset, prot);
+        if (error < 0) {
+            kfree(area);
+            return error;
+        }
+    } else if (file) {
+        /* PROT_NONE only reserves an inaccessible range. */
+        read_lock(&file->inode->i_meta_lock);
+        bool valid = vm_file_span_valid(file->inode, offset, length);
+        read_unlock(&file->inode->i_meta_lock);
+        if (!valid) { kfree(area); return OS_ERR_INVALID; }
+    }
+    vm_insert_region(task, area);
+    return start;
 }
 
 int sys_munmap(uint64_t address, uint64_t length)

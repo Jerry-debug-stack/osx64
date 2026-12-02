@@ -55,8 +55,11 @@ lseek/close`, `select` over `poll`, `O_APPEND`, `fopen/fgets`, `isatty`, `stat`,
 `argc/argv`, `errno`, and `getpid` in QEMU. The adapter also provides the
 basic POSIX names used by newlib's reentrant layer. `select`/`poll` are
 available. Anonymous `mmap` supports private mappings with read, write, and
-no-access protection; `munmap` accepts partial ranges. File-backed, shared,
-fixed-address, and executable mappings are not implemented. Other POSIX
+no-access protection; `munmap` accepts partial ranges. Regular files support
+private mappings as eager snapshots: mapping reads the file immediately,
+does not advance its fd position, and never writes changes back. The EOF page
+has a zero-filled tail; mapping further whole pages beyond EOF is rejected.
+Shared, fixed-address, and executable mappings are not implemented. Other POSIX
 interfaces such as full permission handling and threads remain incomplete.
 
 `osctl` also uses newlib. Its release publication needs to detect a failed

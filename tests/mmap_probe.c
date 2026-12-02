@@ -67,6 +67,43 @@ int main(int argc, char **argv)
     void *sparse = mmap(NULL, sparse_size, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (sparse == MAP_FAILED || munmap(sparse, sparse_size)) return 1;
+
+    int source = open("/mnt/triple/mapdata", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (source < 0 || lseek(source, 4096, SEEK_SET) != 4096 ||
+        write(source, "snapshot", 8) != 8) return 1;
+    off_t old_pos = lseek(source, 0, SEEK_CUR);
+    char *private_file = mmap(NULL, 8, PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE, source, 4096);
+    char *two_pages = mmap(NULL, 4096 + 8, PROT_READ,
+                            MAP_PRIVATE, source, 0);
+    char *tail = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, source, 4096);
+    if (private_file == MAP_FAILED ||
+        two_pages == MAP_FAILED || tail == MAP_FAILED ||
+        tail[8] != 0 || tail[4095] != 0 ||
+        two_pages[0] != 0 ||
+        two_pages[4095] != 0 ||
+        memcmp(two_pages + 4096, "snapshot", 8) != 0 ||
+        memcmp(private_file, "snapshot", 8) != 0 ||
+        lseek(source, 0, SEEK_CUR) != old_pos) return 1;
+    errno = 0;
+    if (mmap(NULL, 8, PROT_READ, MAP_SHARED, source, 4096) != MAP_FAILED ||
+        errno != ENOTSUP) return 1;
+    errno = 0;
+    if (mmap(NULL, 8192, PROT_READ, MAP_PRIVATE, source, 4096) != MAP_FAILED ||
+        errno != EINVAL) return 1;
+    close(source);
+    private_file[0] = 'P';
+    source = open("/mnt/triple/mapdata", O_RDWR);
+    char disk_byte = 0;
+    if (source < 0 || lseek(source, 4096, SEEK_SET) != 4096 ||
+        read(source, &disk_byte, 1) != 1 || disk_byte != 's' ||
+        ftruncate(source, 0) != 0 || private_file[0] != 'P' ||
+        private_file[7] != 't' || two_pages[4096] != 's' ||
+        tail[0] != 's') return 1;
+    close(source);
+    if (munmap(private_file, 8) || munmap(two_pages, 4096 + 8) ||
+        munmap(tail, 4096)) return 1;
+    puts("mmap private file: OK");
     char hex[32];
     snprintf(hex, sizeof(hex), "%lx", (unsigned long)base);
     char *args[] = { argv[0], "exec-check", hex, NULL };
