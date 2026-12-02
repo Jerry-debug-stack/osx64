@@ -6,6 +6,7 @@
 #include "fs/fs.h"
 #include "fs/ext2.h"
 #include "fs/block_cache.h"
+#include "fs/file_cache.h"
 #include "lib/string.h"
 #include "view/view.h"
 #include "lib/io.h"
@@ -656,6 +657,10 @@ int block_disk_unpublish(block_device_t *disk)
         return OS_ERR_IO;
 
     real_device_t *real = (real_device_t *)disk;
+    uint64_t lost_files = file_cache_discard_offline_disk(disk);
+    if (lost_files)
+        wb_printf("[ BLOCK ] %s removed with %lu dirty file pages lost\n",
+                  disk->name, lost_files);
     uint64_t lost = block_cache_forget_disk(disk);
     if (lost)
         wb_printf("[ BLOCK ] %s removed with %lu dirty cache blocks lost\n",

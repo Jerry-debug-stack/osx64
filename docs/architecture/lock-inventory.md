@@ -92,7 +92,7 @@ cmos_lock
 | `file_t.lock` | `include/fs/fs.h`；共享 file 的位置与单次 I/O | `src/fs/fs.c:vfs_read/vfs_write`；`sys_getdent/lseek` | sleeping mutex |
 | `inode_t.i_data_lock` | `include/fs/fs.h`；同一 inode 的写入、截断串行化 | `src/fs/fs.c:vfs_write/vfs_open(O_TRUNC)/sys_ftruncate/sys_truncate` | sleeping mutex |
 | `inode_t.i_meta_lock` | `include/fs/fs.h`；大小、映射及目录元数据的读写交接，也排斥截断与普通写 | `src/fs/fs.c:vfs_read/write/lookup/getdent/sys_ftruncate/sys_truncate`；`src/fs/ext2.c` 的目录项、unlink 和改名 helper | sleeping rwlock |
-| `cache_lock`、`flush_lock` | `src/fs/file_cache.c`；分别保护文件页索引、pin/dirty/冻结状态，以及串行化全局写回遍历 | `get_page/file_cache_page_*`、`flush_pages` | IRQ-safe spinlock、sleeping mutex |
+| `cache_lock`、`flush_lock` | `src/fs/file_cache.c`；分别保护文件页索引、pin/dirty/冻结状态，以及串行化全局写回与离线回收遍历 | `get_page/file_cache_page_*`、`flush_pages/file_cache_discard_offline_disk` | IRQ-safe spinlock、sleeping mutex |
 | `mapping_lock` | `src/mm/mmap.c`；共享映射登记和 PTE 撤销、文件页冻结期间固定映射集合；将共享页写缺页的 EOF 检查与 PTE.W 授权和截断串行化 | `sys_mmap/munmap`、`fork/exit/exec`、`vm_shared_fault`、`vm_shared_snapshot_batch/vm_shared_set_size`；末次 inode 释放前先放锁 | sleeping mutex |
 | `transaction_lock` | `src/mm/tlb_transaction.c`；一次全 CPU TLB 代数事务及其失效地址数组 | 文件页快照和截断；各 CPU 的 `tlb_safe_point` 不取锁，只确认代数 | sleeping mutex |
 | `ext2_inode_cache_lock` | `src/fs/ext2.c`；全局 inode 缓存查找、发布和摘除 | `ext2_inode_cached_get/ext2_inode_cache_publish/ext2_inode_cache_remove` | sleeping mutex |
@@ -154,6 +154,7 @@ cmos_lock
 | `ahci_device_t.lock -> ahci_request_t.wq.lock`；`ahci_device_t.lock -> CPU_ITEM.ready_list.lock` | 提交和完成；`wake_up_all` 在设备锁内放请求队列锁后逐个发布 ready。`ahci_send` 持设备锁翻译懒页时还有条件边 `-> mm.lock`。 |
 | `file_t.lock/inode_t.i_meta_lock -> block_device_t.cache_gate(read) -> 驱动`；`block_device_t.cache_gate(write) -> 驱动` | `partition_write` 取读侧直到本次写回调返回，`block_flush_disk` 取写侧直到 flush 回调返回；此锁不代替设备下线状态与 `in_flight_io` 计数。驱动回调可再取 AHCI 或 USB 自身锁，改动时须沿具体回调展开。 |
 | `block_device_t.flush_lock -> cache_entry_t.io_lock -> block_device_t.cache_gate(read) -> 驱动`；`cache_entry_t.io_lock -> cache.lock` | AHCI、USB 共用的脏块提交与相邻块合并；`cache.lock` 不跨设备 I/O。手动 USB 拔出先关 `BLOCK_ONLINE` 准入并等 `in_flight_io` 清零，再按此顺序写回，最后发设备 flush。写回失败则不关闭 USB Slot；物理断开后无法写回的脏块在设备 OFFLINE 后从缓存摘除并报告数量。 |
+| `vfs_mgr.mount_lock(read) -> flush_lock -> inode_t.i_data_lock -> inode_t.i_meta_lock -> cache_lock` | USB 物理离线后，撤销设备节点前遍历文件页缓存；挂载锁保护超级块寿命，写回锁排斥并发遍历。只丢弃未固定的页；孤儿 inode 的最后引用在 inode 锁释放后才归还。正常在线写回失败仍保留脏页等待重试。 |
 | `scan_lock` / `unplug_lock` 等待拓扑线程 | sleeping mutex |
 | `ehci_device.bot_lock -> ehci_controller.tt_lock`；`ehci_periodic_qh.request_lock -> ehci_controller.periodic_lock` | BOT 错误恢复持接口命令锁再串行化 TT；周期 QH 的提交/撤销先取本 QH 请求锁，再切换或重建周期表。其余 EHCI/QH、UHCI 与 xHCI 回调仍须做完整锁序核对。 |
 | `xhci_controller_state_t.io_lock` 与块设备离线/发布分阶段 | xHCI 在 `io_lock` 下操作命令和拓扑代际；`block_disk_prepare_unplug`、设备注册与摘除由调用者在锁外执行，避免设备层的 `mount_lock -> namespace_lock` 反向依赖。 |

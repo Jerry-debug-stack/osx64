@@ -34,6 +34,9 @@ int file_cache_flush_inode_locked(inode_t *inode);
 int file_cache_flush_inode(inode_t *inode);
 int file_cache_flush_all(bool aged_only);
 int file_cache_flush_super(super_block_t *sb);
+/* The USB disk is permanently offline. Drop unreachable file pages and
+ * release orphan inodes whose failed writeback can never be retried. */
+uint64_t file_cache_discard_offline_disk(block_device_t *disk);
 
 void file_cache_invalidate(inode_t *inode);
 void file_cache_invalidate_all(void);

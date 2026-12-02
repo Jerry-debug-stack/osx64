@@ -86,6 +86,27 @@ def send_unverified(process, log, output, line, char_delay, timeout):
     return True
 
 
+def hmp_command(monitor_path, command):
+    with socket.socket(socket.AF_UNIX) as monitor:
+        monitor.settimeout(3)
+        monitor.connect(str(monitor_path))
+        monitor.recv(4096)  # Initial prompt.
+        monitor.sendall(command.encode() + b"\n")
+        response = bytearray()
+        deadline = time.monotonic() + 3
+        while b"\r\n(qemu) " not in response:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"QEMU monitor did not finish {command}")
+            ready, _, _ = select.select([monitor], [], [], remaining)
+            if ready:
+                chunk = monitor.recv(8192)
+                if not chunk:
+                    raise RuntimeError("QEMU monitor disconnected")
+                response.extend(chunk)
+        return bytes(response)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True,
@@ -97,6 +118,8 @@ def main():
                         help="attach a writable USB mass-storage disk to xHCI")
     parser.add_argument("--usb-remove-on",
                         help="remove the USB device through QEMU monitor when this guest text appears")
+    parser.add_argument("--usb-reinsert-on",
+                        help="reinsert the removed USB drive when this guest text appears")
     parser.add_argument("--extra-drive-physical-block-size", type=int,
                         choices=(4096,),
                         help="advertise a 512e AHCI test disk")
@@ -131,6 +154,8 @@ def main():
         parser.error("--extra-drive-physical-block-size requires --extra-drive")
     if args.usb_remove_on and not args.usb_drive:
         parser.error("--usb-remove-on requires --usb-drive")
+    if args.usb_reinsert_on and not args.usb_remove_on:
+        parser.error("--usb-reinsert-on requires --usb-remove-on")
 
     image = args.image.resolve(strict=True)
     blkdebug = args.blkdebug_config.resolve(strict=True) if args.blkdebug_config else None
@@ -191,6 +216,7 @@ def main():
     deadline = time.monotonic() + args.timeout
     status = "passed"
     usb_removed = False
+    usb_reinserted = False
     try:
         with (out_dir / "serial.log").open("wb") as log:
             while step_index < len(args.step):
@@ -208,16 +234,28 @@ def main():
                     log.flush()
                     if (args.usb_remove_on and not usb_removed and
                             args.usb_remove_on.encode() in output):
-                        with socket.socket(socket.AF_UNIX) as monitor:
-                            monitor.settimeout(3)
-                            monitor.connect(str(monitor_path))
-                            monitor.recv(4096)
-                            monitor.sendall(b"device_del usbdev\n")
-                            response = monitor.recv(4096)
-                            if b"Error" in response or b"unknown" in response:
-                                status = f"USB removal failed: {response!r}"
-                                break
+                        response = hmp_command(monitor_path, "device_del usbdev")
+                        if b"Error:" in response or b"unknown" in response:
+                            status = f"USB removal failed: {response!r}"
+                            break
                         usb_removed = True
+                    if (args.usb_reinsert_on and usb_removed and
+                            not usb_reinserted and
+                            args.usb_reinsert_on.encode() in output):
+                        response = hmp_command(
+                            monitor_path,
+                            f"drive_add 0 file={usb_overlay},if=none,"
+                            "id=usb1,format=qcow2")
+                        if b"Error:" in response or b"unknown" in response:
+                            status = f"USB drive re-add failed: {response!r}"
+                            break
+                        response = hmp_command(
+                            monitor_path,
+                            "device_add usb-storage,id=usbdev2,drive=usb1,bus=xhci.0")
+                        if b"Error:" in response or b"unknown" in response:
+                            status = f"USB reinsertion failed: {response!r}"
+                            break
+                        usb_reinserted = True
                 expected, line = args.step[step_index]
                 if expected == "@prompt":
                     match = PROMPT.search(output, cursor)
@@ -272,6 +310,8 @@ def main():
                 break
     if status == "passed" and args.usb_remove_on and not usb_removed:
         status = "USB removal marker was not observed"
+    if status == "passed" and args.usb_reinsert_on and not usb_reinserted:
+        status = "USB reinsertion marker was not observed"
     if (digest(image) != image_hash or
             (extra and digest(extra) != extra_hash) or
             (usb and digest(usb) != usb_hash)):

@@ -43,6 +43,7 @@ typedef struct file_cache {
     list_head_t pages;
     list_head_t list;
     uint64_t page_count;
+    uint64_t discard_epoch;
     bool orphan;
 } file_cache_t;
 
@@ -56,6 +57,7 @@ static uint64_t cache_bytes, cache_files, cache_hits, cache_misses;
 static uint64_t cache_bypass_budget, cache_bypass_large;
 static uint64_t cache_load_failures, cache_invalidations;
 static uint64_t flush_epoch;
+static uint64_t discard_epoch;
 static uint64_t resize_epoch;
 static uint64_t writeback_epoch;
 
@@ -758,9 +760,81 @@ void file_cache_invalidate(inode_t *inode)
     if (cache) kfree(cache);
 }
 
+uint64_t file_cache_discard_offline_disk(block_device_t *disk)
+{
+    if (!disk || !disk->removable_usb ||
+        __atomic_load_n(&disk->state, __ATOMIC_ACQUIRE) !=
+                     BLOCK_OFFLINE)
+        return 0;
+    uint64_t discarded = 0;
+    /* An unmount may destroy the superblock after dropping its last dentry.
+     * Keep that namespace stable while taking temporary inode references. */
+    read_lock(&vfs_mgr.mount_lock);
+    mutex_lock(&flush_lock);
+    spin_lock(&cache_lock);
+    uint64_t epoch = ++discard_epoch;
+    spin_unlock(&cache_lock);
+    for (;;) {
+        inode_t *inode = NULL;
+        spin_lock(&cache_lock);
+        list_head_t *pos;
+        list_for_each(pos, &cache_list) {
+            file_cache_t *cache = container_of(pos, file_cache_t, list);
+            if (cache->discard_epoch == epoch || !cache->inode->sb ||
+                !cache->inode->sb->part ||
+                cache->inode->sb->part->parent != disk)
+                continue;
+            cache->discard_epoch = epoch;
+            if (pin_live_inode(cache->inode)) {
+                inode = cache->inode;
+                break;
+            }
+        }
+        spin_unlock(&cache_lock);
+        if (!inode) break;
+
+        mutex_lock(&inode->i_data_lock);
+        write_lock(&inode->i_meta_lock);
+        bool orphan = false;
+        spin_lock(&cache_lock);
+        file_cache_t *cache = inode->data_cache;
+        if (cache) {
+            orphan = cache->orphan;
+            list_head_t *page_pos;
+            list_for_each(page_pos, &cache->pages) {
+                file_page_t *page = container_of(page_pos, file_page_t,
+                                                 inode_link);
+                if (page->dirty && !page->pins) discarded++;
+            }
+        }
+        spin_unlock(&cache_lock);
+        file_cache_invalidate(inode); /* Mapped pages stay pinned. */
+        bool empty = inode->data_cache == NULL;
+        write_unlock(&inode->i_meta_lock);
+        mutex_unlock(&inode->i_data_lock);
+
+        super_block_t *sb = inode->sb;
+        if (orphan && empty) inode_put(inode); /* Orphan's reference. */
+        inode_put(inode); /* Traversal reference. */
+        if (orphan && empty) sb_put(sb);
+    }
+    mutex_unlock(&flush_lock);
+    read_unlock(&vfs_mgr.mount_lock);
+    return discarded;
+}
+
 void file_cache_inode_release(inode_t *inode)
 {
     if (!inode->data_cache) return;
+    /* A permanently removed disk can never satisfy a writeback retry.
+     * Keeping this inode as an orphan would also pin its old superblock. */
+    if (inode->sb && inode->sb->part && inode->sb->part->parent &&
+        inode->sb->part->parent->removable_usb &&
+        __atomic_load_n(&inode->sb->part->parent->state,
+                        __ATOMIC_ACQUIRE) == BLOCK_OFFLINE) {
+        file_cache_invalidate(inode);
+        return;
+    }
     if (file_cache_flush_inode_locked(inode) < 0) {
         spin_lock(&cache_lock);
         file_cache_t *cache = inode->data_cache;
