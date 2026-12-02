@@ -109,6 +109,7 @@ extern int __os_sys_symlink(const char *, const char *);
 extern int __os_sys_readlink(const char *, char *, size_t);
 extern int __os_sys_lstat(const char *, void *);
 extern int __os_sys_sync(void);
+extern int __os_sys_fsync(int fd);
 extern int __os_sys_getppid(void);
 extern int __os_sys_tty_getattr(int, void *);
 extern int __os_sys_tty_getsize(int, void *);
@@ -2061,15 +2062,10 @@ int os_sync(void)
     return result < 0 ? failed(result) : result;
 }
 
-/* Until the kernel has a per-file flush syscall, fsync uses the stronger
- * filesystem-wide flush.  Validate the descriptor and report flush errors;
- * build tools must not mistake a failed writeback for a durable output. */
 int fsync(int fd)
 {
-    int result = __os_sys_fcntl(fd, F_GETFD, 0);
-    if (result < 0)
-        return failed(result);
-    return os_sync();
+    int result = __os_sys_fsync(fd);
+    return result < 0 ? failed(result) : result;
 }
 
 int getdents(int fd, void *dirp, size_t count)

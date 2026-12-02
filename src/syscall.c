@@ -66,6 +66,7 @@ int sys_waitpid(int pid, int *status);
 int sys_waitpid_nonblock(int pid, int *status);
 int sys_waitpid_posix(int pid, int *status, int options);
 int sys_sync(void);
+int sys_fsync(int fd);
 int sys_execv(const char* path, char* const argv[]);
 int sys_reboot(int cmd);
 int sys_clock_gettime(void *addr);
@@ -706,6 +707,7 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_YIELD] = sys_yield,
     [OS_SYS_WAITPID] = sys_waitpid,
     [OS_SYS_SYNC] = sys_sync,
+    [OS_SYS_FSYNC] = sys_fsync,
     [OS_SYS_FORK] = NULL, /* assembly special case */
     [OS_SYS_EXECV] = user_execv,
     [OS_SYS_REBOOT] = sys_reboot,

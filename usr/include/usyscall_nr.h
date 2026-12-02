@@ -136,6 +136,7 @@
 #define OS_SYS_GETITIMER              131
 #define OS_SYS_MMAP                   132
 #define OS_SYS_MUNMAP                 133
+#define OS_SYS_FSYNC                  134
 
 #define OS_SYS_LIMIT                 136
 

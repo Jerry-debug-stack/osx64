@@ -501,7 +501,7 @@ int block_flush_disk(block_device_t *disk)
             wb_printf("[ BLOCK ] flush failed for %s\n", disk->name);
     }
     write_unlock(&disk->cache_gate);
-    block_cache_finish_flush(disk, ret == 0);
+    block_cache_finish_flush(disk, cache_ret == 0 && ret == 0);
     mutex_unlock(&disk->flush_lock);
     block_disk_end_io(disk);
     return cache_ret < 0 ? cache_ret : ret;

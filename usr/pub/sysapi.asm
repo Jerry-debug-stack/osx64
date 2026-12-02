@@ -49,6 +49,7 @@ global __os_sys_waitpid_nonblock
 global __os_sys_waitpid_posix
 global __os_sys_terminate_child
 global __os_sys_sync
+global __os_sys_fsync
 global __os_sys_fork
 global __os_sys_execve
 global __os_sys_reboot
@@ -488,6 +489,11 @@ section .text
 
     __os_sys_sync:
         mov rax,OS_SYS_SYNC
+        int 0x80
+        ret
+
+    __os_sys_fsync:
+        mov rax,OS_SYS_FSYNC
         int 0x80
         ret
     
