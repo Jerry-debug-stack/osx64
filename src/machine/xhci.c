@@ -17,6 +17,7 @@
 #define XHCI_HANDOFF_TIMEOUT_MS 1000
 #define XHCI_RESET_TIMEOUT_MS   1000
 #define XHCI_COMMAND_TIMEOUT_MS 1000
+#define XHCI_BULK_POLL_US        100u
 #define XHCI_MMIO_LIMIT_BYTES   65536
 #define XHCI_PANTHER_POINT_PCI_ID 0x1e318086u
 #define XHCI_PANTHER_POINT_USB2PR 0xd0u
@@ -1161,7 +1162,11 @@ static int xhci_probe_bulk(volatile uint8_t *base,
         return -1;
     uint8_t dci = in ? device->bulk_in_dci : device->bulk_out_dci;
     xhci_write32(base, caps->doorbell_offset + (uint32_t)slot * 4, dci);
-    for (int ms = 0; ms < XHCI_COMMAND_TIMEOUT_MS; ms++) {
+    /* BOT uses three sequential bulk TDs. Poll those completions more often
+     * without shortening the one-second recovery deadline. */
+    for (uint32_t elapsed_us = 0;
+         elapsed_us < XHCI_COMMAND_TIMEOUT_MS * 1000u;
+         elapsed_us += XHCI_BULK_POLL_US) {
         uint32_t status = xhci_read32(base,
                                       caps->cap_length + XHCI_OP_USBSTS);
         if (status & (XHCI_STS_HSE | XHCI_STS_HCE | XHCI_STS_HALTED))
@@ -1187,7 +1192,7 @@ static int xhci_probe_bulk(volatile uint8_t *base,
                 }
             }
         }
-        hpet_udelay(1000);
+        hpet_udelay(XHCI_BULK_POLL_US);
     }
     return -1;
 }
