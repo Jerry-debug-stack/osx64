@@ -3896,6 +3896,10 @@ int sys_getdents(int fd, void __user *dirp, size_t count)
         size_t name_room = (size_t)ret - sizeof(struct dirent);
         size_t name_len = 0;
         while (name_len < name_room && entry->d_name[name_len]) name_len++;
+        if (name_len > MAX_NAME) {
+            error = OS_ERR_NAME_TOO_LONG;
+            break;
+        }
         if (!name_len || name_len == name_room ||
             !os_utf8_valid(entry->d_name, name_len)) {
             error = OS_ERR_INVALID_ENCODING;
