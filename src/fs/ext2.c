@@ -12,6 +12,74 @@
 #define NOATIME
 #define EXT2_READ_WINDOW_BYTES (32U * 1024U)
 #define EXT2_READ_WINDOW_BLOCKS (EXT2_READ_WINDOW_BYTES / EXT2_DEFAULT_BLOCK_SIZE)
+#define EXT2_EXT_TIME_MAX (INT32_MAX + 3LL * (1LL << 32))
+
+_Static_assert(sizeof(ext2_super_block_t) == 1024, "ext superblock layout");
+_Static_assert(sizeof(ext2_inode_t) == 160, "ext inode extension layout");
+
+/* ext4's extra timestamp stores an epoch in bits 0-1 and nanoseconds above
+ * it. The old 32-bit field is signed even on 64-bit machines. */
+int64_t ext2_decode_timestamp(uint32_t seconds, uint32_t extra)
+{
+    int64_t low = seconds;
+    if (seconds & 0x80000000U)
+        low -= 1LL << 32;
+    return low + ((int64_t)(extra & 3U) << 32);
+}
+
+int ext2_encode_timestamp(int64_t seconds, bool extended,
+                          uint32_t *low, uint32_t *extra)
+{
+    if (!low || !extra)
+        return OS_ERR_INVALID;
+    if ((!extended && (seconds < INT32_MIN || seconds > INT32_MAX)) ||
+        (extended && (seconds < INT32_MIN || seconds > EXT2_EXT_TIME_MAX)))
+        return OS_ERR_INVALID;
+    uint32_t value = (uint32_t)seconds;
+    int64_t signed_low = value;
+    if (value & 0x80000000U)
+        signed_low -= 1LL << 32;
+    int64_t epoch = (seconds - signed_low) / (1LL << 32);
+    if (epoch < 0 || epoch > 3)
+        return OS_ERR_INVALID;
+    *low = value;
+    *extra = (uint32_t)epoch;
+    return 0;
+}
+
+#define EXT2_TOUCH_ATIME 1U
+#define EXT2_TOUCH_CTIME 2U
+#define EXT2_TOUCH_MTIME 4U
+
+static void ext2_touch(ext2_inode_t *ei, unsigned fields)
+{
+    uint32_t low, extra;
+    /* Mount admission ensures the current clock is representable. */
+    bool extended = ei->i_extra_isize >= 16;
+    if (ext2_encode_timestamp((int64_t)get_time(), extended,
+                              &low, &extra) < 0)
+        return;
+    if (fields & EXT2_TOUCH_ATIME) {
+        ei->i_atime = low;
+        ei->i_atime_extra = extra;
+    }
+    if (fields & EXT2_TOUCH_CTIME) {
+        ei->i_ctime = low;
+        ei->i_ctime_extra = extra;
+    }
+    if (fields & EXT2_TOUCH_MTIME) {
+        ei->i_mtime = low;
+        ei->i_mtime_extra = extra;
+    }
+}
+
+static void ext2_init_new_inode(super_block_t *sb, ext2_inode_t *ei)
+{
+    ext2_fs_info_t *fsi = sb->private_data;
+    if (fsi->es.s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE)
+        ei->i_extra_isize = fsi->es.s_want_extra_isize;
+    ext2_touch(ei, EXT2_TOUCH_ATIME | EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
+}
 
 static int ext2_create(struct inode *dir, struct dentry *dentry, int mode);
 static int ext2_delete(struct inode *dir);
@@ -323,7 +391,7 @@ static int ext2_create(struct inode *dir, struct dentry *dentry, int mode)
     ei.i_uid = 0; // 简化，可设为当前用户
     ei.i_gid = 0;
     ei.i_size = 0;
-    ei.i_atime = ei.i_ctime = ei.i_mtime = (uint32_t)get_time();
+    ext2_init_new_inode(sb, &ei);
     ei.i_links_count = 1; // 新建文件链接数为1
     ei.i_blocks = 0; // 尚未分配块
     ei.i_flags = 0;
@@ -358,7 +426,7 @@ static int ext2_create(struct inode *dir, struct dentry *dentry, int mode)
 
     // 父目录的inode也需要写回（修改时间变化）
     struct ext2_inode *dir_ei = (struct ext2_inode *)dir->private_data;
-    dir_ei->i_mtime = (uint32_t)get_time();
+    ext2_touch(dir_ei, EXT2_TOUCH_MTIME);
     ext2_write_inode(sb, dir->ino, dir_ei);
 
     return 0;
@@ -404,7 +472,7 @@ static int ext2_lookup(struct inode *dir, struct dentry *dentry)
 
     #ifndef NOATIME
     ext2_inode_t *dir_ei = dir->private_data;
-    dir_ei->i_atime = (uint32_t)get_time();
+    ext2_touch(dir_ei, EXT2_TOUCH_ATIME);
     ext2_write_inode(dir->sb,dir->ino,dir_ei);
     #endif
 
@@ -481,7 +549,7 @@ static int ext2_mkdir(struct inode *dir, struct dentry *dentry, int mode)
     ei.i_uid = 0;
     ei.i_gid = 0;
     ei.i_size = 0;
-    ei.i_atime = ei.i_ctime = ei.i_mtime = (uint32_t)get_time();
+    ext2_init_new_inode(sb, &ei);
     ei.i_links_count = 2;               // "." + 父目录项
     ei.i_blocks = 0;
     ei.i_flags = 0;
@@ -558,13 +626,17 @@ static int ext2_mkdir(struct inode *dir, struct dentry *dentry, int mode)
     struct ext2_inode *dir_ei = (struct ext2_inode *)dir->private_data;
     uint32_t old_mtime = dir_ei->i_mtime;
     uint32_t old_ctime = dir_ei->i_ctime;
+    uint32_t old_mtime_extra = dir_ei->i_mtime_extra;
+    uint32_t old_ctime_extra = dir_ei->i_ctime_extra;
     uint16_t old_links = dir_ei->i_links_count;
-    dir_ei->i_mtime = dir_ei->i_ctime = get_time();
+    ext2_touch(dir_ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     dir_ei->i_links_count++;        // 父目录增加一个子目录，链接计数加 1
     if (ext2_write_inode(sb, dir->ino, dir_ei) < 0) {
         if (ext2_dir_remove_entry(dir, dentry->name, ino, NULL) == 0) {
             dir_ei->i_mtime = old_mtime;
             dir_ei->i_ctime = old_ctime;
+            dir_ei->i_mtime_extra = old_mtime_extra;
+            dir_ei->i_ctime_extra = old_ctime_extra;
             dir_ei->i_links_count = old_links;
             ret = OS_ERR_IO;
             goto out_block_inode;
@@ -610,7 +682,7 @@ static int ext2_mknod(struct inode *dir, struct dentry *dentry, int mode,
     ei.i_uid = 0;
     ei.i_gid = 0;
     ei.i_size = 0;
-    ei.i_atime = ei.i_ctime = ei.i_mtime = (uint32_t)get_time();
+    ext2_init_new_inode(sb, &ei);
     ei.i_links_count = 1;
     ei.i_blocks = 0;
     if (ext2_write_inode(sb, ino, &ei) < 0) {
@@ -633,7 +705,7 @@ static int ext2_mknod(struct inode *dir, struct dentry *dentry, int mode,
     dentry->inode = inode;
 
     struct ext2_inode *dir_ei = dir->private_data;
-    dir_ei->i_mtime = dir_ei->i_ctime = (uint32_t)get_time();
+    ext2_touch(dir_ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     (void)ext2_write_inode(sb, dir->ino, dir_ei);
     return 0;
 }
@@ -663,7 +735,7 @@ static int ext2_symlink(struct inode *dir, struct dentry *dentry,
     ei.i_uid = 0;
     ei.i_gid = 0;
     ei.i_size = (uint32_t)length;
-    ei.i_atime = ei.i_ctime = ei.i_mtime = (uint32_t)get_time();
+    ext2_init_new_inode(sb, &ei);
     ei.i_links_count = 1;
     ei.i_blocks = 0;
     if (length <= sizeof(ei.i_block)) {
@@ -733,7 +805,7 @@ static int ext2_symlink(struct inode *dir, struct dentry *dentry,
     dentry->inode = inode;
 
     struct ext2_inode *dir_ei = dir->private_data;
-    dir_ei->i_mtime = (uint32_t)get_time();
+    ext2_touch(dir_ei, EXT2_TOUCH_MTIME);
     (void)ext2_write_inode(sb, dir->ino, dir_ei);
     return 0;
 }
@@ -798,7 +870,7 @@ static int ext2_link(struct inode *dir, struct inode *target, const char *name)
 
     write_lock(&target->i_meta_lock);
     ei->i_links_count++;
-    ei->i_ctime = (uint32_t)get_time();
+    ext2_touch(ei, EXT2_TOUCH_CTIME);
     int written = ext2_write_inode(target->sb, target->ino, ei);
     if (written < 0) {
         ei->i_links_count--;
@@ -809,7 +881,7 @@ static int ext2_link(struct inode *dir, struct inode *target, const char *name)
     }
     write_unlock(&target->i_meta_lock);
 
-    dir_ei->i_mtime = (uint32_t)get_time();
+    ext2_touch(dir_ei, EXT2_TOUCH_MTIME);
     (void)ext2_write_inode(dir->sb, dir->ino, dir_ei);
     return 0;
 }
@@ -851,7 +923,7 @@ static int ext2_unlink(struct inode *dir, struct dentry *dentry)
     write_unlock(&inode->i_meta_lock);
 
     struct ext2_inode *dir_ei = (struct ext2_inode *)dir->private_data;
-    dir_ei->i_mtime = get_time();
+    ext2_touch(dir_ei, EXT2_TOUCH_MTIME);
     ext2_write_inode(sb, dir->ino, dir_ei);
 
     return 0;
@@ -972,7 +1044,7 @@ static int ext2_shrink_to_direct(struct inode *inode, uint32_t new_size)
             ei->i_blocks += delta;
     }
     ei->i_size = new_size;
-    ei->i_mtime = ei->i_ctime = get_time();
+    ext2_touch(ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     int written = ext2_write_inode(inode->sb, inode->ino, ei);
     if (written < 0) {
         *ei = old;
@@ -1116,7 +1188,7 @@ static int ext2_shrink_to_indirect(struct inode *inode, uint32_t new_size)
     ei->i_block[EXT2_DIND_BLOCK] = 0;
     ei->i_block[EXT2_TIND_BLOCK] = 0;
     ei->i_size = new_size;
-    ei->i_mtime = ei->i_ctime = get_time();
+    ext2_touch(ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     ei->i_blocks = 0;
     for (uint32_t i = 0; i < EXT2_NDIR_BLOCKS; i++) {
         if (ei->i_block[i])
@@ -1195,14 +1267,17 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
     if (!(attr->ia_valid & (ATTR_SIZE | ATTR_MODE | ATTR_ATIME | ATTR_MTIME)))
         return 0;
 
-    /* Validate both timestamps before changing either the in-memory inode
-     * or its on-disk copy. */
+    ext2_fs_info_t *fsi = inode->sb->private_data;
+    bool extended = fsi->es.s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE;
+    uint32_t atime_low = 0, atime_extra = 0;
+    uint32_t mtime_low = 0, mtime_extra = 0;
+    /* Validate both timestamps before changing either field. */
     if (((attr->ia_valid & ATTR_ATIME) &&
-         (attr->ia_atime_sec < 0 ||
-          (uint64_t)attr->ia_atime_sec > UINT32_MAX)) ||
+         ext2_encode_timestamp(attr->ia_atime_sec, extended,
+                               &atime_low, &atime_extra) < 0) ||
         ((attr->ia_valid & ATTR_MTIME) &&
-         (attr->ia_mtime_sec < 0 ||
-          (uint64_t)attr->ia_mtime_sec > UINT32_MAX)))
+         ext2_encode_timestamp(attr->ia_mtime_sec, extended,
+                               &mtime_low, &mtime_extra) < 0))
         return OS_ERR_INVALID;
 
     ext2_inode_t *ei = inode->private_data;
@@ -1210,14 +1285,16 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
         uint32_t old_mode = inode->mode;
         uint32_t old_disk_mode = ei->i_mode;
         uint32_t old_ctime = ei->i_ctime;
+        uint32_t old_ctime_extra = ei->i_ctime_extra;
         inode->mode = (inode->mode & S_IFMT) | (attr->ia_mode & 07777);
         ei->i_mode = inode->mode;
-        ei->i_ctime = get_time();
+        ext2_touch(ei, EXT2_TOUCH_CTIME);
         int mode_ret = ext2_write_inode(inode->sb, inode->ino, ei);
         if (mode_ret < 0) {
             inode->mode = old_mode;
             ei->i_mode = old_disk_mode;
             ei->i_ctime = old_ctime;
+            ei->i_ctime_extra = old_ctime_extra;
             return mode_ret;
         }
     }
@@ -1225,16 +1302,26 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
         uint32_t old_atime = ei->i_atime;
         uint32_t old_mtime = ei->i_mtime;
         uint32_t old_ctime = ei->i_ctime;
-        if (attr->ia_valid & ATTR_ATIME)
-            ei->i_atime = (uint32_t)attr->ia_atime_sec;
-        if (attr->ia_valid & ATTR_MTIME)
-            ei->i_mtime = (uint32_t)attr->ia_mtime_sec;
-        ei->i_ctime = (uint32_t)get_time();
+        uint32_t old_atime_extra = ei->i_atime_extra;
+        uint32_t old_mtime_extra = ei->i_mtime_extra;
+        uint32_t old_ctime_extra = ei->i_ctime_extra;
+        if (attr->ia_valid & ATTR_ATIME) {
+            ei->i_atime = atime_low;
+            ei->i_atime_extra = atime_extra;
+        }
+        if (attr->ia_valid & ATTR_MTIME) {
+            ei->i_mtime = mtime_low;
+            ei->i_mtime_extra = mtime_extra;
+        }
+        ext2_touch(ei, EXT2_TOUCH_CTIME);
         int time_ret = ext2_write_inode(inode->sb, inode->ino, ei);
         if (time_ret < 0) {
             ei->i_atime = old_atime;
             ei->i_mtime = old_mtime;
             ei->i_ctime = old_ctime;
+            ei->i_atime_extra = old_atime_extra;
+            ei->i_mtime_extra = old_mtime_extra;
+            ei->i_ctime_extra = old_ctime_extra;
             return time_ret;
         }
     }
@@ -1244,7 +1331,6 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
     loff_t new_size = attr->ia_size;
     if (new_size < 0 || (uint64_t)new_size > UINT32_MAX)
         return OS_ERR_INVALID;
-    ext2_fs_info_t *fsi = inode->sb->private_data;
     uint64_t pointers_per_block = fsi->block_size / sizeof(uint32_t);
     uint64_t max_size = (EXT2_NDIR_BLOCKS + pointers_per_block +
                          pointers_per_block * pointers_per_block +
@@ -1283,11 +1369,13 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
     uint32_t old_disk_size = ei->i_size;
     uint32_t old_mtime = ei->i_mtime;
     uint32_t old_ctime = ei->i_ctime;
+    uint32_t old_mtime_extra = ei->i_mtime_extra;
+    uint32_t old_ctime_extra = ei->i_ctime_extra;
     inode->size = new_size;
 
     // 更新磁盘 inode
     ei->i_size = new_size;
-    ei->i_mtime = ei->i_ctime = get_time();
+    ext2_touch(ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     int ret = ext2_write_inode(inode->sb, inode->ino, ei);
     if (ret < 0) {
         /* Growth did not change block ownership. Zeroing beyond the old EOF
@@ -1296,6 +1384,8 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
         ei->i_size = old_disk_size;
         ei->i_mtime = old_mtime;
         ei->i_ctime = old_ctime;
+        ei->i_mtime_extra = old_mtime_extra;
+        ei->i_ctime_extra = old_ctime_extra;
     }
     return ret;
 }
@@ -1382,7 +1472,7 @@ static int ext2_rmdir(struct inode *dir, struct dentry *dentry)
 
     // 更新父目录的修改时间
     struct ext2_inode *dir_ei = (struct ext2_inode *)dir->private_data;
-    dir_ei->i_mtime = dir_ei->i_ctime = (uint32_t)get_time();
+    ext2_touch(dir_ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     dir_ei->i_links_count -= 1;
     ext2_write_inode(sb, dir->ino, dir_ei);
 
@@ -1537,7 +1627,8 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
     }
 
     // 4. 更新 old_dir 和 new_dir 的修改时间
-    new_dir_ei->i_ctime = old_dir_ei->i_ctime = new_dir_ei->i_mtime = old_dir_ei->i_mtime = get_time();
+    ext2_touch(new_dir_ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
+    ext2_touch(old_dir_ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     /* Names and '..' already describe the move. Retry a transient inode
      * table failure rather than reporting an error with the old VFS name. */
     if (ext2_write_inode(sb, old_dir->ino, old_dir_ei) < 0)
@@ -1562,7 +1653,7 @@ static ssize_t ext2_read_single(struct file *file, char *buf,
 
     #ifndef NOATIME
     ext2_inode_t *inode_ei = inode->private_data;
-    inode_ei->i_atime = (uint32_t)get_time();
+    ext2_touch(inode_ei, EXT2_TOUCH_ATIME);
     ext2_write_inode(inode->sb,inode->ino,inode_ei);
     #endif
 
@@ -1666,7 +1757,7 @@ static ssize_t ext2_read(struct file *file, char *buf, size_t len,
 
 #ifndef NOATIME
     ext2_inode_t *inode_ei = inode->private_data;
-    inode_ei->i_atime = (uint32_t)get_time();
+    ext2_touch(inode_ei, EXT2_TOUCH_ATIME);
     ext2_write_inode(inode->sb, inode->ino, inode_ei);
 #endif
 
@@ -1966,7 +2057,7 @@ static ssize_t ext2_write_direct(struct file *file, const char *buf,
         /* 更新 inode 的磁盘副本（包括大小、块指针等） */
         struct ext2_inode *ei = (struct ext2_inode *)inode->private_data;
         ei->i_size = inode->size;
-        ei->i_ctime = ei->i_mtime = get_time();
+        ext2_touch(ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
         metadata_error = ext2_write_inode(inode->sb, inode->ino, ei);
     }
 
@@ -2004,7 +2095,7 @@ static ssize_t ext2_write(struct file *file, const char *buf, size_t len,
     if ((uint64_t)pos > inode->size) inode->size = (uint64_t)pos;
     struct ext2_inode *ei = inode->private_data;
     ei->i_size = inode->size;
-    ei->i_ctime = ei->i_mtime = get_time();
+    ext2_touch(ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     int error = ext2_write_inode(inode->sb, inode->ino, ei);
     *ppos = pos;
     return error < 0 ? error : accepted;
@@ -2032,7 +2123,7 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
 
     #ifndef NOATIME
     ext2_inode_t *inode_ei = inode->private_data;
-    inode_ei->i_atime = (uint32_t)get_time();
+    ext2_touch(inode_ei, EXT2_TOUCH_ATIME);
     ext2_write_inode(inode->sb,inode->ino,inode_ei);
     #endif
 
@@ -2334,7 +2425,7 @@ static int ext2_shrink_within_double(struct inode *inode, uint32_t new_size)
     ei->i_size = new_size;
     ei->i_block[EXT2_TIND_BLOCK] = 0;
     ei->i_blocks = old.i_blocks - removed * delta;
-    ei->i_mtime = ei->i_ctime = get_time();
+    ext2_touch(ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     ret = ext2_write_inode(inode->sb, inode->ino, ei);
     if (ret < 0) {
         *ei = old;
@@ -2534,7 +2625,7 @@ static int ext2_shrink_within_triple(struct inode *inode, uint32_t new_size)
     }
     ei->i_size = new_size;
     ei->i_blocks = old.i_blocks - removed * delta;
-    ei->i_mtime = ei->i_ctime = get_time();
+    ext2_touch(ei, EXT2_TOUCH_CTIME | EXT2_TOUCH_MTIME);
     ret = ext2_write_inode(inode->sb, inode->ino, ei);
     if (ret < 0) {
         *ei = old;
@@ -2836,6 +2927,9 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,
 static int ext2_write_inode(struct super_block *sb, uint32_t ino, struct ext2_inode *ei)
 {
     ext2_fs_info_t *fsi = sb->private_data;
+    bool extended = fsi->es.s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE;
+    if (get_time() > (uint64_t)(extended ? EXT2_EXT_TIME_MAX : INT32_MAX))
+        return OS_ERR_UNSUPPORTED;
     uint32_t block_size = fsi->block_size;
     uint32_t inode_size = fsi->inode_size;
     uint32_t group = (ino - 1) / fsi->es.s_inodes_per_group;
@@ -2858,7 +2952,20 @@ static int ext2_write_inode(struct super_block *sb, uint32_t ino, struct ext2_in
         kfree(block_buf);
         return OS_ERR_IO;
     }
-    memcpy(block_buf + inode_offset, ei, sizeof(struct ext2_inode));
+    uint32_t copy_size = 128;
+    if (extended) {
+        if (ei->i_extra_isize < 16 || (ei->i_extra_isize & 3U) ||
+            ei->i_extra_isize > inode_size - 128) {
+            mutex_unlock(&gd->inode_table_lock);
+            kfree(block_buf);
+            return OS_ERR_BAD_FORMAT;
+        }
+        uint32_t extra = ei->i_extra_isize;
+        if (extra > sizeof(*ei) - 128)
+            extra = sizeof(*ei) - 128;
+        copy_size += extra;
+    }
+    memcpy(block_buf + inode_offset, ei, copy_size);
     if (ext2_rw_block(sb, inode_block, block_buf, false) < 0) {
         mutex_unlock(&gd->inode_table_lock);
         kfree(block_buf);
@@ -3390,10 +3497,20 @@ static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_ino
         kfree(inode_buf);
         return OS_ERR_IO;
     }
-    memcpy(ei, inode_buf + inode_offset, sizeof(struct ext2_inode));
+    memset(ei, 0, sizeof(*ei));
+    uint32_t copy_size = 128;
+    if (fsi->es.s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE)
+        copy_size = inode_size < sizeof(*ei) ? inode_size : sizeof(*ei);
+    memcpy(ei, inode_buf + inode_offset, copy_size);
     mutex_unlock(&gd->inode_table_lock);
 
     kfree(inode_buf);
+    if (fsi->es.s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE) {
+        if (ei->i_extra_isize < 16 || (ei->i_extra_isize & 3U) ||
+            ei->i_extra_isize > inode_size - 128 ||
+            ei->i_extra_isize < fsi->es.s_min_extra_isize)
+            return OS_ERR_BAD_FORMAT;
+    }
     /* A superblock may advertise DIR_INDEX without any directory using it.
      * The on-disk htree layout needs its own iterator and update protocol. */
     if (S_ISDIR(ei->i_mode) && (ei->i_flags & EXT2_INDEX_FL))
@@ -3480,12 +3597,26 @@ static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
          (es->s_feature_incompat & ~EXT2_FEATURE_INCOMPAT_FILETYPE) ||
          (es->s_feature_ro_compat &
           ~(EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER |
-            EXT2_FEATURE_RO_COMPAT_LARGE_FILE))))
+            EXT2_FEATURE_RO_COMPAT_LARGE_FILE |
+            EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE))))
         return OS_ERR_UNSUPPORTED;
     uint32_t block_size = 1024U << es->s_log_block_size;
     if (block_size < sb->part->device.block_size)
         return OS_ERR_BAD_FORMAT;
     uint32_t inode_size = EXT2_INODE_SIZE(es);
+    if (es->s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE) {
+        if (inode_size != 256 || es->s_min_extra_isize < 16 ||
+            (es->s_min_extra_isize & 3U) ||
+            (es->s_want_extra_isize & 3U) ||
+            es->s_min_extra_isize > inode_size - 128 ||
+            es->s_want_extra_isize < es->s_min_extra_isize ||
+            es->s_want_extra_isize > inode_size - 128)
+            return OS_ERR_BAD_FORMAT;
+    }
+    if (get_time() > (uint64_t)((es->s_feature_ro_compat &
+                                 EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE) ?
+                                EXT2_EXT_TIME_MAX : INT32_MAX))
+        return OS_ERR_UNSUPPORTED; /* No read-only mount mode for legacy disks. */
     if (es->s_first_data_block != (block_size == 1024 ? 1U : 0U) ||
         es->s_blocks_count <= es->s_first_data_block ||
         es->s_inodes_count < EXT2_ROOT_INO ||

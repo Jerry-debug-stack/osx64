@@ -16,7 +16,7 @@ struct ext2_params {
     uint32_t blocks_per_group;                // 每块组块数
     uint32_t inodes_per_group;                 // 每块组 inode 数
     uint32_t group_count;                      // 块组数量
-    uint32_t inode_size;                       // inode 大小（固定128）
+    uint32_t inode_size;                       // inode 大小（128 或 256）
     uint32_t first_data_block;                  // 第一个数据块（0 或 1）
     uint32_t sb_block;                          // 超级块块号
     uint32_t gdt_block;                         // 块组描述符表起始块号
@@ -35,9 +35,24 @@ static uint64_t part_bytes;
 static uint32_t device_block_bytes = 512;
 static int fd;
 static bool is_norm;
+static bool extended_time;
 /* File and raw block-device I/O both use byte offsets and byte counts. */
 static size_t rw_one_block;
 static uint64_t progress_last_ns;
+
+static void init_inode_timestamp(ext2_inode_t *inode) {
+    int64_t now = time();
+    uint32_t low = (uint32_t)now;
+    inode->i_atime = inode->i_ctime = inode->i_mtime = low;
+    if (extended_time) {
+        int64_t signed_low = low;
+        if (low & 0x80000000U)
+            signed_low -= 1LL << 32;
+        uint32_t epoch = (uint32_t)((now - signed_low) / (1LL << 32));
+        inode->i_extra_isize = 32;
+        inode->i_atime_extra = inode->i_ctime_extra = inode->i_mtime_extra = epoch;
+    }
+}
 
 static uint64_t progress_now_ns(void) {
     utimespec_t now;
@@ -191,7 +206,7 @@ static int compute_layout(void) {
     }
 
     // 1. 基础参数
-    g_params.inode_size = 128;
+    g_params.inode_size = extended_time ? 256 : 128;
     uint32_t block_size = g_params.block_size;
 
     // 每块组块数（按块位图最大容量）
@@ -205,7 +220,7 @@ static int compute_layout(void) {
     g_params.blocks_per_group = blocks_per_group;
 
     // 每个块可容纳的 inode 数
-    uint32_t inodes_per_block = block_size / 128;
+    uint32_t inodes_per_block = block_size / g_params.inode_size;
     // 目标 inode 密度：每 2KB 一个 inode
     uint32_t target_inodes_per_group = (blocks_per_group * block_size) / 2048;
     if (target_inodes_per_group > block_size * 8)
@@ -321,12 +336,15 @@ static int write_superblock(void) {
     sb->s_def_resuid = 0;
     sb->s_def_resgid = 0;
     sb->s_first_ino = 11;    // 第一个非保留 inode
-    sb->s_inode_size = 128;
+    sb->s_inode_size = g_params.inode_size;
     sb->s_block_group_nr = 0;
     // 高级特性全设为0
     sb->s_feature_compat = 0;
     sb->s_feature_incompat = EXT2_FEATURE_INCOMPAT_FILETYPE;
-    sb->s_feature_ro_compat = 0;
+    sb->s_feature_ro_compat = extended_time ?
+        EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE : 0;
+    if (extended_time)
+        sb->s_min_extra_isize = sb->s_want_extra_isize = 32;
     // 生成UUID
     generate_and_print_uuid(g_params.total_blocks,sb->s_uuid);
     // 卷名（可选）
@@ -771,7 +789,7 @@ int create_initial_dirs(void) {
     inode->i_links_count = 3;
     inode->i_blocks = block_size / 512; /* ext2 i_blocks uses 512-byte units */
     inode->i_block[0] = root_dir_block;
-    inode->i_atime = inode->i_ctime = inode->i_mtime = time();
+    init_inode_timestamp(inode);
     // 其他字段保持0
 
     // 写回 inode 表块
@@ -812,7 +830,7 @@ int create_initial_dirs(void) {
     inode->i_links_count = 2;         // "." 和 ".."
     inode->i_blocks = block_size / 512;
     inode->i_block[0] = lostfound_block;
-    inode->i_ctime = inode->i_mtime = inode->i_atime = time();
+    init_inode_timestamp(inode);
 
     // 写回
     if (lseek(fd, offset, SEEK_SET) != offset) {
@@ -857,11 +875,26 @@ int main(char *argv[]) {
 
     // 检查是否有设备参数
     if (argv == NULL || argv[0] == NULL) {
-        dprintf(2, "usage: mkfs.ext2 device\n");
+        dprintf(2, "usage: mkfs.ext2 [--ext-time] device\n");
         exit(2);
     }
-    if (!u_copy_string(device, sizeof(device), argv[0])) {
+    const char *device_arg = argv[0];
+    if (!strcmp(device_arg, "--ext-time")) {
+        extended_time = true;
+        device_arg = argv[1];
+    }
+    if (!device_arg || argv[extended_time ? 2 : 1]) {
+        dprintf(2, "usage: mkfs.ext2 [--ext-time] device\n");
+        exit(2);
+    }
+    if (!u_copy_string(device, sizeof(device), device_arg)) {
         dprintf(2, "mkfs.ext2: Device path too long.\n");
+        exit(1);
+    }
+    int64_t current_time = time();
+    if ((!extended_time && current_time > INT32_MAX) ||
+        (extended_time && current_time > INT32_MAX + 3LL * (1LL << 32))) {
+        dprintf(2, "mkfs.ext2: current time cannot fit inode format\n");
         exit(1);
     }
 

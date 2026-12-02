@@ -75,7 +75,8 @@ fi
 truncate -s 32M "$work_dir/boot.img"
 truncate -s "${system_mib}M" "$work_dir/system.img"
 mke2fs -q -F -t ext2 -U "$boot_uuid" -d "$stage_boot" "$work_dir/boot.img"
-mke2fs -q -F -t ext2 -U "$root_uuid" -d "$stage_system" "$work_dir/system.img"
+mke2fs -q -F -t ext2 -I 256 -O extra_isize -U "$root_uuid" \
+    -d "$stage_system" "$work_dir/system.img"
 
 # GRUB's core image occupies the gap between the MBR and BOOT partition.
 # The BOOT UUID is unique to this image; the marker is only a human-readable

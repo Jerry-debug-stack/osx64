@@ -3103,13 +3103,19 @@ static int sys_stat_start(dentry_t *start, const char *path, bool follow_final,
     if (inode->sb && inode->sb->fs_type == PARTITION_LINUX &&
         inode->private_data) {
         ext2_inode_t *ei = inode->private_data;
+        ext2_fs_info_t *fsi = inode->sb->private_data;
+        bool extended = fsi &&
+            (fsi->es.s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE);
         snapshot.uid = (uint32_t)ei->i_uid |
                        ((uint32_t)ei->i_uid_high << 16);
         snapshot.gid = (uint32_t)ei->i_gid |
                        ((uint32_t)ei->i_gid_high << 16);
-        snapshot.atime_sec = (int64_t)ei->i_atime;
-        snapshot.mtime_sec = (int64_t)ei->i_mtime;
-        snapshot.ctime_sec = (int64_t)ei->i_ctime;
+        snapshot.atime_sec = ext2_decode_timestamp(ei->i_atime,
+                                                   extended ? ei->i_atime_extra : 0);
+        snapshot.mtime_sec = ext2_decode_timestamp(ei->i_mtime,
+                                                   extended ? ei->i_mtime_extra : 0);
+        snapshot.ctime_sec = ext2_decode_timestamp(ei->i_ctime,
+                                                   extended ? ei->i_ctime_extra : 0);
         snapshot.blocks = ei->i_blocks;
     } else if (inode->sb && inode->sb->fs_type == FS_TYPE_RAMFS &&
                inode->private_data) {
@@ -4222,13 +4228,18 @@ int kernel_fstat(int fd, stat_t *stat){
             inode->private_data) {
             ext2_inode_t *ei = inode->private_data;
             ext2_fs_info_t *fsi = inode->sb->private_data;
+            bool extended = fsi &&
+                (fsi->es.s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE);
             stat->uid = (uint32_t)ei->i_uid |
                         ((uint32_t)ei->i_uid_high << 16);
             stat->gid = (uint32_t)ei->i_gid |
                         ((uint32_t)ei->i_gid_high << 16);
-            stat->atime_sec = (int64_t)ei->i_atime;
-            stat->mtime_sec = (int64_t)ei->i_mtime;
-            stat->ctime_sec = (int64_t)ei->i_ctime;
+            stat->atime_sec = ext2_decode_timestamp(ei->i_atime,
+                                                    extended ? ei->i_atime_extra : 0);
+            stat->mtime_sec = ext2_decode_timestamp(ei->i_mtime,
+                                                    extended ? ei->i_mtime_extra : 0);
+            stat->ctime_sec = ext2_decode_timestamp(ei->i_ctime,
+                                                    extended ? ei->i_ctime_extra : 0);
             stat->blocks = ei->i_blocks;
             if (fsi && fsi->block_size)
                 io_block_size = fsi->block_size;

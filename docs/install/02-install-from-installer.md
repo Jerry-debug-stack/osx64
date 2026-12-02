@@ -110,11 +110,13 @@ w
 确认 `lsblk` 已显示目标盘的两个新分区。`mkfs.ext2` 是交互式的；
 第一条命令的块大小输入 `1024`，第二条输入 `4096`。格式化可能
 较久，程序会报告阶段和 inode 表清零进度。
+SYSTEM 使用 `--ext-time` 建立 256 字节 inode 和扩展时间字段；BOOT
+仍用旧格式，供 BIOS GRUB 读取。旧内核不应挂载新 SYSTEM。
 
 ```sh
 lsblk
 mkfs.ext2 "$BOOT_PART"
-mkfs.ext2 "$SYSTEM_PART"
+mkfs.ext2 --ext-time "$SYSTEM_PART"
 BOOT_UUID=$(uuid_read "$BOOT_PART")
 SYSTEM_UUID=$(uuid_read "$SYSTEM_PART")
 printf 'BOOT=%s\nSYSTEM=%s\nSOURCE_SYSTEM=%s\n' \

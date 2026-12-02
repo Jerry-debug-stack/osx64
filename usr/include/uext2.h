@@ -57,6 +57,7 @@
  */
 #define EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER 0x0001  // 稀疏超级块
 #define EXT2_FEATURE_RO_COMPAT_LARGE_FILE   0x0002  // 大文件（>2GB）
+#define EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE  0x0040  // 扩展 inode 字段
 #define EXT2_FEATURE_RO_COMPAT_BTREE_DIR    0x0004  // B树目录
 
 /*
@@ -166,7 +167,12 @@ typedef struct ext2_super_block {
     uint32_t  s_first_meta_bg;           // 第一个元数据块组
     uint32_t  s_mkfs_time;                // 创建时间
     uint32_t  s_jnl_blocks[17];           // 日志inode备份
-    uint32_t  s_reserved[172];            // 填充到块大小
+    uint32_t  s_blocks_count_hi;
+    uint32_t  s_r_blocks_count_hi;
+    uint32_t  s_free_blocks_count_hi;
+    uint16_t  s_min_extra_isize;
+    uint16_t  s_want_extra_isize;
+    uint32_t  s_reserved[168];            // 填充到块大小
 } __attribute__((packed)) ext2_super_block_t;
 
 /*
@@ -212,6 +218,15 @@ typedef struct ext2_inode {
     uint16_t  i_uid_high;                   // 用户ID高16位
     uint16_t  i_gid_high;                   // 组ID高16位
     uint32_t  i_reserved2;                   // 保留
+    uint16_t  i_extra_isize;
+    uint16_t  i_checksum_hi;
+    uint32_t  i_ctime_extra;
+    uint32_t  i_mtime_extra;
+    uint32_t  i_atime_extra;
+    uint32_t  i_crtime;
+    uint32_t  i_crtime_extra;
+    uint32_t  i_version_hi;
+    uint32_t  i_projid;
 } __attribute__((packed)) ext2_inode_t;
 
 /*
