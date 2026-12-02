@@ -6,6 +6,7 @@
 #include "lib/string.h"
 #include "uerror.h"
 #include "uconst.h"
+#include "const.h"
 
 #define FAT32_EOC 0x0ffffff8U
 #define FAT32_BAD 0x0ffffff7U
@@ -19,6 +20,7 @@ typedef struct {
     uint32_t sector_size, sectors_per_cluster, cluster_bytes;
     uint32_t fat_start, fat_sectors, data_start, cluster_count, root_cluster;
     block_device_t *device;
+    mutex_t io_lock; /* Serializes sector read/modify/write across aliases. */
 } fat32_info_t;
 
 typedef struct {
@@ -311,8 +313,75 @@ static int fat_iter_next(const fat32_info_t *fs, fat32_iter_t *it,
     return it->lfn_count ? OS_ERR_BAD_FORMAT : 0;
 }
 
+/* Different spellings of the same FAT name may create distinct dentries.
+ * Active inodes are therefore interned by their on-disk short-entry offset. */
+#define FAT_INODE_BUCKETS 64U
+static mutex_t fat_inode_cache_lock = {
+    .wait_queue = LIST_HEAD_INIT(fat_inode_cache_lock.wait_queue),
+};
+static list_head_t fat_inode_cache[FAT_INODE_BUCKETS];
+static bool fat_inode_cache_ready;
+
+static list_head_t *fat_inode_bucket(super_block_t *sb, uint64_t ino)
+{
+    if (!fat_inode_cache_ready) {
+        for (unsigned i = 0; i < FAT_INODE_BUCKETS; i++)
+            INIT_LIST_HEAD(&fat_inode_cache[i]);
+        fat_inode_cache_ready = true;
+    }
+    return &fat_inode_cache[(((uintptr_t)sb >> 4) ^ ino) &
+                            (FAT_INODE_BUCKETS - 1)];
+}
+
+static inode_t *fat_inode_find(super_block_t *sb, uint64_t ino)
+{
+    list_head_t *pos;
+    list_for_each(pos, fat_inode_bucket(sb, ino)) {
+        inode_t *inode = container_of(pos, inode_t, lru_node);
+        if (inode->sb == sb && inode->ino == ino) return inode;
+    }
+    return NULL;
+}
+
+static bool fat_inode_try_get(inode_t *inode)
+{
+    int refs = atomic_read(&inode->refcount);
+    while (refs > 0) {
+        if (refs == INT32_MAX) halt();
+        int old = atomic_cmpxchg(&inode->refcount, refs, refs + 1);
+        if (old == refs) return true;
+        refs = old;
+    }
+    return false;
+}
+
+static inode_t *fat_inode_publish(inode_t *candidate)
+{
+    for (;;) {
+        mutex_lock(&fat_inode_cache_lock);
+        inode_t *existing = fat_inode_find(candidate->sb, candidate->ino);
+        if (!existing) {
+            list_add_tail(&candidate->lru_node,
+                          fat_inode_bucket(candidate->sb, candidate->ino));
+            mutex_unlock(&fat_inode_cache_lock);
+            return candidate;
+        }
+        if (fat_inode_try_get(existing)) {
+            mutex_unlock(&fat_inode_cache_lock);
+            kfree(candidate->private_data);
+            kfree(candidate);
+            return existing;
+        }
+        mutex_unlock(&fat_inode_cache_lock);
+        __asm__ __volatile__("pause");
+    }
+}
+
 static int fat_node_delete(inode_t *inode)
 {
+    mutex_lock(&fat_inode_cache_lock);
+    list_del_init(&inode->lru_node);
+    mutex_unlock(&fat_inode_cache_lock);
     kfree(inode->private_data);
     inode->private_data = NULL;
     return 0;
@@ -321,11 +390,15 @@ static int fat_node_delete(inode_t *inode)
 static int fat_lookup(inode_t *dir, dentry_t *dentry);
 static ssize_t fat_read(file_t *file, char *buf, size_t len, int64_t *pos);
 static int fat_readdir(file_t *file, struct dirent *out, unsigned count);
+static int fat_cluster_at(const fat32_info_t *fs, uint32_t start,
+                          uint32_t index, uint8_t *scratch,
+                          uint32_t *cluster);
 static int fat_open(UNUSED inode_t *inode, file_t *file)
 {
-    if ((file->flags & O_ACCMODE) != O_RDONLY || (file->flags & O_TRUNC))
+    if (file->flags & O_TRUNC)
         return OS_ERR_READ_ONLY;
     if (!S_ISDIR(file->inode->mode)) return 0;
+    if ((file->flags & O_ACCMODE) != O_RDONLY) return OS_ERR_READ_ONLY;
     fat32_iter_t *it = kmalloc(sizeof(*it));
     if (!it) return OS_ERR_NO_MEMORY;
     fat32_info_t *fs = file->inode->sb->private_data;
@@ -347,10 +420,49 @@ static int fat_release(UNUSED inode_t *inode, file_t *file)
     return 0;
 }
 
-static ssize_t fat_write(UNUSED file_t *file, UNUSED const char *buf,
-                         UNUSED size_t len, UNUSED int64_t *pos)
+static ssize_t fat_write(file_t *file, const char *buf,
+                         size_t len, int64_t *pos)
 {
-    return OS_ERR_READ_ONLY;
+    if (!pos || *pos < 0 || !S_ISREG(file->inode->mode))
+        return OS_ERR_INVALID;
+    if (!len) return 0;
+    fat32_info_t *fs = file->inode->sb->private_data;
+    fat32_node_t *node = file->inode->private_data;
+    if ((uint64_t)*pos >= file->inode->size) return OS_ERR_NO_SPACE;
+    if (len > file->inode->size - (uint64_t)*pos)
+        len = file->inode->size - (uint64_t)*pos;
+    uint8_t *sector = kmalloc(fs->sector_size);
+    if (!sector) return OS_ERR_NO_MEMORY;
+    mutex_lock(&fs->io_lock);
+    size_t done = 0;
+    int error = 0;
+    while (done < len) {
+        uint64_t offset = (uint64_t)*pos + done;
+        uint32_t cluster;
+        error = fat_cluster_at(fs, node->first_cluster,
+                               offset / fs->cluster_bytes, sector, &cluster);
+        if (error < 0) break;
+        uint32_t within = offset % fs->cluster_bytes;
+        uint64_t lba;
+        error = fat_cluster_sector(fs, cluster, within / fs->sector_size,
+                                   &lba);
+        if (error < 0) break;
+        uint32_t in_sector = within % fs->sector_size;
+        size_t take = fs->sector_size - in_sector;
+        if (take > len - done) take = len - done;
+        if (in_sector || take != fs->sector_size) {
+            error = fat_read_sector(fs, lba, sector);
+            if (error < 0) break;
+        }
+        memcpy(sector + in_sector, buf + done, take);
+        error = partition_write_fs(fs->device, lba, 1, sector);
+        if (error < 0) break;
+        done += take;
+    }
+    mutex_unlock(&fs->io_lock);
+    kfree(sector);
+    *pos += done;
+    return done ? (ssize_t)done : error;
 }
 
 static int fat_setattr(UNUSED inode_t *inode, UNUSED iattr_t *attr)
@@ -358,9 +470,11 @@ static int fat_setattr(UNUSED inode_t *inode, UNUSED iattr_t *attr)
     return OS_ERR_READ_ONLY;
 }
 
-static int fat_fsync(UNUSED file_t *file)
+static int fat_fsync(file_t *file)
 {
-    return 0; /* Read-only mount has no dirty FAT pages. */
+    fat32_info_t *fs = file->inode->sb->private_data;
+    return block_flush_disk(fs->device->type == BLOCK_PARTITION ?
+                            ((partition_t *)fs->device)->parent : fs->device);
 }
 
 static inode_operations_t fat_iops = {
@@ -400,7 +514,7 @@ static inode_t *fat_make_inode(super_block_t *sb, uint64_t ino,
     rwlock_init(&inode->i_meta_lock);
     mutex_init(&inode->i_data_lock);
     INIT_LIST_HEAD(&inode->lru_node);
-    return inode;
+    return fat_inode_publish(inode);
 }
 
 static bool fat_name_equal(const char *a, const char *b)
@@ -509,12 +623,17 @@ static ssize_t fat_read(file_t *file, char *buf, size_t len, int64_t *pos)
         len = file->inode->size - (uint64_t)*pos;
     uint8_t *scratch = kmalloc(fs->sector_size);
     if (!scratch) return OS_ERR_NO_MEMORY;
+    mutex_lock(&fs->io_lock);
     size_t done = 0;
     uint32_t cluster_index = (uint64_t)*pos / fs->cluster_bytes;
     uint32_t cluster = 0, hare = 0;
     int error = fat_cluster_at(fs, node->first_cluster, cluster_index,
                                scratch, &cluster);
-    if (error < 0) { kfree(scratch); return error; }
+    if (error < 0) {
+        mutex_unlock(&fs->io_lock);
+        kfree(scratch);
+        return error;
+    }
     hare = cluster;
     while (done < len) {
         uint64_t offset = (uint64_t)*pos + done;
@@ -544,6 +663,7 @@ static ssize_t fat_read(file_t *file, char *buf, size_t len, int64_t *pos)
         memcpy(buf + done, scratch + within % fs->sector_size, take);
         done += take;
     }
+    mutex_unlock(&fs->io_lock);
     kfree(scratch);
     *pos += done;
     return done ? (ssize_t)done : error;
@@ -590,6 +710,7 @@ static inode_t *fat_root(super_block_t *sb, int *error)
     fs->data_start = reserved + fats * fat_sectors;
     fs->cluster_count = (total - fs->data_start) / spc;
     fs->root_cluster = root;
+    mutex_init(&fs->io_lock);
     kfree(boot);
     if (fs->cluster_count < 65525 || fs->cluster_count > 0x0fffffeeU ||
         (uint64_t)(fs->cluster_count + 2) * 4 >

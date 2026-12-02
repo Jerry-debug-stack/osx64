@@ -91,3 +91,6 @@ python3 tests/multinic_qemu.py \
 
 `python3 tests/mkfs_fat32_qemu.py --image target/images/<配置>/default/hdd.img`
 在 osx64 中格式化临时分区，并用宿主 `fsck.fat`、`mtools` 检查读回镜像。
+
+`python3 tests/fat32_inplace_qemu.py --image target/images/<配置>/default/hdd.img`
+覆盖已有 FAT32 文件、同步并卸载后，由宿主检查文件内容和卷结构。

@@ -1703,8 +1703,7 @@ retry:
      * durability barrier. */
     bool sync_write = ret > 0 &&
         (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_SYNC) &&
-        ((regular && file->inode->sb &&
-          file->inode->sb->fs_type == PARTITION_LINUX) ||
+        ((regular && file->inode->sb && file->inode->sb->part) ||
          (file->dentry && (file->dentry->flags & DENTRY_BLOCK_DEV)));
     if (regular)
         write_unlock(&file->inode->i_meta_lock);
