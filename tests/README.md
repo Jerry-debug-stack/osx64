@@ -8,6 +8,8 @@
 目录项，确认 `getdents` 报 `EILSEQ`。它不接入主 Makefile。
 `python3 tests/unicode_tty_qemu.py` 用串口 PTY 检查规范模式删字、`osh`
 的中文光标/历史、`vi` 的中文输入与保存。
+`python3 tests/unicode_ssh_qemu.py` 在临时镜像中生成一次性密钥，
+通过 QEMU 本地转发验证 SSH 命令返回中英文混排，不依赖外部 DNS。
 
 在给现有机器部署严格校验的内核前，可运行
 `sh tests/build_unicode_preflight.sh` 构建只读扫描工具，将产物传到旧系统，
