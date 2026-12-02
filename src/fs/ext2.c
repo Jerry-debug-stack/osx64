@@ -3394,6 +3394,12 @@ static int ext2_read_inode(struct super_block *sb, uint32_t ino, struct ext2_ino
     mutex_unlock(&gd->inode_table_lock);
 
     kfree(inode_buf);
+    /* A superblock may advertise DIR_INDEX without any directory using it.
+     * The on-disk htree layout needs its own iterator and update protocol. */
+    if (S_ISDIR(ei->i_mode) && (ei->i_flags & EXT2_INDEX_FL))
+        return OS_ERR_UNSUPPORTED;
+    if (S_ISREG(ei->i_mode) && ei->i_dir_acl)
+        return OS_ERR_UNSUPPORTED; /* upper file-size bits are not implemented */
     return 0;
 }
 
@@ -3461,6 +3467,21 @@ static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
     memcpy(es, buffer, sizeof(struct ext2_super_block));
     if (es->s_magic != EXT2_SUPER_MAGIC || es->s_log_block_size > 2)
         return OS_ERR_BAD_FORMAT;
+    /* This driver writes ext2 block maps and 32-byte group descriptors.
+     * An ext4 volume with extents, checksums or another unimplemented
+     * feature must not be mounted writable through the ext2 path. */
+    if (es->s_rev_level > EXT2_DYNAMIC_REV)
+        return OS_ERR_UNSUPPORTED;
+    if (es->s_rev_level == EXT2_DYNAMIC_REV &&
+        ((es->s_feature_compat &
+          ~(EXT2_FEATURE_COMPAT_EXT_ATTR |
+            EXT2_FEATURE_COMPAT_RESIZE_INO |
+            EXT2_FEATURE_COMPAT_DIR_INDEX)) ||
+         (es->s_feature_incompat & ~EXT2_FEATURE_INCOMPAT_FILETYPE) ||
+         (es->s_feature_ro_compat &
+          ~(EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER |
+            EXT2_FEATURE_RO_COMPAT_LARGE_FILE))))
+        return OS_ERR_UNSUPPORTED;
     uint32_t block_size = 1024U << es->s_log_block_size;
     if (block_size < sb->part->device.block_size)
         return OS_ERR_BAD_FORMAT;
