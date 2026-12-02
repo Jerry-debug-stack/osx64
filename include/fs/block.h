@@ -149,6 +149,9 @@ typedef struct {
 } __attribute__((packed)) mbr_t;
 
 #define PARTITION_LINUX 0x83
+#define PARTITION_FAT32_CHS 0x0b
+#define PARTITION_FAT32_LBA 0x0c
+#define PARTITION_EFI_SYSTEM 0xef
 #define FS_TYPE_RAMFS  0x1001
 #define FS_TYPE_DEVFS  0x1002
 #define FS_TYPE_SYSFS  0x1003

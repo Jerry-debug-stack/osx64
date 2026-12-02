@@ -142,6 +142,10 @@ static int gpt_register_partition(block_device_t *disk,
         0xaf,0x3d,0xc6,0x0f,0x83,0x84,0x72,0x47,
         0x8e,0x79,0x3d,0x69,0xd8,0x47,0x7d,0xe4
     };
+    static const uint8_t efi_system_guid[16] = {
+        0x28,0x73,0x2a,0xc1,0x1f,0xf8,0xd2,0x11,
+        0xba,0x4b,0x00,0xa0,0xc9,0x3e,0xc9,0x3b
+    };
     partition_t *part = kmalloc(sizeof(*part));
     if (!part) return OS_ERR_NO_MEMORY;
     memset(part, 0, sizeof(*part));
@@ -151,7 +155,9 @@ static int gpt_register_partition(block_device_t *disk,
     part->gpt = 1;
     part->bootable = (desc->attributes & 4) ? 0x80 : 0;
     part->part_type = memcmp(desc->type_guid, linux_guid, 16) == 0 ?
-                      PARTITION_LINUX : 0;
+                      PARTITION_LINUX :
+                      memcmp(desc->type_guid, efi_system_guid, 16) == 0 ?
+                      PARTITION_EFI_SYSTEM : 0;
     memcpy(part->type_guid, desc->type_guid, 16);
     memcpy(part->unique_guid, desc->unique_guid, 16);
     part->device.type = BLOCK_PARTITION;

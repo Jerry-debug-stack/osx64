@@ -19,6 +19,7 @@
 #include "fs/devfs.h"
 #include "fs/sysfs.h"
 #include "fs/ext2.h"
+#include "fs/fat32.h"
 #include "fs/pty.h"
 #include "fs/pipe.h"
 
@@ -530,6 +531,11 @@ static uint8_t mount_fs(super_block_t *sb){
         return 0;
     case PARTITION_LINUX:
         sb->super_ops = &ext2_super_ops;
+        return 0;
+    case PARTITION_FAT32_CHS:
+    case PARTITION_FAT32_LBA:
+    case PARTITION_EFI_SYSTEM:
+        sb->super_ops = &fat32_super_ops;
         return 0;
     default:
         return -1;

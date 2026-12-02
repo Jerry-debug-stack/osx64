@@ -83,3 +83,8 @@ python3 tests/multinic_qemu.py \
   --image target/images/<配置>/default/hdd.img \
   --out-dir "$(mktemp -d)"
 ```
+
+## FAT32 只读挂载
+
+`python3 tests/fat32_read_qemu.py --image target/images/<配置>/default/hdd.img`
+生成 MBR/GPT 临时盘及三种损坏输入，检查只读挂载、目录和文件读取。不接入主 Makefile。

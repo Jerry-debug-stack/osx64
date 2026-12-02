@@ -6,6 +6,7 @@
 #endif
 
 #include <dirent.h>
+#include <errno.h>
 #include <grp.h>
 #include <pwd.h>
 #include <stdio.h>
@@ -258,7 +259,7 @@ lsdir(const char *path, const struct entry *dir)
 	if (chdir(dir->name) < 0)
 		eprintf("chdir %s:", dir->name);
 
-	while ((d = readdir(dp))) {
+	while (errno = 0, (d = readdir(dp))) {
 		if (d->d_name[0] == '.' && !aflag && !Aflag)
 			continue;
 		else if (Aflag)
@@ -269,6 +270,10 @@ lsdir(const char *path, const struct entry *dir)
 		ents = ereallocarray(ents, ++n, sizeof(*ents));
 		mkent(&ents[n - 1], estrdup(d->d_name), Fflag || iflag ||
 		    lflag || pflag || Rflag || sort, Lflag);
+	}
+	if (errno) {
+		ret = 1;
+		weprintf("readdir %s%s:", path, dir->name);
 	}
 
 	closedir(dp);
