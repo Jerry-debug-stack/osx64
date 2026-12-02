@@ -4,6 +4,9 @@
 #include "mm/mm.h"
 #include "multiboot.h"
 #include "view/font.h"
+#include "uutf8.h"
+#include "uwidth.h"
+#include "fs/fs.h"
 #include "machine/uart.h"
 #include "lib/timer.h"
 #include <stdbool.h>
@@ -46,6 +49,57 @@ screen_t tty_screens[MAX_TTYS];
 // 系统显存对应的屏幕（直接映射到显存）
 screen_t system_screen;
 int current_tty;
+
+typedef struct {
+    uint32_t magic, count, bytes, glyphs;
+    uint32_t offset[65536];
+    uint8_t data[];
+} font_file_t;
+
+static font_file_t *unicode_font;
+static uint32_t unicode_font_bytes;
+
+void screen_load_font(void)
+{
+    int fd = sys_open("/run/os/share/fonts/unifont-bmp.bin", O_RDONLY, 0);
+    if (fd < 0) return;
+    stat_t st;
+    if (kernel_fstat(fd, &st) < 0 || !S_ISREG(st.mode) ||
+        st.file_size < sizeof(font_file_t) || st.file_size > 4 * 1024 * 1024) {
+        sys_close(fd);
+        return;
+    }
+    font_file_t *font = kmalloc((uint32_t)st.file_size);
+    if (!font) { sys_close(fd); return; }
+    size_t done = 0;
+    while (done < st.file_size) {
+        ssize_t n = kernel_read(fd, (char *)font + done, st.file_size - done);
+        if (n <= 0) break;
+        done += (size_t)n;
+    }
+    sys_close(fd);
+    bool valid = done == st.file_size && font->magic == 0x31424655u &&
+                 font->count == 65536 && font->glyphs >= 40000 &&
+                 font->bytes == st.file_size - sizeof(font_file_t);
+    if (valid) {
+        for (uint32_t cp = 0; cp < 65536; cp++) {
+            uint32_t off = font->offset[cp];
+            if (!off) continue;
+            if (off > font->bytes) { valid = false; break; }
+            uint32_t pos = off - 1;
+            uint8_t width = font->data[pos];
+            if ((width != 1 && width != 2) ||
+                (uint64_t)pos + 1 + width * 16 > font->bytes) {
+                valid = false;
+                break;
+            }
+        }
+    }
+    if (!valid) { kfree(font); return; }
+    unicode_font_bytes = font->bytes;
+    __atomic_store_n(&unicode_font, font, __ATOMIC_RELEASE);
+    wb_printf("[ FONT ] Unifont BMP loaded (%u glyphs)\n", font->glyphs);
+}
 
 static bool is_rgb888_layout(const uint8_t *fields)
 {
@@ -157,6 +211,7 @@ static void set_position(screen_t *scr, uint16_t x_char, uint16_t y_char)
 
 static void screen_clear(screen_t *scr, uint32_t color_back)
 {
+    memset(scr->cell_width, 0, sizeof(scr->cell_width));
     for (uint32_t y = 0; y < SCREEN_HEIGHT; y++) {
         uint32_t *row = scr->vbuffer + y * scr->stride_pixels;
         if (!color_back)
@@ -169,6 +224,9 @@ static void screen_clear(screen_t *scr, uint32_t color_back)
 
 static void screen_moveup(screen_t *scr)
 {
+    memmove(scr->cell_width[0], scr->cell_width[1],
+            (VIEW_ROWS - 1) * VIEW_COLUMNS);
+    memset(scr->cell_width[VIEW_ROWS - 1], 0, VIEW_COLUMNS);
     const uint32_t last_line_y = (SCREEN_HEIGHT / CHAR_Y - 1) * CHAR_Y;
     for (uint32_t y = 0; y < last_line_y; y++) {
         uint32_t *dst = scr->vbuffer + y * scr->stride_pixels;
@@ -220,11 +278,38 @@ static void back_space(screen_t *scr)
                          scr->disp_c_x * CHAR_X;
 }
 
-static bool print_char(screen_t *scr, uint8_t ch, uint32_t color_back, uint32_t color_fore)
+static void erase_cell(screen_t *scr, uint16_t x, uint16_t y,
+                       uint32_t color_back)
+{
+    uint8_t kind = scr->cell_width[y][x];
+    uint16_t left = kind == 3 && x ? x - 1 : x;
+    uint16_t width = scr->cell_width[y][left] == 2 ? 2 : 1;
+    for (uint16_t i = 0; i < width; i++) {
+        scr->cell_width[y][left + i] = 0;
+        print_rect(scr, y * CHAR_Y * scr->stride_pixels +
+                   (left + i) * CHAR_X, CHAR_X, CHAR_Y, color_back);
+    }
+}
+
+static void repair_wide_row(screen_t *scr, uint16_t y, uint32_t color_back)
+{
+    for (uint16_t x = 0; x < VIEW_COLUMNS; x++) {
+        uint8_t kind = scr->cell_width[y][x];
+        if ((kind == 2 && (x + 1 == VIEW_COLUMNS ||
+                           scr->cell_width[y][x + 1] != 3)) ||
+            (kind == 3 && (x == 0 || scr->cell_width[y][x - 1] != 2))) {
+            scr->cell_width[y][x] = 0;
+            print_rect(scr, y * CHAR_Y * scr->stride_pixels + x * CHAR_X,
+                       CHAR_X, CHAR_Y, color_back);
+        }
+    }
+}
+
+static bool print_char(screen_t *scr, uint32_t ch, uint32_t color_back, uint32_t color_fore)
 {
     if (ch == BACK_SPACE) {
         back_space(scr);
-        print_rect(scr, scr->disp_position, CHAR_X, CHAR_Y, color_back);
+        erase_cell(scr, scr->disp_c_x, scr->disp_c_y, color_back);
         return false;
     } else if (ch == NEXT_LINE) {
         return next_line(scr);
@@ -236,21 +321,47 @@ static bool print_char(screen_t *scr, uint8_t ch, uint32_t color_back, uint32_t 
         set_position(scr, 0, 0);
         return false;
     } else {
-        if (ch >= sizeof(font_ascii) / sizeof(font_ascii[0]))
-            ch = '?';
-        for (uint8_t i = 0; i < CHAR_Y; i++) {
-            for (uint8_t j = 0; j < CHAR_X; j++) {
-                if ((font_ascii[ch][i] >> (7 - j)) & 0x1)
-                    scr->vbuffer[scr->disp_position + i * scr->stride_pixels + j] = color_fore;
-                else
-                    scr->vbuffer[scr->disp_position + i * scr->stride_pixels + j] = color_back;
+        int width = os_char_width(ch);
+        if (width < 1) return false;
+        bool scrolled = false;
+        if (width == 2 && scr->disp_c_x == VIEW_COLUMNS - 1)
+            scrolled = next_line(scr);
+        uint16_t x = scr->disp_c_x, y = scr->disp_c_y;
+        erase_cell(scr, x, y, color_back);
+        if (width == 2) erase_cell(scr, x + 1, y, color_back);
+        const uint8_t *glyph = NULL;
+        int glyph_width = 1;
+        font_file_t *font = __atomic_load_n(&unicode_font, __ATOMIC_ACQUIRE);
+        if (ch >= 127 && ch < 65536 && font) {
+            uint32_t off = font->offset[ch];
+            if (off && off <= unicode_font_bytes) {
+                glyph = font->data + off;
+                glyph_width = font->data[off - 1];
             }
         }
-        return move_to_next_pos(scr);
+        uint8_t fallback = ch < sizeof(font_ascii) / sizeof(font_ascii[0]) ?
+                           (uint8_t)ch : '?';
+        for (uint8_t i = 0; i < CHAR_Y; i++) {
+            uint16_t bits = glyph ?
+                (glyph_width == 2 ? ((uint16_t)glyph[2 * i] << 8) |
+                                    glyph[2 * i + 1] :
+                                    (uint16_t)glyph[i] << 8) :
+                (uint16_t)font_ascii[fallback][i] << 8;
+            for (uint8_t j = 0; j < width * CHAR_X; j++) {
+                bool on = (bits >> (15 - j)) & 1;
+                scr->vbuffer[scr->disp_position + i * scr->stride_pixels + j] =
+                    on ? color_fore : color_back;
+            }
+        }
+        scr->cell_width[y][x] = width;
+        if (width == 2) scr->cell_width[y][x + 1] = 3;
+        for (int i = 0; i < width; i++)
+            scrolled |= move_to_next_pos(scr);
+        return scrolled;
     }
 }
 
-static bool screen_feed(screen_t *scr, uint8_t ch,
+static bool screen_feed(screen_t *scr, uint32_t ch,
                         uint32_t color_back, uint32_t color_fore,
                         screen_damage_t *damage)
 {
@@ -374,6 +485,14 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
             uint16_t x = scr->disp_c_x;
             uint16_t y = scr->disp_c_y;
             if (count > columns - x) count = columns - x;
+            uint8_t *cells = scr->cell_width[y];
+            if (ch == '@') {
+                memmove(cells + x + count, cells + x, columns - x - count);
+                memset(cells + x, 0, count);
+            } else {
+                memmove(cells + x, cells + x + count, columns - x - count);
+                memset(cells + columns - count, 0, count);
+            }
             uint32_t row = y * CHAR_Y * scr->stride_pixels;
             for (uint16_t i = 0; i < CHAR_Y; i++) {
                 uint32_t base = row + i * scr->stride_pixels;
@@ -382,7 +501,7 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
                         memmove(scr->vbuffer + base + col * CHAR_X,
                                 scr->vbuffer + base + (col - count) * CHAR_X,
                                 CHAR_X * sizeof(uint32_t));
-                    print_rect(scr, base + (columns - count) * CHAR_X,
+                    print_rect(scr, base + x * CHAR_X,
                                count * CHAR_X, 1, color_back);
                 } else {
                     for (uint16_t col = x; col + count < columns; col++)
@@ -393,6 +512,7 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
                                count * CHAR_X, 1, color_back);
                 }
             }
+            repair_wide_row(scr, y, color_back);
             *damage = (screen_damage_t){ SCREEN_ROW, 0, y };
         } else if (ch == 'J') {
             if (scr->csi_param[0] == 2) {
@@ -402,6 +522,12 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
                 uint16_t columns = SCREEN_WIDTH / CHAR_X;
                 uint16_t rows = SCREEN_HEIGHT / CHAR_Y;
                 uint16_t row = scr->disp_c_y;
+                if (scr->cell_width[row][scr->disp_c_x] == 3)
+                    erase_cell(scr, scr->disp_c_x, row, color_back);
+                memset(scr->cell_width[row] + scr->disp_c_x, 0,
+                       columns - scr->disp_c_x);
+                for (uint16_t y = row + 1; y < rows; y++)
+                    memset(scr->cell_width[y], 0, columns);
                 *damage = (screen_damage_t){ SCREEN_TAIL, scr->disp_c_x, row };
                 print_rect(scr, row * CHAR_Y * scr->stride_pixels +
                            scr->disp_c_x * CHAR_X,
@@ -414,6 +540,11 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
         } else if (ch == 'K') {
             uint16_t row = scr->disp_c_y;
             uint16_t start = scr->csi_param[0] == 2 ? 0 : scr->disp_c_x;
+            if (scr->cell_width[row][start] == 3)
+                erase_cell(scr, start, row, color_back);
+            if (scr->csi_param[0] == 0 || scr->csi_param[0] == 2)
+                memset(scr->cell_width[row] + start, 0,
+                       VIEW_COLUMNS - start);
             if (scr->csi_param[0] == 0 || scr->csi_param[0] == 2)
                 print_rect(scr, row * CHAR_Y * scr->stride_pixels + start * CHAR_X,
                            SCREEN_WIDTH - start * CHAR_X, CHAR_Y, color_back);
@@ -427,13 +558,17 @@ static bool screen_feed(screen_t *scr, uint8_t ch,
         return false;
     }
     uint16_t x = scr->disp_c_x, y = scr->disp_c_y;
+    bool wide_before = scr->cell_width[y][x] >= 2;
     bool scrolled = print_char(scr, ch, color_back, color_fore);
     if (scrolled || ch == NEXT_PAGE)
         damage->kind = SCREEN_ALL;
     else if (ch == BACK_SPACE)
-        *damage = (screen_damage_t){ SCREEN_CELL, scr->disp_c_x, scr->disp_c_y };
+        *damage = (screen_damage_t){ SCREEN_ROW, 0, scr->disp_c_y };
     else if (ch != NEXT_LINE && ch != '\r')
-        *damage = (screen_damage_t){ SCREEN_CELL, x, y };
+        *damage = (screen_damage_t){ ch >= 127 || wide_before ? SCREEN_ROW :
+                                     SCREEN_CELL, x, y };
+    if (ch >= 127 && x == VIEW_COLUMNS - 1)
+        damage->kind = SCREEN_ALL;
     return scrolled;
 }
 
@@ -561,15 +696,45 @@ void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t 
         screen_cursor_restore(&system_screen, scr);
     uint32_t i = 0;
     while (str[i] != 0) {
-        screen_damage_t damage;
-        screen_feed(scr, (uint8_t)str[i], color_back, color_fore, &damage);
-        if (visible && !needs_refresh) {
-            if (damage.kind == SCREEN_ALL)
-                needs_refresh = true;
-            else
-                screen_copy_damage(&system_screen, scr, damage);
+        uint8_t byte = (uint8_t)str[i++];
+        uint32_t cps[2];
+        unsigned int count = 0;
+        if (scr->utf8_expected) {
+            if ((byte & 0xc0) == 0x80) {
+                scr->utf8_bytes[scr->utf8_length++] = byte;
+                if (scr->utf8_length == scr->utf8_expected) {
+                    uint32_t cp;
+                    cps[count++] = os_utf8_decode(scr->utf8_bytes,
+                        scr->utf8_expected, &cp) ? cp : 0xfffd;
+                    scr->utf8_expected = scr->utf8_length = 0;
+                }
+                if (!count) continue;
+            } else {
+                cps[count++] = 0xfffd;
+                scr->utf8_expected = scr->utf8_length = 0;
+            }
         }
-        i++;
+        if (!count || (count == 1 && cps[0] == 0xfffd &&
+                       (byte & 0xc0) != 0x80)) {
+            if (byte < 0x80) cps[count++] = byte;
+            else if ((byte >= 0xc2 && byte <= 0xdf) ||
+                     (byte >= 0xe0 && byte <= 0xef) ||
+                     (byte >= 0xf0 && byte <= 0xf4)) {
+                scr->utf8_bytes[0] = byte;
+                scr->utf8_length = 1;
+                scr->utf8_expected = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+            } else cps[count++] = 0xfffd;
+        }
+        for (unsigned int n = 0; n < count; n++) {
+            screen_damage_t damage;
+            screen_feed(scr, cps[n], color_back, color_fore, &damage);
+            if (visible && !needs_refresh) {
+                if (damage.kind == SCREEN_ALL)
+                    needs_refresh = true;
+                else
+                    screen_copy_damage(&system_screen, scr, damage);
+            }
+        }
     }
     if (visible && needs_refresh) {
         screen_copy(&system_screen, scr);

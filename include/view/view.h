@@ -11,6 +11,8 @@
 #define VIEW_COLOR_BLUE 0x000000ff
 #define VIEW_COLOR_BLACK 0x0
 #define MAX_TTYS 8
+#define VIEW_COLUMNS 100
+#define VIEW_ROWS 37
 // 屏幕结构体，每个终端一个
 typedef struct {
     uint32_t* vbuffer;      // 像素缓冲区（内存）
@@ -31,6 +33,11 @@ typedef struct {
     bool cursor_blink_on;   // current blink phase for this screen
     bool cursor_block;      // block insert cursor vs underline overwrite
     bool cursor_drawn;      // hardware framebuffer overlay only
+    /* 0=empty, 1=one cell, 2=wide start, 3=wide continuation. */
+    uint8_t cell_width[VIEW_ROWS][VIEW_COLUMNS];
+    uint8_t utf8_bytes[4];
+    uint8_t utf8_length;
+    uint8_t utf8_expected;
     spinlock_t lock;
 } screen_t;
 
@@ -44,5 +51,6 @@ void screen_switch(int idx);
 void screen_cursor_tick(void);
 void sync_screen(void);
 void screen_get_text_size(uint16_t *columns, uint16_t *rows);
+void screen_load_font(void);
 
 #endif

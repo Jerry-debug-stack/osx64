@@ -12,6 +12,8 @@ for osx64's use of that component; the upstream files retain their notices.
 | dash | `usr/sh/vendor/dash/` | Primarily BSD 3-Clause; retain `usr/sh/vendor/dash/COPYING` and individual file notices. The tree also contains a GPL-licensed build-time `mksignames.c`, which is not linked into `/bin/sh`. |
 | sbase | `usr/sbase/vendor/` | MIT and individual file notices; see `usr/sbase/vendor/LICENSE`. |
 | Lua | `usr/lua/` | MIT; see `usr/lua/LICENSE`. |
+| GNU Unifont 18.0.02 | `usr/font/unifont-18.0.02.hex.gz`; compact BMP font generated for the image | SIL Open Font License 1.1; see `usr/font/OFL-1.1.txt`. |
+| Unicode 18.0 width data | `usr/font/EastAsianWidth-18.0.0.txt`, `usr/font/DerivedGeneralCategory-18.0.0.txt`; generated `usr/include/uwidth.h` | Unicode Terms of Use; see https://www.unicode.org/terms_of_use.html. |
 | TinySSH and cryptoint | `usr/ssh/vendor/tinyssh/` | The upstream licenses offer an MIT option; see `LICENSE.md`, `cryptoint/LICENSE`, and individual file notices. |
 | Mbed TLS | `usr/tls/vendor/mbedtls/` | Apache-2.0 option of `Apache-2.0 OR GPL-2.0-or-later`; see `usr/tls/vendor/mbedtls/LICENSE` and bundled third-party notices. |
 | miniz | `usr/osctl/vendor/miniz/`; used by `usr/gzip/` | MIT; see `usr/osctl/vendor/miniz/LICENSE`. |

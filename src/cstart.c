@@ -114,6 +114,7 @@ void init(void){
         halt();
     }
     boot_public_paths_init();
+    screen_load_font();
     if (pty_init() != 0) {
         wb_printf("[ ERROR ] PTY initialization failed\n");
         halt();
