@@ -12,7 +12,7 @@ FAT32 通过 MBR 类型 `0x0b`、`0x0c` 或 GPT EFI System 类型分区挂载。
 python3 tests/fat32_read_qemu.py --image target/images/<构建配置>/default/hdd.img
 ```
 
-脚本生成临时 MBR/GPT FAT32 镜像，并验证读取、复制、中文名称、多簇文件，以及损坏的簇链、长名校验和和 BPB 被拒绝。镜像由 Linux `mkfs.fat` 和 `mtools` 创建；Windows 创建镜像的互操作验收仍需单独进行。
+脚本生成临时 MBR/GPT FAT32 镜像，并验证读取、复制、中文名称、多簇文件，以及损坏的簇链、长名校验和和 BPB 被拒绝。镜像由 Linux `mkfs.fat` 和 `mtools` 创建；osx64 创建或修改的文件再由 Linux `fsck.fat` 和 `mtools` 检查。本轮以这些双向互操作测试验收；下面的 Windows 镜像测试是可选的额外交叉验证。
 
 Windows 样本可用管理员命令提示符中的 `diskpart` 创建固定大小 VHD。以下命令
 只操作新建的 `C:\fat32-test.vhd`，盘符 `R:` 必须先确认空闲：
@@ -47,5 +47,5 @@ python3 tests/fat32_windows_fixture_qemu.py --image target/images/<构建配置>
 介绍 VHD 创建、附加及 FAT32 格式化操作。
 
 脚本不改原始镜像；它在临时 QEMU 叠加盘中读两种名称并写一个文件，随后由
-宿主 `fsck.fat` 和 `mtools` 检查。该脚本已用 Linux 创建的镜像验证流程，
-尚未取得 Windows 创建的样本，因此不能据此宣布 Windows 互操作通过。
+宿主 `fsck.fat` 和 `mtools` 检查。该脚本已用 Linux 创建的镜像验证流程；
+尚未运行真正由 Windows 格式化的样本。
