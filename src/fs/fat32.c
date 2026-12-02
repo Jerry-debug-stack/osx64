@@ -766,6 +766,82 @@ static int fat_validate_chain(const fat32_info_t *fs, uint32_t first,
     return OS_ERR_BAD_FORMAT;
 }
 
+static int fat_zero_cluster_range(fat32_info_t *fs, uint32_t cluster,
+                                   uint32_t from, uint32_t to,
+                                   uint8_t *scratch)
+{
+    while (from < to) {
+        uint32_t sector_index = from / fs->sector_size;
+        uint32_t offset = from % fs->sector_size;
+        uint32_t count = fs->sector_size - offset;
+        if (count > to - from) count = to - from;
+        uint64_t lba;
+        int result = fat_cluster_sector(fs, cluster, sector_index, &lba);
+        if (result < 0) return result;
+        if (offset || count != fs->sector_size) {
+            result = fat_read_sector(fs, lba, scratch);
+            if (result < 0) return result;
+        }
+        memset(scratch + offset, 0, count);
+        result = partition_write_fs(fs->device, lba, 1, scratch);
+        if (result < 0) return result;
+        from += count;
+    }
+    return 0;
+}
+
+static int fat_extend_file(inode_t *inode, uint32_t size)
+{
+    fat32_info_t *fs = inode->sb->private_data;
+    fat32_node_t *node = inode->private_data;
+    uint8_t *scratch = kmalloc(fs->sector_size);
+    if (!scratch) return OS_ERR_NO_MEMORY;
+    mutex_lock(&fs->io_lock);
+    int result = fat_has_error(fs) ? OS_ERR_IO : 0;
+    if (result < 0) goto extend_done;
+    uint32_t old_size = inode->size;
+    uint32_t old_clusters = (old_size + (uint64_t)fs->cluster_bytes - 1) /
+                            fs->cluster_bytes;
+    if (old_size && !node->first_cluster) {
+        result = OS_ERR_BAD_FORMAT;
+        goto extend_done;
+    }
+    fat_chain_cursor_t cursor;
+    result = fat_chain_start(fs, node, scratch, &cursor);
+    if (result < 0) goto extend_done;
+    uint32_t needed = (size + (uint64_t)fs->cluster_bytes - 1) /
+                      fs->cluster_bytes;
+    for (uint32_t index = 0; index < needed; index++) {
+        if (index) {
+            result = fat_chain_advance(fs, &cursor, old_clusters, scratch);
+            if (result < 0) break;
+        }
+        uint64_t start = (uint64_t)index * fs->cluster_bytes;
+        uint32_t from = old_size > start ?
+                        (old_size - start < fs->cluster_bytes ?
+                         old_size - start : fs->cluster_bytes) : 0;
+        uint32_t to = size - start < fs->cluster_bytes ?
+                      size - start : fs->cluster_bytes;
+        if (from < to) {
+            result = fat_zero_cluster_range(fs, cursor.cluster, from, to,
+                                             scratch);
+            if (result < 0) break;
+        }
+    }
+    if (result >= 0) {
+        result = node->unlinked ? 0 :
+            fat_commit_file_entry(fs, inode, node->first_cluster, size,
+                                  scratch);
+        if (result >= 0) inode->size = size;
+    }
+    if (result < 0 && node->first_cluster &&
+        (old_size == 0 || cursor.extended)) fat_mark_error(fs);
+extend_done:
+    mutex_unlock(&fs->io_lock);
+    kfree(scratch);
+    return result;
+}
+
 static int fat_setattr(inode_t *inode, iattr_t *attr)
 {
     if (attr->ia_valid != ATTR_SIZE || !S_ISREG(inode->mode))
@@ -776,7 +852,7 @@ static int fat_setattr(inode_t *inode, iattr_t *attr)
     fat32_node_t *node = inode->private_data;
     if (node->attrs & FAT32_ATTR_READ_ONLY) return OS_ERR_READ_ONLY;
     uint32_t size = attr->ia_size;
-    if (size > inode->size) return OS_ERR_UNSUPPORTED;
+    if (size > inode->size) return fat_extend_file(inode, size);
     if (size == inode->size && (size || !node->first_cluster)) return 0;
     uint8_t *scratch = kmalloc(fs->sector_size);
     if (!scratch) return OS_ERR_NO_MEMORY;
