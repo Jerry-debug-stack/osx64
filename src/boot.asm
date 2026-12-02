@@ -53,12 +53,29 @@ section .multiboot
     width:dd 800
     height:dd 600
     depth:dd 32
+    align 8
+mb2_header:
+    dd 0xe85250d6             ; Multiboot2 header magic
+    dd 0                      ; i386 protected-mode entry
+    dd mb2_header_end - mb2_header
+    dd -(0xe85250d6 + (mb2_header_end - mb2_header))
+    dw 5, 0                   ; request an 800x600x32 framebuffer
+    dd 20
+    dd 800, 600, 32
+    dd 0                      ; tag padding to 8 bytes
+    dw 0, 0                   ; end tag
+    dd 8
+mb2_header_end:
 section .text32
     bits 32
     _start:
         cmp eax,0x2badb002
+        je .magic_ok
+        cmp eax,0x36d76289
         jne .error
+    .magic_ok:
         mov esp,stack_top
+        mov dword[multiboot_magic],eax
         mov dword[multiboot_info],ebx
         call test_long_mode
         test eax,eax
@@ -146,6 +163,7 @@ section .data
         %endrep
         times 512 dd 0
     multiboot_info: dd 0,0
+    multiboot_magic: dd 0
     align 32
     ;64bitGDT等
     GDT64_0:dq 0
@@ -169,6 +187,7 @@ section .text64high
         jz .ap
         mov rsp,kernel_stack_top
         mov rdi,qword[abs multiboot_info]
+        mov esi,dword[abs multiboot_magic]
         call cstart
         jmp $
     .ap:

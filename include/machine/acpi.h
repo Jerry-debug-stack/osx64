@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 struct acpi_sdt_header {
     char signature[4];
@@ -22,6 +23,8 @@ const struct acpi_sdt_header *acpi_table_at(uint64_t physical,
 const struct acpi_sdt_header *acpi_find_table(const char signature[4],
                                                size_t minimum_length,
                                                uint32_t index);
+/* Multiboot2 may supply RSDP directly when EFI has no BIOS scan area. */
+bool acpi_set_boot_rsdp(const void *data, size_t length);
 void acpi_power_init(void);
 int acpi_shutdown(void);
 

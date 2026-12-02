@@ -18,3 +18,6 @@ SDK 都位于 osx64 仓库内；目标机也复制同一棵仓库后在其中构
 源码版本与补丁见 [SDK 源码清单](../../toolchain/native/SOURCES.md)，
 SDK 构建依赖见[完整构建协议](../../toolchain/native/FULL-SDK-BUILD.md)，
 GRUB 工具包见[GRUB 文档](../../toolchain/grub/README.md)。
+
+独立的 EFI 固件实验见 [UEFI/OVMF 启动实验](uefi-ovmf-experiment.md)；
+现有四阶段安装流程仍使用 Legacy BIOS。

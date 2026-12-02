@@ -224,18 +224,26 @@ static void lapic_wait_icr(void)
         __asm__ volatile("pause");
 }
 
+#define APIC_ICR_ALL_EXCEPT_SELF (3U << 18)
+#define APIC_ICR_INIT (5U << 8)
+#define APIC_ICR_STARTUP (6U << 8)
+#define APIC_ICR_LEVEL_ASSERT (1U << 14)
+#define APIC_ICR_TRIGGER_LEVEL (1U << 15)
+
 static void broadcast_ipi_init(void)
 {
     volatile uint32_t *local_apic = current_local_apic();
     local_apic[ICRbit63to32] = 0;
-    local_apic[ICRbit31to0] = 0xc4500;
+    local_apic[ICRbit31to0] = APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_INIT |
+                             APIC_ICR_LEVEL_ASSERT | APIC_ICR_TRIGGER_LEVEL;
     lapic_wait_icr();
 }
 
-static void broadcast_ipt_init_deassert(void){
+static void broadcast_ipi_init_deassert(void){
     volatile uint32_t *local_apic = current_local_apic();
     local_apic[ICRbit63to32] = 0;
-    local_apic[ICRbit31to0] = 0xc4400;
+    local_apic[ICRbit31to0] = APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_INIT |
+                             APIC_ICR_TRIGGER_LEVEL;
     lapic_wait_icr();
 }
 
@@ -243,7 +251,9 @@ static void broadcast_ipi_startup(void)
 {
     volatile uint32_t *local_apic = current_local_apic();
     local_apic[ICRbit63to32] = 0;
-    local_apic[ICRbit31to0] = 0xc4600 | (PHYSIC_ADDR_AP_CODE_DATA >> 12);
+    local_apic[ICRbit31to0] = APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_STARTUP |
+                             APIC_ICR_LEVEL_ASSERT |
+                             (PHYSIC_ADDR_AP_CODE_DATA >> 12);
 }
 
 extern uint8_t ap_code_data_start[];
@@ -275,9 +285,11 @@ void init_ap(void){
     __asm__ __volatile__("mfence" ::: "memory");
 
     memcpy(easy_phy2linear(PHYSIC_ADDR_AP_CODE_DATA),ap_code_data_start,512);
+    /* INIT assert/deassert must retain delivery mode INIT; the former
+     * deassert value selected NMI, which left EFI-started APs parked. */
     broadcast_ipi_init();
     hpet_udelay(10000);
-    broadcast_ipt_init_deassert();
+    broadcast_ipi_init_deassert();
     __asm__ __volatile__("mfence" ::: "memory");
     broadcast_ipi_startup();
     hpet_udelay(200);

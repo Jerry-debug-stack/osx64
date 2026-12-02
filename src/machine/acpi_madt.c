@@ -59,6 +59,8 @@ struct madt_local_apic {
 
 struct madt *madt;
 struct rsdp_descriptor *rsdp;
+static struct rsdp_descriptor_2 boot_rsdp;
+static bool boot_rsdp_valid;
 
 // 验证ACPI表校验和
 static bool validate_checksum(void *table, size_t length) {
@@ -70,6 +72,27 @@ static bool validate_checksum(void *table, size_t length) {
     }
     
     return (sum == 0);
+}
+
+bool acpi_set_boot_rsdp(const void *data, size_t length)
+{
+    if (!data || length < sizeof(struct rsdp_descriptor) ||
+        memcmp(data, "RSD PTR ", 8) != 0 ||
+        !validate_checksum((void *)data, sizeof(struct rsdp_descriptor)))
+        return false;
+    const struct rsdp_descriptor *old = data;
+    if (old->revision >= 2) {
+        if (length < sizeof(boot_rsdp)) return false;
+        const struct rsdp_descriptor_2 *full = data;
+        if (full->length < sizeof(boot_rsdp) || full->length > length ||
+            !validate_checksum((void *)data, full->length))
+            return false;
+    }
+    memset(&boot_rsdp, 0, sizeof(boot_rsdp));
+    memcpy(&boot_rsdp, data, old->revision >= 2 ?
+           sizeof(boot_rsdp) : sizeof(struct rsdp_descriptor));
+    boot_rsdp_valid = true;
+    return true;
 }
 
 static bool has_signature(const char *actual, const char *expected) {
@@ -102,6 +125,8 @@ static struct rsdp_descriptor *scan_rsdp(uint32_t base, uint32_t size) {
 
 // BIOS先在EBDA的前1 KiB放置RSDP，也可能放在0xE0000-0xFFFFF。
 static struct rsdp_descriptor *find_rsdp(void) {
+    if (boot_rsdp_valid)
+        return &boot_rsdp.first_part;
     uint16_t ebda_segment = *(uint16_t *)easy_phy2linear(0x40e);
     uint32_t ebda = (uint32_t)ebda_segment << 4;
     struct rsdp_descriptor *found = NULL;

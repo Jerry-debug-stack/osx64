@@ -52,10 +52,20 @@ _Noreturn void ap_start(void){
     cpu_task_start();
 }
 
-_Noreturn void cstart(MULTIBOOT_INFO* info)
+_Noreturn void cstart(MULTIBOOT_INFO* info, uint32_t boot_magic)
 {
     uart_init();
-    global_multiboot_info = easy_phy2linear((uint64_t)info & 0xffffffff);
+    if (boot_magic == MULTIBOOT2_BOOT_MAGIC)
+        global_multiboot_info = multiboot2_legacy_info((uint32_t)(uintptr_t)info);
+    else if (boot_magic == MULTIBOOT1_BOOT_MAGIC)
+        global_multiboot_info = easy_phy2linear((uint64_t)info & 0xffffffff);
+    else
+        halt();
+    if (!global_multiboot_info) {
+        static const char invalid[] = "[ PANIC ] invalid Multiboot2 information\n";
+        uart_write(invalid, sizeof(invalid) - 1);
+        halt();
+    }
     init_mm(global_multiboot_info);
     init_view(global_multiboot_info);
     parse_cmd_line(global_multiboot_info);

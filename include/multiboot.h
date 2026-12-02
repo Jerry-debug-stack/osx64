@@ -79,6 +79,11 @@ typedef struct MultibootInfo {
 #define MULTIBOOT_INFO_VBE_INFO 0x00000800
 #define MULTIBOOT_INFO_FRAMEBUFFER_INFO 0x00001000
 #define MULTIBOOT_FRAMEBUFFER_TYPE_RGB 1
+#define MULTIBOOT1_BOOT_MAGIC 0x2badb002U
+#define MULTIBOOT2_BOOT_MAGIC 0x36d76289U
+
+/* Adapt GRUB's Multiboot2 tags to the existing early-boot representation. */
+MULTIBOOT_INFO *multiboot2_legacy_info(uint32_t physical_address);
 
 typedef struct MultibootMmapEntry {
     uint32_t size; // 结构体大小（不包括这个字段）

@@ -43,11 +43,13 @@ ext2 `MAP_SHARED` 已在 `3fa8d0f` 接通；当前不是从零开始实现。设
 
 ## 4. GRUB UEFI 启动实验
 
-- [ ] 建立独立的 GRUB `x86_64-efi` 构建与 OVMF 镜像，准备 EFI System Partition；不改变现有 Legacy BIOS 启动产物。
-- [ ] 验证当前 Multiboot 1 入口在 EFI GRUB 下的实际信息结构、内存图、帧缓冲与模块加载；若不兼容，先确定最小启动入口改动，再决定是否实施。
-- [ ] 用 EFI GRUB 加载同一个 ext2 SYSTEM 内核并启动到 Shell；记录所需宿主工具与制盘步骤。
+- [x] 建立独立的 GRUB `x86_64-efi` 构建与 OVMF 镜像，准备 EFI System Partition；不改变现有 Legacy BIOS 启动产物。
+- [x] 验证当前 Multiboot 1 入口在 EFI GRUB 下的实际信息结构、内存图、帧缓冲与模块加载；EFI 下无法从 BIOS 低内存找到 RSDP，故增加 Multiboot2 入口及早期信息适配。已验证内存图、RGB 帧缓冲、ACPI 和用户包模块。
+- [x] 用 EFI GRUB 加载现有 ext2 BOOT 上的内核、挂载 ext2 SYSTEM 并启动到 Shell；宿主工具与制盘步骤见 [UEFI/OVMF 启动实验](install/uefi-ovmf-experiment.md)。
 
 完成标准：OVMF 下稳定启动；无需先实现内核 FAT32 驱动。真机 UEFI 测试单独排期。
+
+验证：OVMF/Q35 双 CPU 常规用户包及 49 MiB GRUB 模块用户包均进入 Shell，SYSTEM 成为 `/`，BOOT 挂载 `/boot`，字体加载；Legacy BIOS 双 CPU 启动和 Shell 命令对照通过。原 AP INIT deassert ICR 值误选 NMI delivery mode，已按 INIT 触发/撤销编码修正。当前实验入口只加载 fallback 内核；EFI 发布菜单、ESP 更新和真机启动仍在本阶段验收之外。
 
 ## 5. FAT32 与磁盘工具
 
