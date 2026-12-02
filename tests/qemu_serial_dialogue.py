@@ -37,6 +37,11 @@ def parse_step(value):
     return expected, line
 
 
+def has_complete_line(output, marker):
+    return re.search(rb"(?:^|[\r\n])" + re.escape(marker.encode()) +
+                     rb"(?=[\r\n])", output) is not None
+
+
 def send_verified(process, log, output, start, line, char_delay, timeout):
     """Feed the next byte only after the guest has echoed the preceding bytes."""
     encoded = line.encode()
@@ -258,7 +263,7 @@ def main():
                     log.write(chunk)
                     log.flush()
                     if (args.usb_remove_on and not usb_removed and
-                            args.usb_remove_on.encode() in output):
+                            has_complete_line(output, args.usb_remove_on)):
                         response = hmp_command(monitor_path, "device_del usbdev")
                         if b"Error:" in response or b"unknown" in response:
                             status = f"USB removal failed: {response!r}"
@@ -266,7 +271,7 @@ def main():
                         usb_removed = True
                     if (args.usb_reinsert_on and usb_removed and
                             not usb_reinserted and
-                            args.usb_reinsert_on.encode() in output):
+                            has_complete_line(output, args.usb_reinsert_on)):
                         response = hmp_command(
                             monitor_path,
                             f"drive_add 0 file={usb_overlay},if=none,"

@@ -3475,6 +3475,10 @@ void ehci_kernel_thread(void) {
             uint32_t op_base = hc->cap_length;
             uint64_t now = hpet_time_ns();
             uint32_t controller_status = ehci_read32(hc, op_base + EHCI_USBSTS);
+            uint32_t controller_cmd = ehci_read32(hc, op_base + EHCI_USBCMD);
+            int retire_ready = hc->retiring_req &&
+                               !(controller_cmd & EHCI_CMD_ASE) &&
+                               !(controller_status & EHCI_STS_ASS);
             uint32_t active_qtd_token = hc->active_req &&
                     hc->active_req->qtd_head ? hc->active_req->qtd_head->token : 0;
             uint32_t active_qh_token = hc->active_req &&
@@ -3484,7 +3488,7 @@ void ehci_kernel_thread(void) {
             if (controller_status & (EHCI_STS_SYSERR | EHCI_STS_HALTED)) {
                 failure_cause = "controller status";
                 report_failure = ehci_fail_controller(hc, now);
-            } else if (hc->retiring_req &&
+            } else if (hc->retiring_req && !retire_ready &&
                      usb_hcd_timed_out(hc->retire_started_ticks, now,
                                        USB_HCD_RETIRE_TIMEOUT_SECONDS * 1000000000ULL)) {
                 failure_cause = "schedule retirement timeout";

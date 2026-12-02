@@ -2067,10 +2067,15 @@ void uhci_kernel_thread(void) {
             uint64_t now = hpet_time_ns();
             uint16_t controller_status = io_inword(hc->io_base + UHCI_USBSTS);
             int report_failure = 0;
+            uint16_t frame = io_inword(hc->io_base + UHCI_FRNUM) & 0x3ff;
+            int halted = !!(controller_status & STS_HCHALTED);
+            int retire_ready = hc->retiring_req &&
+                               uhci_retire_ready(hc->retire_frame, frame,
+                                                 halted);
 
             if (controller_status & (STS_HSE | STS_HCPE | STS_HCHALTED))
                 report_failure = uhci_fail_controller(hc, now);
-            else if (hc->retiring_req &&
+            else if (hc->retiring_req && !retire_ready &&
                      usb_hcd_timed_out(hc->retire_started_ticks, now,
                                        USB_HCD_RETIRE_TIMEOUT_SECONDS * 1000000000ULL))
                 report_failure = uhci_fail_controller(hc, now);
@@ -2079,11 +2084,8 @@ void uhci_kernel_thread(void) {
                 uhci_fail_controller(hc, now); // 拒绝失败后新入队的请求
 
             if (hc->retiring_req) {
-                uint16_t frame = io_inword(hc->io_base + UHCI_FRNUM) & 0x3ff;
-                int halted = controller_status & STS_HCHALTED;
                 if ((hc->failed && halted) ||
-                    (!hc->failed && uhci_retire_ready(hc->retire_frame,
-                                                       frame, halted))) {
+                    (!hc->failed && retire_ready)) {
                     uhci_request_t *retired = hc->retiring_req;
                     hc->retiring_req = NULL;
                     uhci_finish_retiring_interrupt(retired);
