@@ -61,6 +61,14 @@ static struct file *vfs_open(const char *path, int flags, int mode, int *error);
 static struct file *vfs_open_at(dentry_t *start, const char *path, int flags, int mode, int *error);
 ssize_t vfs_read(struct file *file, char *buf, size_t count);
 ssize_t vfs_write(struct file *file, const char *buf, size_t count);
+
+static bool vfs_backing_disk_unavailable(const super_block_t *sb)
+{
+    return sb && sb->part && sb->part->parent &&
+           __atomic_load_n(&sb->part->parent->state, __ATOMIC_ACQUIRE) !=
+               BLOCK_ONLINE;
+}
+
 int vfs_close(struct file *file);
 
 vfs_manager_t vfs_mgr;
@@ -610,6 +618,10 @@ static void umount_cleanup_dentry(dentry_t *dentry)
         dentry_t *child = container_of(pos,dentry_t,child_list_item);
         // 子项可能是零引用缓存项；递归清理需要先取得一份引用。
         dentry_get(child);
+        /* A deleted child may be freed by the recursive call. Unlink it
+         * while the namespace is locked so the parent never retains a
+         * pointer to freed memory during teardown. */
+        list_del_init(&child->child_list_item);
         umount_cleanup_dentry(child);
     }
     // 根节点的现有引用由超级块转交；每个子项消费上面的临时引用。
@@ -859,14 +871,21 @@ int sys_umount(const char *target_path)
         ret = OS_ERR_BUSY;
         goto out_put_mountpoint;
     }
-    if (sb->super_ops && sb->super_ops->sync_fs) {
+    /* Surprise removal has closed the block admission gate. Sync cannot
+     * reach that device and its remaining dirty cache cannot be recovered, but
+     * the mount still owns dentries, inodes and a partition reference. Let
+     * umount release them once all users have closed their references. */
+    bool offline = sb->part && sb->part->parent &&
+        __atomic_load_n(&sb->part->parent->state, __ATOMIC_ACQUIRE) ==
+            BLOCK_OFFLINE;
+    if (!offline && sb->super_ops && sb->super_ops->sync_fs) {
         ret = sb->super_ops->sync_fs(sb);
         if (ret < 0)
             goto out_put_mountpoint;
     }
     /* Keep the mount intact if cached data or the device flush fails. Once
      * detached, callers could no longer retry sync through this filesystem. */
-    if (sb->part) {
+    if (sb->part && !offline) {
         ret = block_flush_disk(sb->part->parent);
         if (ret < 0)
             goto out_put_mountpoint;
@@ -1334,6 +1353,10 @@ static struct file *vfs_open_at(dentry_t *start, const char *path, int flags,
     }
     parent = create_parent;
     filename = create_name;
+    if (vfs_backing_disk_unavailable(parent->in_mnt)) {
+        *error = OS_ERR_IO;
+        goto create_fail_parent;
+    }
 
     // 创建 dentry 对象（暂时没有 inode）
     dentry = dentry_create(filename, NULL);
@@ -1377,6 +1400,11 @@ create_fail_start:
     return NULL;
 
 found:
+    if (vfs_backing_disk_unavailable(dentry->in_mnt)) {
+        *error = OS_ERR_IO;
+        dentry_put(dentry);
+        return NULL;
+    }
     /* O_DIRECTORY is a lookup constraint, not a hint.  Directories are
      * read-only streams here, so reject write modes before allocating a
      * file and before a backend open hook can run. */
@@ -1520,6 +1548,11 @@ ssize_t vfs_read(struct file *file, char *buf, size_t count)
     if (!stream)
         mutex_lock(&file->lock);
     read_lock(&file->inode->i_meta_lock);
+    if (vfs_backing_disk_unavailable(file->inode->sb)) {
+        read_unlock(&file->inode->i_meta_lock);
+        if (!stream) mutex_unlock(&file->lock);
+        return OS_ERR_IO;
+    }
     ssize_t ret;
     bool cache_handled = false;
     if (S_ISREG(file->inode->mode)) {
@@ -1555,6 +1588,15 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
         write_lock(&file->inode->i_meta_lock);
     else
         read_lock(&file->inode->i_meta_lock);
+    if (vfs_backing_disk_unavailable(file->inode->sb)) {
+        if (regular)
+            write_unlock(&file->inode->i_meta_lock);
+        else
+            read_unlock(&file->inode->i_meta_lock);
+        mutex_unlock(&file->inode->i_data_lock);
+        if (!stream) mutex_unlock(&file->lock);
+        return OS_ERR_IO;
+    }
     if (regular && (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_APPEND))
         file->pos = file->inode->size;
     off_t write_offset = file->pos;
@@ -3056,6 +3098,12 @@ int sys_chroot(const char *path)
         read_unlock(&vfs_mgr.mount_lock);
         return OS_ERR_BAD_FORMAT;
     }
+    if (vfs_backing_disk_unavailable(dentry->in_mnt)) {
+        dentry_put(dentry);
+        read_unlock(&vfs_mgr.namespace_lock);
+        read_unlock(&vfs_mgr.mount_lock);
+        return OS_ERR_IO;
+    }
 
     dentry_get(dentry);
     sb_get(dentry->in_mnt);
@@ -3088,6 +3136,11 @@ int sys_chdir(const char *path)
         dentry_put(dentry);
         read_unlock(&vfs_mgr.mount_lock);
         return OS_ERR_NOT_DIR;
+    }
+    if (vfs_backing_disk_unavailable(dentry->in_mnt)) {
+        dentry_put(dentry);
+        read_unlock(&vfs_mgr.mount_lock);
+        return OS_ERR_IO;
     }
 
     sb_get(dentry->in_mnt);
@@ -3786,6 +3839,8 @@ int sys_getdents(int fd, void __user *dirp, size_t count)
         return OS_ERR_NOT_DIR;
     if (!file->file_ops || !file->file_ops->readdir)
         return OS_ERR_UNSUPPORTED;
+    if (vfs_backing_disk_unavailable(file->inode->sb))
+        return OS_ERR_IO;
 
     char *staging = kmalloc(count);
     if (!staging)

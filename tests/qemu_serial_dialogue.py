@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import socket
 import subprocess
 import sys
 import time
@@ -92,6 +93,8 @@ def main():
     parser.add_argument("--extra-drive", type=Path)
     parser.add_argument("--usb-drive", type=Path,
                         help="attach a writable USB mass-storage disk to xHCI")
+    parser.add_argument("--usb-remove-on",
+                        help="remove the USB device through QEMU monitor when this guest text appears")
     parser.add_argument("--extra-drive-physical-block-size", type=int,
                         choices=(4096,),
                         help="advertise a 512e AHCI test disk")
@@ -124,6 +127,8 @@ def main():
         parser.error("--burst-bps requires --burst")
     if args.extra_drive_physical_block_size and not args.extra_drive:
         parser.error("--extra-drive-physical-block-size requires --extra-drive")
+    if args.usb_remove_on and not args.usb_drive:
+        parser.error("--usb-remove-on requires --usb-drive")
 
     image = args.image.resolve(strict=True)
     extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
@@ -136,11 +141,13 @@ def main():
     extra_hash = digest(extra) if extra else None
     usb_hash = digest(usb) if usb else None
     boot_overlay = out_dir / "boot.qcow2"
+    monitor_path = out_dir / "monitor.sock"
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                     "-b", str(image), str(boot_overlay)], check=True)
     command = ["qemu-system-x86_64", "-accel", args.accel,
                "-cpu", args.cpu, "-smp", str(args.cpus), "-m", str(args.memory_mib),
-               "-display", "none", "-serial", "stdio", "-monitor", "none",
+               "-display", "none", "-serial", "stdio", "-monitor",
+               f"unix:{monitor_path},server=on,wait=off" if args.usb_remove_on else "none",
                "-device", "ahci,id=ahci",
                "-drive", f"file={boot_overlay},if=none,id=disk0,format=qcow2",
                "-device", "ide-hd,drive=disk0,bus=ahci.0"]
@@ -160,7 +167,7 @@ def main():
                         "-b", str(usb), str(usb_overlay)], check=True)
         command.extend(["-device", "qemu-xhci,id=xhci",
                         "-drive", f"file={usb_overlay},if=none,id=usb0,format=qcow2",
-                        "-device", "usb-storage,drive=usb0,bus=xhci.0"])
+                        "-device", "usb-storage,id=usbdev,drive=usb0,bus=xhci.0"])
 
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, bufsize=0)
@@ -169,6 +176,7 @@ def main():
     step_index = 0
     deadline = time.monotonic() + args.timeout
     status = "passed"
+    usb_removed = False
     try:
         with (out_dir / "serial.log").open("wb") as log:
             while step_index < len(args.step):
@@ -184,9 +192,27 @@ def main():
                     output.extend(chunk)
                     log.write(chunk)
                     log.flush()
+                    if (args.usb_remove_on and not usb_removed and
+                            args.usb_remove_on.encode() in output):
+                        with socket.socket(socket.AF_UNIX) as monitor:
+                            monitor.settimeout(3)
+                            monitor.connect(str(monitor_path))
+                            monitor.recv(4096)
+                            monitor.sendall(b"device_del usbdev\n")
+                            response = monitor.recv(4096)
+                            if b"Error" in response or b"unknown" in response:
+                                status = f"USB removal failed: {response!r}"
+                                break
+                        usb_removed = True
                 expected, line = args.step[step_index]
-                match = (PROMPT.search(output, cursor) if expected == "@prompt" else
-                         re.search(re.escape(expected.encode()), output[cursor:]))
+                if expected == "@prompt":
+                    match = PROMPT.search(output, cursor)
+                elif expected.startswith("@line:"):
+                    match = re.search(rb"(?:^|[\r\n])" +
+                                      re.escape(expected[6:].encode()) +
+                                      rb"(?=[\r\n])", output[cursor:])
+                else:
+                    match = re.search(re.escape(expected.encode()), output[cursor:])
                 if match:
                     cursor = (match.end() if expected == "@prompt" else cursor + match.end())
                     step_index += 1
@@ -230,6 +256,8 @@ def main():
             if rejected.encode() in output:
                 status = f"rejected output: {rejected}"
                 break
+    if status == "passed" and args.usb_remove_on and not usb_removed:
+        status = "USB removal marker was not observed"
     if (digest(image) != image_hash or
             (extra and digest(extra) != extra_hash) or
             (usb and digest(usb) != usb_hash)):
