@@ -148,6 +148,7 @@ cmos_lock
 | `line_discipline.lock` 放锁后 `task_manager.all_list.lock` | `ldisc_input` 在行锁内处理 VINTR、读取原子的 `foreground_pgid`，放锁后才调用 `sys_kill`；因此 Ctrl+C 路径不形成 `line_discipline.lock -> all_list.lock` 的嵌套边。 |
 | `ahci_device_t.lock -> ahci_request_t.wq.lock`；`ahci_device_t.lock -> CPU_ITEM.ready_list.lock` | 提交和完成；`wake_up_all` 在设备锁内放请求队列锁后逐个发布 ready。`ahci_send` 持设备锁翻译懒页时还有条件边 `-> mm.lock`。 |
 | `file_t.lock/inode_t.i_meta_lock -> block_device_t.cache_gate(read) -> 驱动`；`block_device_t.cache_gate(write) -> 驱动` | `partition_write` 取读侧直到本次写回调返回，`block_flush_disk` 取写侧直到 flush 回调返回；此锁不代替设备下线状态与 `in_flight_io` 计数。驱动回调可再取 AHCI 或 USB 自身锁，改动时须沿具体回调展开。 |
+| `block_device_t.flush_lock -> cache_entry_t.io_lock -> block_device_t.cache_gate(read) -> 驱动`；`cache_entry_t.io_lock -> cache.lock` | AHCI、USB 共用的脏块提交与相邻块合并；`cache.lock` 不跨设备 I/O。手动 USB 拔出先关 `BLOCK_ONLINE` 准入并等 `in_flight_io` 清零，再按此顺序写回，最后发设备 flush。写回失败则不关闭 USB Slot；物理断开后无法写回的脏块在设备 OFFLINE 后从缓存摘除并报告数量。 |
 | `scan_lock` / `unplug_lock` 等待拓扑线程 | sleeping mutex |
 | `ehci_device.bot_lock -> ehci_controller.tt_lock`；`ehci_periodic_qh.request_lock -> ehci_controller.periodic_lock` | BOT 错误恢复持接口命令锁再串行化 TT；周期 QH 的提交/撤销先取本 QH 请求锁，再切换或重建周期表。其余 EHCI/QH、UHCI 与 xHCI 回调仍须做完整锁序核对。 |
 | `xhci_controller_state_t.io_lock` 与块设备离线/发布分阶段 | xHCI 在 `io_lock` 下操作命令和拓扑代际；`block_disk_prepare_unplug`、设备注册与摘除由调用者在锁外执行，避免设备层的 `mount_lock -> namespace_lock` 反向依赖。 |
