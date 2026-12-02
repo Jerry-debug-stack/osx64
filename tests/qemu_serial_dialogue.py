@@ -90,6 +90,8 @@ def main():
     parser.add_argument("--image", type=Path, required=True,
                         help="raw boot image built by make")
     parser.add_argument("--extra-drive", type=Path)
+    parser.add_argument("--usb-drive", type=Path,
+                        help="attach a writable USB mass-storage disk to xHCI")
     parser.add_argument("--extra-drive-physical-block-size", type=int,
                         choices=(4096,),
                         help="advertise a 512e AHCI test disk")
@@ -125,12 +127,14 @@ def main():
 
     image = args.image.resolve(strict=True)
     extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
+    usb = args.usb_drive.resolve(strict=True) if args.usb_drive else None
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if any(out_dir.iterdir()):
         parser.error("output directory must be empty")
     image_hash = digest(image)
     extra_hash = digest(extra) if extra else None
+    usb_hash = digest(usb) if usb else None
     boot_overlay = out_dir / "boot.qcow2"
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                     "-b", str(image), str(boot_overlay)], check=True)
@@ -150,6 +154,13 @@ def main():
                              str(args.extra_drive_physical_block_size))
         command.extend(["-drive", f"file={extra_overlay},if=none,id=disk1,format=qcow2",
                         "-device", extra_device])
+    if usb:
+        usb_overlay = out_dir / "usb.qcow2"
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
+                        "-b", str(usb), str(usb_overlay)], check=True)
+        command.extend(["-device", "qemu-xhci,id=xhci",
+                        "-drive", f"file={usb_overlay},if=none,id=usb0,format=qcow2",
+                        "-device", "usb-storage,drive=usb0,bus=xhci.0"])
 
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, bufsize=0)
@@ -219,12 +230,16 @@ def main():
             if rejected.encode() in output:
                 status = f"rejected output: {rejected}"
                 break
-    if digest(image) != image_hash or (extra and digest(extra) != extra_hash):
+    if (digest(image) != image_hash or
+            (extra and digest(extra) != extra_hash) or
+            (usb and digest(usb) != usb_hash)):
         status = "original image changed"
     if status == "passed" and not args.keep_overlays:
         boot_overlay.unlink()
         if extra:
             extra_overlay.unlink()
+        if usb:
+            usb_overlay.unlink()
     print(f"{status}: {step_index}/{len(args.step)} steps; log={out_dir / 'serial.log'}")
     return 0 if status == "passed" else 1
 

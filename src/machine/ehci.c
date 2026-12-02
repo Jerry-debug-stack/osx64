@@ -2470,12 +2470,17 @@ static enum usb_unplug_result ehci_unplug_device(
             block_put(disk);
             return USB_UNPLUG_BUSY;
         }
-        bool flushed = block_disk_flush_quiesced(disk) == 0;
+        if (block_disk_flush_quiesced(disk) != 0) {
+            if (!hc->failed)
+                (void)block_disk_cancel_unplug(disk);
+            block_put(disk);
+            return USB_UNPLUG_FAILED;
+        }
         *parked = 1;
         bool dma_stopped = false;
         int detached = ehci_detach_device_ex(dev, &dma_stopped);
         if (detached == 0) *link = NULL;
-        enum usb_unplug_result result = flushed && detached == 0 &&
+        enum usb_unplug_result result = detached == 0 &&
             (dma_stopped ||
              (ehci_read32(hc, hc->cap_length + EHCI_USBSTS) &
               EHCI_STS_HALTED)) &&

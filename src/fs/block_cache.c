@@ -4,14 +4,14 @@
 #include "lib/timer.h"
 #include "lib/string.h"
 #include "mm/mm.h"
-#include "machine/disk/ahci.h"
 #include "task.h"
 #include "const.h"
 
 #define CACHE_BLOCK_BYTES 4096U
 #define CACHE_HASH_BUCKETS 4096U
 #define CACHE_FLUSH_BATCH 128U
-#define CACHE_IO_MAX_BLOCKS (AHCI_PRDT_BYTES / CACHE_BLOCK_BYTES)
+/* Common 32 KiB I/O batch; both AHCI and USB drivers can split it further. */
+#define CACHE_IO_MAX_BLOCKS 8U
 
 typedef struct cache_entry {
     block_device_t *disk;
@@ -90,7 +90,8 @@ void block_cache_init(void)
 
 bool block_cache_eligible(block_device_t *disk)
 {
-    return mode != BLOCK_CACHE_OFF && disk && disk->bus == BLOCK_BUS_AHCI &&
+    return mode != BLOCK_CACHE_OFF && disk && disk->read &&
+           (disk->bus == BLOCK_BUS_AHCI || disk->bus == BLOCK_BUS_USB) &&
            disk->block_size && disk->block_size <= CACHE_BLOCK_BYTES &&
            CACHE_BLOCK_BYTES % disk->block_size == 0;
 }
@@ -268,11 +269,15 @@ static block_device_t *oldest_dirty_disk(void)
 {
     block_device_t *disk = NULL;
     spin_lock(&cache.lock);
-    if (!list_empty(&cache.dirty)) {
-        cache_entry_t *entry = list_first_entry(&cache.dirty,
-                                                cache_entry_t, age_link);
+    list_head_t *pos;
+    list_for_each(pos, &cache.dirty) {
+        cache_entry_t *entry = container_of(pos, cache_entry_t, age_link);
+        if (__atomic_load_n(&entry->disk->state, __ATOMIC_ACQUIRE) !=
+            BLOCK_ONLINE)
+            continue;
         disk = entry->disk;
         block_get(disk);
+        break;
     }
     spin_unlock(&cache.lock);
     return disk;
@@ -606,7 +611,7 @@ int block_cache_submit_dirty(block_device_t *disk)
         spin_unlock(&cache.lock);
         if (!count) break;
         if (count > 1 && !tried_scratch) {
-            /* A page-aligned buffer fits the full AHCI command. If allocation
+            /* A page-aligned buffer holds one 32 KiB batch. If allocation
              * fails, continue with single-block writes. */
             tried_scratch = true;
             scratch_page = alloc_n_pages_4k(CACHE_IO_MAX_BLOCKS);
@@ -701,9 +706,11 @@ void block_cache_invalidate(block_device_t *disk, uint64_t lba,
     }
 }
 
-void block_cache_forget_disk(block_device_t *disk)
+uint64_t block_cache_forget_disk(block_device_t *disk)
 {
-    /* Removal follows device quiesce, so no new cache users can enter. */
+    /* The disk is offline and all admitted cache I/O has drained. Dirty
+     * entries on an unexpectedly removed USB disk cannot be written back. */
+    uint64_t lost = 0;
     for (uint32_t i = 0; i < CACHE_HASH_BUCKETS; i++) {
         for (;;) {
             cache_entry_t *entry = NULL;
@@ -712,20 +719,26 @@ void block_cache_forget_disk(block_device_t *disk)
             list_for_each(pos, &cache.hash[i]) {
                 cache_entry_t *current = container_of(pos, cache_entry_t,
                                                       hash_link);
-                if (current->disk == disk && !current->dirty &&
-                    current->refs == 0) {
+                if (current->disk == disk) {
                     entry = current;
                     list_del_init(&entry->hash_link);
                     list_del_init(&entry->age_link);
                     cache.bytes -= CACHE_BLOCK_BYTES;
+                    if (entry->dirty) {
+                        cache.dirty_bytes -= CACHE_BLOCK_BYTES;
+                        lost++;
+                    }
+                    entry->stale = true;
                     break;
                 }
             }
+            bool free_now = entry && entry->refs == 0;
             spin_unlock(&cache.lock);
             if (!entry) break;
-            free_entry(entry);
+            if (free_now) free_entry(entry);
         }
     }
+    return lost;
 }
 
 void block_cache_worker(void)
@@ -744,7 +757,9 @@ void block_cache_worker(void)
             /* A failed disk needs an explicit sync retry. Do not issue one
              * timed-out DMA every worker tick or starve another disk. */
             if (!__atomic_load_n(&entry->disk->cache_error,
-                                 __ATOMIC_ACQUIRE)) {
+                                 __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&entry->disk->state,
+                                __ATOMIC_ACQUIRE) == BLOCK_ONLINE) {
                 disk = entry->disk;
                 block_get(disk);
                 break;

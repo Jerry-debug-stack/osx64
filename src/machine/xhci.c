@@ -2597,12 +2597,19 @@ static enum usb_unplug_result xhci_unplug_attachment(
         block_put(disk);
         return USB_UNPLUG_BUSY;
     }
-    bool flushed = block_disk_flush_quiesced(disk) == 0;
+    if (block_disk_flush_quiesced(disk) != 0) {
+        /* Keep the disk published so sync can retry a failed writeback. */
+        if (!__atomic_load_n(&attached->failed, __ATOMIC_ACQUIRE) &&
+            !xhci_unrecoverable(state))
+            (void)block_disk_cancel_unplug(disk);
+        block_put(disk);
+        return USB_UNPLUG_FAILED;
+    }
     *parked = 1;
     bool dma_stopped = false;
     int detached = xhci_detach_disk_ex(state, attached, &dma_stopped);
     block_put(disk);
-    return flushed && detached == 0 && dma_stopped ?
+    return detached == 0 && dma_stopped ?
         USB_UNPLUG_SAFE : USB_UNPLUG_FAILED;
 }
 

@@ -1333,11 +1333,16 @@ static enum usb_unplug_result uhci_unplug_device(
             block_put(disk);
             return USB_UNPLUG_BUSY;
         }
-        bool flushed = block_disk_flush_quiesced(disk) == 0;
+        if (block_disk_flush_quiesced(disk) != 0) {
+            if (!hc->failed)
+                (void)block_disk_cancel_unplug(disk);
+            block_put(disk);
+            return USB_UNPLUG_FAILED;
+        }
         *parked = 1;
         int detached = uhci_detach_device(dev, retired);
         if (detached == 0) *link = NULL;
-        enum usb_unplug_result result = flushed && detached == 0 &&
+        enum usb_unplug_result result = detached == 0 &&
             (!hc->failed ||
              (io_inword(hc->io_base + UHCI_USBSTS) & STS_HCHALTED)) ?
             USB_UNPLUG_SAFE : USB_UNPLUG_FAILED;

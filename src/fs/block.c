@@ -590,6 +590,17 @@ out:
     return result;
 }
 
+int block_disk_cancel_unplug(block_device_t *disk)
+{
+    if (!disk || disk->type != BLOCK_DISK)
+        return OS_ERR_INVALID;
+    uint32_t quiescing = BLOCK_QUIESCING;
+    return __atomic_compare_exchange_n(&disk->state, &quiescing,
+                                       BLOCK_ONLINE, false,
+                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ?
+           0 : OS_ERR_UNAVAILABLE;
+}
+
 int block_disk_flush_quiesced(block_device_t *disk)
 {
     if (!disk || disk->type != BLOCK_DISK || !disk->flush ||
@@ -599,15 +610,28 @@ int block_disk_flush_quiesced(block_device_t *disk)
      * may already be using the flush callback and is counted here too. */
     while (__atomic_load_n(&disk->in_flight_io, __ATOMIC_SEQ_CST) != 0)
         sys_yield();
-    uint64_t completed = __atomic_load_n(&disk->writes_completed, __ATOMIC_SEQ_CST);
-    if (completed == __atomic_load_n(&disk->writes_flushed, __ATOMIC_SEQ_CST))
-        return 0;
-    int ret = disk->flush(disk);
-    if (ret == 0)
-        __atomic_store_n(&disk->writes_flushed, completed, __ATOMIC_SEQ_CST);
-    else
-        wb_printf("[ BLOCK ] flush failed for %s during unplug\n", disk->name);
-    return ret;
+    mutex_lock(&disk->flush_lock);
+    int cache_ret = block_cache_submit_dirty(disk);
+    int ret = 0;
+    if (cache_ret == 0) {
+        write_lock(&disk->cache_gate);
+        uint64_t completed = __atomic_load_n(&disk->writes_completed,
+                                              __ATOMIC_SEQ_CST);
+        if (completed != __atomic_load_n(&disk->writes_flushed,
+                                         __ATOMIC_SEQ_CST)) {
+            ret = disk->flush(disk);
+            if (ret == 0)
+                __atomic_store_n(&disk->writes_flushed, completed,
+                                 __ATOMIC_SEQ_CST);
+            else
+                wb_printf("[ BLOCK ] flush failed for %s during unplug\n",
+                          disk->name);
+        }
+        write_unlock(&disk->cache_gate);
+    }
+    block_cache_finish_flush(disk, cache_ret == 0 && ret == 0);
+    mutex_unlock(&disk->flush_lock);
+    return cache_ret < 0 ? cache_ret : ret;
 }
 
 int block_disk_finish_offline(block_device_t *disk)
@@ -628,11 +652,14 @@ int block_disk_unpublish(block_device_t *disk)
     if (!disk || disk->type != BLOCK_DISK ||
         __atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_OFFLINE)
         return -1;
-    if (block_cache_has_dirty(disk))
+    if (block_cache_has_dirty(disk) && !disk->removable_usb)
         return OS_ERR_IO;
 
     real_device_t *real = (real_device_t *)disk;
-    block_cache_forget_disk(disk);
+    uint64_t lost = block_cache_forget_disk(disk);
+    if (lost)
+        wb_printf("[ BLOCK ] %s removed with %lu dirty cache blocks lost\n",
+                  disk->name, lost);
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
     list_head_t *pos, *next;

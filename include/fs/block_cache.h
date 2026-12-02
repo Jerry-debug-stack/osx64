@@ -49,6 +49,7 @@ bool block_cache_range_dirty(struct block_device *disk, uint64_t lba,
                              uint32_t count);
 void block_cache_invalidate(struct block_device *disk, uint64_t lba,
                             uint32_t count);
-void block_cache_forget_disk(struct block_device *disk);
+/* Called only after the disk is offline; returns the number of lost dirty blocks. */
+uint64_t block_cache_forget_disk(struct block_device *disk);
 
 #endif

@@ -113,9 +113,12 @@ int block_disk_quiesce(block_device_t *disk);
  * On success, new I/O is gated; the caller must still drain in-flight I/O
  * and stop controller DMA before unpublishing the disk. */
 int block_disk_prepare_unplug(block_device_t *disk);
+/* Undo a failed manual unplug before the controller is stopped. */
+int block_disk_cancel_unplug(block_device_t *disk);
 /* Caller owns a disk reference; no VFS locks may be held across the callback. */
 int block_flush_disk(block_device_t *disk);
-/* Called by the topology worker after prepare_unplug, before stopping DMA. */
+/* Called by the topology worker after prepare_unplug, before stopping DMA.
+ * Writes back software-cache data, then flushes the device's own cache. */
 int block_disk_flush_quiesced(block_device_t *disk);
 int block_disk_finish_offline(block_device_t *disk);
 /* Flush every online physical disk, including unmounted raw disks. */
