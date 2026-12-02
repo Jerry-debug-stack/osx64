@@ -302,6 +302,15 @@ static int vm_map_shared(pcb_t *task, file_t *file, vm_region_t *area,
 {
     inode_t *inode = file->inode;
     size_t count = (area->end - area->start) / VM_PAGE_SIZE;
+    uint64_t single_file_limit;
+    file_cache_get_limits(NULL, &single_file_limit);
+    /* Every page is pinned eagerly. A larger mapping cannot fit the
+     * per-inode cache budget, and kmalloc takes a 32-bit byte count. */
+    size_t max_cached_pages = single_file_limit / VM_PAGE_SIZE +
+                              (single_file_limit % VM_PAGE_SIZE != 0);
+    if (count > max_cached_pages ||
+        count > UINT32_MAX / sizeof(file_page_t *))
+        return OS_ERR_NO_MEMORY;
     vm_shared_mapping_t *mapping = kmalloc(sizeof(*mapping));
     if (!mapping) return OS_ERR_NO_MEMORY;
     memset(mapping, 0, sizeof(*mapping));

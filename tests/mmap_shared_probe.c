@@ -18,6 +18,10 @@ int main(void)
     const char *path = "/root/shared-map-test";
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
     CHECK(fd >= 0);
+    /* The eager page-pin table must reject impossible spans before its
+     * byte count is narrowed to kmalloc's 32-bit argument. */
+    CHECK(mmap(NULL, 1ULL << 40, PROT_READ | PROT_WRITE,
+               MAP_SHARED, fd, 0) == MAP_FAILED && errno == ENOMEM);
     CHECK(lseek(fd, 3 * PAGE - 1, SEEK_SET) == 3 * PAGE - 1);
     CHECK(write(fd, "e", 1) == 1);
     char *map = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE,
