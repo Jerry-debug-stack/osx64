@@ -59,6 +59,16 @@ ld -m elf_x86_64 --entry=_user_start -o "$test_dir/boot/o_sync_smoke" \
     "$test_dir/o_sync_smoke.o" "$user_obj/pub/sysapi.o" \
     target/sysroot/newlib/lib/libm.a target/sysroot/newlib/lib/libc.a \
     "$libgcc"
+gcc -O2 -o "$test_dir/mmap_cache_probe.o" -nostdinc \
+    -isystem target/sysroot/newlib/include -isystem "$gcc_include" \
+    -D__osx64__ -Iusr/newlib/include -Iusr/include -m64 -ffreestanding \
+    -nostdlib -fno-builtin -fno-stack-protector -mcmodel=large \
+    -mno-avx -mmmx -msse -mstackrealign -c tests/mmap_cache_probe.c
+ld -m elf_x86_64 --entry=_user_start -o "$test_dir/boot/mmap_cache_probe" \
+    "$user_obj/newlib/crt0.o" "$user_obj/newlib/syscalls.o" \
+    "$test_dir/mmap_cache_probe.o" "$user_obj/pub/sysapi.o" \
+    target/sysroot/newlib/lib/libm.a target/sysroot/newlib/lib/libc.a \
+    "$libgcc"
 bash ./makeiso.sh "$test_dir/boot" "$layout/system" "$test_dir/disk.img"
 
 mkdir -p "$test_dir/scratch-root"
@@ -79,6 +89,8 @@ python3 tests/qemu_serial_dialogue.py \
     --cpus 2 --timeout "${QEMU_TIMEOUT:-90}" --verify-echo --out-dir "$test_dir/run" \
     --step '@prompt::/boot/o_sync_smoke' \
     --step 'O_SYNC_OK::' \
+    --step '@prompt::/boot/mmap_cache_probe' \
+    --step 'MMAP_CACHE_OK::' \
     --step '@prompt::sh /boot/cache-check.sh' \
     --step 'mode=2::' \
     --step 'cache-test-persist::' \

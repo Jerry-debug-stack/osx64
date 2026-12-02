@@ -1,6 +1,7 @@
 #include "const.h"
 #include "mm/mm.h"
 #include "mm/mmap.h"
+#include "fs/file_cache.h"
 #include "task.h"
 #include "lib/string.h"
 #include "uconst.h"
@@ -135,11 +136,19 @@ static int vm_copy_file(pcb_t *task, file_t *file, uint64_t start,
         if (want > VM_PAGE_SIZE) want = VM_PAGE_SIZE;
         if (from >= available) want = 0;
         else if (want > available - from) want = available - from;
-        int64_t pos = (int64_t)(offset + from);
+        file_t snapshot = {.inode = inode, .file_ops = file->file_ops,
+                           .pos = offset + from};
         uint64_t copied = 0;
         while (copied < want) {
-            ssize_t n = file->file_ops->read(file, page + copied,
-                                              want - copied, &pos);
+            bool cached = false;
+            ssize_t n = file_cache_read(&snapshot, page + copied,
+                                        want - copied, &cached);
+            if (!cached) {
+                int64_t pos = (int64_t)snapshot.pos;
+                n = file->file_ops->read(file, page + copied,
+                                          want - copied, &pos);
+                if (n > 0) snapshot.pos = (uint64_t)pos;
+            }
             if (n <= 0 || (uint64_t)n > want - copied) {
                 error = n < 0 ? (int)n : OS_ERR_IO;
                 break;
