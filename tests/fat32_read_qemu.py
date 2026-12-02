@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only FAT32/VFAT smoke and corrupt-chain tests, outside main Makefile."""
+"""FAT32/VFAT interoperability and corrupt-chain tests, outside main Makefile."""
 
 import argparse
 from pathlib import Path
@@ -118,7 +118,8 @@ def main():
              "FAT32_UTF8_PASS::cat /mnt/SUBDIR/known.txt",
              "FAT32_READ_PASS::wc -c /mnt/BIG.BIN",
              "8192::cp /mnt/HELLO.TXT /mnt/new.txt",
-             "Read-only file system::umount /mnt",
+             "@prompt::cat /mnt/new.txt",
+             "FAT32_READ_PASS::umount /mnt",
              "@prompt::echo MBR_FAT_PASS",
              "MBR_FAT_PASS::")
         gpt = make_disk(work, fat, "gpt.img", gpt=True)
@@ -158,7 +159,7 @@ def main():
              "@prompt::mount /dev/sdb1 /mnt",
              "mount: /dev/sdb1 on /mnt failed (-116)::echo BPB_REJECTED",
              "BPB_REJECTED::")
-    print("FAT32 read-only QEMU: PASS")
+    print("FAT32 MBR/GPT and damaged-input QEMU: PASS")
 
 
 if __name__ == "__main__":
