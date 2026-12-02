@@ -623,7 +623,9 @@ static int fat_node_delete(inode_t *inode)
 
 static int fat_lookup(inode_t *dir, dentry_t *dentry);
 static int fat_create(inode_t *dir, dentry_t *dentry, int mode);
+static int fat_mkdir(inode_t *dir, dentry_t *dentry, int mode);
 static int fat_unlink(inode_t *dir, dentry_t *dentry);
+static int fat_rmdir(inode_t *dir, dentry_t *dentry);
 static ssize_t fat_read(file_t *file, char *buf, size_t len, int64_t *pos);
 static int fat_readdir(file_t *file, struct dirent *out, unsigned count);
 static int fat_cluster_at(const fat32_info_t *fs, uint32_t start,
@@ -834,7 +836,9 @@ static int fat_fsync(file_t *file)
 static inode_operations_t fat_iops = {
     .lookup = fat_lookup,
     .create = fat_create,
+    .mkdir = fat_mkdir,
     .unlink = fat_unlink,
+    .rmdir = fat_rmdir,
     .delete = fat_node_delete,
     .setattr = fat_setattr,
 };
@@ -1039,7 +1043,37 @@ static void fat_lfn_entry(uint8_t entry[32], const uint16_t *units,
     }
 }
 
-static int fat_create(inode_t *dir, dentry_t *dentry, UNUSED int mode)
+static void fat_set_entry_cluster(uint8_t *entry, uint32_t cluster)
+{
+    entry[20] = cluster >> 16;
+    entry[21] = cluster >> 24;
+    entry[26] = cluster;
+    entry[27] = cluster >> 8;
+}
+
+static int fat_init_directory(fat32_info_t *fs, uint32_t cluster,
+                               uint32_t parent_cluster, uint8_t *scratch)
+{
+    uint64_t lba;
+    int result = fat_cluster_sector(fs, cluster, 0, &lba);
+    if (result < 0) return result;
+    memset(scratch, 0, fs->sector_size);
+    memcpy(scratch, ".          ", 11);
+    scratch[11] = FAT32_ATTR_DIR;
+    scratch[24] = 0x21;
+    fat_set_entry_cluster(scratch, cluster);
+    memcpy(scratch + 32, "..         ", 11);
+    scratch[43] = FAT32_ATTR_DIR;
+    scratch[56] = 0x21;
+    fat_set_entry_cluster(scratch + 32,
+                          parent_cluster == fs->root_cluster ?
+                          0 : parent_cluster);
+    result = partition_write_fs(fs->device, lba, 1, scratch);
+    if (result < 0) fat_mark_error(fs);
+    return result;
+}
+
+static int fat_create_entry(inode_t *dir, dentry_t *dentry, bool directory)
 {
     fat32_info_t *fs = dir->sb->private_data;
     fat32_node_t *parent = dir->private_data;
@@ -1089,10 +1123,29 @@ static int fat_create(inode_t *dir, dentry_t *dentry, UNUSED int mode)
     result = fat_find_slots(fs, parent->first_cluster, lfn_count + 1,
                             slots, &terminator, scratch);
     if (result < 0) goto done;
+    uint32_t first_cluster = 0;
+    if (directory) {
+        result = fat_allocate_cluster(fs, scratch, &first_cluster);
+        if (result < 0) goto done;
+        result = fat_init_directory(fs, first_cluster,
+                                    parent->first_cluster, scratch);
+        if (result < 0) {
+            if (!fat_has_error(fs) &&
+                fat_free_chain(fs, first_cluster, scratch) < 0)
+                fat_mark_error(fs);
+            goto done;
+        }
+    }
     uint64_t ino = slots[lfn_count].lba * fs->sector_size +
                    slots[lfn_count].offset;
-    inode_t *child = fat_make_inode(dir->sb, ino, 0, 0, 0);
-    if (!child) { result = OS_ERR_NO_MEMORY; goto done; }
+    uint8_t attrs = directory ? FAT32_ATTR_DIR : 0x20;
+    inode_t *child = fat_make_inode(dir->sb, ino, first_cluster, 0, attrs);
+    if (!child) {
+        if (first_cluster && fat_free_chain(fs, first_cluster, scratch) < 0)
+            fat_mark_error(fs);
+        result = OS_ERR_NO_MEMORY;
+        goto done;
+    }
     uint8_t entry[32];
     if (terminator) {
         memset(entry, 0, sizeof(entry));
@@ -1107,8 +1160,9 @@ static int fat_create(inode_t *dir, dentry_t *dentry, UNUSED int mode)
     if (result >= 0) {
         memset(entry, 0, sizeof(entry));
         memcpy(entry, sfn, 11);
-        entry[11] = 0x20; /* Archive. */
+        entry[11] = attrs;
         entry[24] = 0x21; /* 1980-01-01 until FAT timestamps are wired. */
+        fat_set_entry_cluster(entry, first_cluster);
         result = fat_write_slot(fs, slots[lfn_count], entry, scratch);
     }
     if (result < 0) {
@@ -1123,6 +1177,16 @@ done:
     mutex_unlock(&fs->io_lock);
     kfree(scratch);
     return result;
+}
+
+static int fat_create(inode_t *dir, dentry_t *dentry, UNUSED int mode)
+{
+    return fat_create_entry(dir, dentry, false);
+}
+
+static int fat_mkdir(inode_t *dir, dentry_t *dentry, UNUSED int mode)
+{
+    return fat_create_entry(dir, dentry, true);
 }
 
 static int fat_delete_slot(fat32_info_t *fs, uint64_t ino, bool long_slot,
@@ -1144,10 +1208,11 @@ static int fat_delete_slot(fat32_info_t *fs, uint64_t ino, bool long_slot,
     return result;
 }
 
-static int fat_unlink(inode_t *dir, dentry_t *dentry)
+static int fat_remove_entry(inode_t *dir, dentry_t *dentry, bool directory)
 {
-    if (!dentry->inode || !S_ISREG(dentry->inode->mode))
-        return OS_ERR_IS_DIR;
+    if (!dentry->inode) return OS_ERR_NOT_FOUND;
+    if (S_ISDIR(dentry->inode->mode) != directory)
+        return directory ? OS_ERR_NOT_DIR : OS_ERR_IS_DIR;
     fat32_info_t *fs = dir->sb->private_data;
     fat32_node_t *parent = dir->private_data;
     fat32_node_t *node = dentry->inode->private_data;
@@ -1158,6 +1223,16 @@ static int fat_unlink(inode_t *dir, dentry_t *dentry)
     mutex_lock(&fs->io_lock);
     int result = fat_has_error(fs) ? OS_ERR_IO : 0;
     if (result < 0) goto unlink_done;
+    if (directory) {
+        fat32_iter_t children;
+        result = fat_iter_init(fs, &children, node->first_cluster);
+        if (result < 0) goto unlink_done;
+        fat32_entry_t child;
+        result = fat_iter_next(fs, &children, &child);
+        kfree(children.sector);
+        if (result > 0) result = OS_ERR_NOT_EMPTY;
+        if (result < 0) goto unlink_done;
+    }
     fat32_iter_t it;
     result = fat_iter_init(fs, &it, parent->first_cluster);
     if (result < 0) goto unlink_done;
@@ -1187,6 +1262,16 @@ unlink_done:
     mutex_unlock(&fs->io_lock);
     kfree(scratch);
     return result;
+}
+
+static int fat_unlink(inode_t *dir, dentry_t *dentry)
+{
+    return fat_remove_entry(dir, dentry, false);
+}
+
+static int fat_rmdir(inode_t *dir, dentry_t *dentry)
+{
+    return fat_remove_entry(dir, dentry, true);
 }
 
 static int fat_lookup(inode_t *dir, dentry_t *dentry)
