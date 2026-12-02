@@ -6,6 +6,7 @@
 #include "lib/string.h"
 #include "uerror.h"
 #include "uconst.h"
+#include "uutf8.h"
 #include "const.h"
 
 #define FAT32_EOC 0x0ffffff8U
@@ -14,6 +15,7 @@
 #define FAT32_ATTR_LFN 0x0fU
 #define FAT32_ATTR_DIR 0x10U
 #define FAT32_ATTR_VOLUME 0x08U
+#define FAT32_ATTR_READ_ONLY 0x01U
 #define FAT32_LFN_SLOTS 20U
 
 typedef struct {
@@ -28,6 +30,16 @@ typedef struct {
     mutex_t io_lock; /* Serializes sector read/modify/write across aliases. */
 } fat32_info_t;
 
+static bool fat_has_error(const fat32_info_t *fs)
+{
+    return __atomic_load_n(&fs->metadata_error, __ATOMIC_ACQUIRE);
+}
+
+static void fat_mark_error(fat32_info_t *fs)
+{
+    __atomic_store_n(&fs->metadata_error, true, __ATOMIC_RELEASE);
+}
+
 typedef struct {
     uint32_t first_cluster;
     uint8_t attrs;
@@ -37,6 +49,7 @@ typedef struct {
     uint64_t ino;
     uint32_t first_cluster, size;
     uint8_t attrs;
+    uint8_t short_name[11];
     char name[MAX_NAME + 1];
 } fat32_entry_t;
 
@@ -127,7 +140,7 @@ static int fat_set_entry(fat32_info_t *fs, uint32_t cluster,
                        (uint64_t)copy * fs->fat_sectors +
                        at / fs->sector_size;
         int result = fat_read_sector(fs, lba, scratch);
-        if (result < 0) { fs->metadata_error = true; return result; }
+        if (result < 0) { fat_mark_error(fs); return result; }
         uint32_t old = fat32(scratch + at % fs->sector_size);
         uint32_t updated = (old & 0xf0000000U) | value;
         uint8_t *entry = scratch + at % fs->sector_size;
@@ -136,12 +149,12 @@ static int fat_set_entry(fat32_info_t *fs, uint32_t cluster,
         entry[2] = updated >> 16;
         entry[3] = updated >> 24;
         result = partition_write_fs(fs->device, lba, 1, scratch);
-        if (result < 0) { fs->metadata_error = true; return result; }
+        if (result < 0) { fat_mark_error(fs); return result; }
     }
     return 0;
 }
 
-static int fat_fsinfo_allocation(fat32_info_t *fs, uint8_t *scratch)
+static int fat_fsinfo_change(fat32_info_t *fs, int delta, uint8_t *scratch)
 {
     if (fs->fsinfo_sector == 0xffff || !fs->fsinfo_sector ||
         fs->fsinfo_sector >= fs->reserved_sectors)
@@ -153,21 +166,22 @@ static int fat_fsinfo_allocation(fat32_info_t *fs, uint8_t *scratch)
     for (unsigned i = 0; i < 2; i++) {
         if (locations[i] == UINT32_MAX) continue;
         int result = fat_read_sector(fs, locations[i], scratch);
-        if (result < 0) { fs->metadata_error = true; return result; }
+        if (result < 0) { fat_mark_error(fs); return result; }
         if (fat32(scratch) != 0x41615252 ||
             fat32(scratch + 484) != 0x61417272 ||
             fat32(scratch + 508) != 0xaa550000)
             continue;
         uint32_t free_count = fat32(scratch + 488);
-        if (free_count && free_count <= fs->cluster_count)
-            free_count--;
+        if (free_count <= fs->cluster_count &&
+            (delta > 0 ? free_count < fs->cluster_count : free_count > 0))
+            free_count += delta;
         else free_count = UINT32_MAX; /* Unknown is valid FAT32 FSInfo. */
         for (unsigned byte = 0; byte < 4; byte++) {
             scratch[488 + byte] = free_count >> (byte * 8);
             scratch[492 + byte] = fs->next_free >> (byte * 8);
         }
         result = partition_write_fs(fs->device, locations[i], 1, scratch);
-        if (result < 0) { fs->metadata_error = true; return result; }
+        if (result < 0) { fat_mark_error(fs); return result; }
     }
     return 0;
 }
@@ -175,7 +189,7 @@ static int fat_fsinfo_allocation(fat32_info_t *fs, uint8_t *scratch)
 static int fat_allocate_cluster(fat32_info_t *fs, uint8_t *scratch,
                                 uint32_t *out)
 {
-    if (fs->metadata_error) return OS_ERR_IO;
+    if (fat_has_error(fs)) return OS_ERR_IO;
     int result;
     uint32_t hint = fs->next_free;
     if (!fat_cluster_valid(fs, hint)) hint = 2;
@@ -197,7 +211,7 @@ static int fat_allocate_cluster(fat32_info_t *fs, uint8_t *scratch,
         if (result < 0) return result;
         fs->next_free = cluster + 1;
         if (!fat_cluster_valid(fs, fs->next_free)) fs->next_free = 2;
-        result = fat_fsinfo_allocation(fs, scratch);
+        result = fat_fsinfo_change(fs, -1, scratch);
         if (result < 0) return result;
         *out = cluster;
         return 0;
@@ -261,7 +275,7 @@ static int fat_commit_file_entry(fat32_info_t *fs, inode_t *inode,
                                  uint32_t cluster, uint32_t size,
                                  uint8_t *scratch)
 {
-    if (fs->metadata_error || inode->ino == 1 ||
+    if (fat_has_error(fs) || inode->ino == 1 ||
         inode->ino >= (uint64_t)fs->device->total_blocks * fs->sector_size ||
         inode->ino % 32) return OS_ERR_IO;
     uint64_t lba = inode->ino / fs->sector_size;
@@ -280,7 +294,7 @@ static int fat_commit_file_entry(fat32_info_t *fs, inode_t *inode,
     de[30] = size >> 16;
     de[31] = size >> 24;
     result = partition_write_fs(fs->device, lba, 1, scratch);
-    if (result < 0) fs->metadata_error = true;
+    if (result < 0) fat_mark_error(fs);
     return result;
 }
 
@@ -482,6 +496,7 @@ static int fat_iter_next(const fat32_info_t *fs, fat32_iter_t *it,
                     ((uint32_t)fat16(de + 20) << 16) | fat16(de + 26);
                 entry->size = fat32(de + 28);
                 entry->attrs = de[11];
+                memcpy(entry->short_name, de, 11);
                 entry->ino = slot_ino;
                 if (!dot_entry && (entry->attrs & FAT32_ATTR_DIR) &&
                     !fat_cluster_valid(fs, entry->first_cluster))
@@ -582,6 +597,7 @@ static int fat_node_delete(inode_t *inode)
 }
 
 static int fat_lookup(inode_t *dir, dentry_t *dentry);
+static int fat_create(inode_t *dir, dentry_t *dentry, int mode);
 static ssize_t fat_read(file_t *file, char *buf, size_t len, int64_t *pos);
 static int fat_readdir(file_t *file, struct dirent *out, unsigned count);
 static int fat_cluster_at(const fat32_info_t *fs, uint32_t start,
@@ -589,15 +605,15 @@ static int fat_cluster_at(const fat32_info_t *fs, uint32_t start,
                           uint32_t *cluster);
 static int fat_open(UNUSED inode_t *inode, file_t *file)
 {
-    if (file->flags & O_TRUNC)
-        return OS_ERR_READ_ONLY;
     if (!S_ISDIR(file->inode->mode)) return 0;
     if ((file->flags & O_ACCMODE) != O_RDONLY) return OS_ERR_READ_ONLY;
     fat32_iter_t *it = kmalloc(sizeof(*it));
     if (!it) return OS_ERR_NO_MEMORY;
     fat32_info_t *fs = file->inode->sb->private_data;
     fat32_node_t *node = file->inode->private_data;
+    mutex_lock(&fs->io_lock);
     int result = fat_iter_init(fs, it, node->first_cluster);
+    mutex_unlock(&fs->io_lock);
     if (result < 0) { kfree(it); return result; }
     file->private_data = it;
     return 0;
@@ -622,6 +638,7 @@ static ssize_t fat_write(file_t *file, const char *buf,
     if (!len) return 0;
     fat32_info_t *fs = file->inode->sb->private_data;
     fat32_node_t *node = file->inode->private_data;
+    if (node->attrs & FAT32_ATTR_READ_ONLY) return OS_ERR_READ_ONLY;
     if ((uint64_t)*pos > file->inode->size)
         return OS_ERR_UNSUPPORTED; /* Sparse extension is a later step. */
     if ((uint64_t)*pos >= UINT32_MAX) return OS_ERR_TOO_LARGE;
@@ -632,7 +649,7 @@ static ssize_t fat_write(file_t *file, const char *buf,
     mutex_lock(&fs->io_lock);
     size_t done = 0;
     int error = 0;
-    if (fs->metadata_error) { error = OS_ERR_IO; goto write_done; }
+    if (fat_has_error(fs)) { error = OS_ERR_IO; goto write_done; }
     uint32_t old_size = file->inode->size;
     if (old_size && !node->first_cluster) {
         error = OS_ERR_BAD_FORMAT;
@@ -680,14 +697,103 @@ static ssize_t fat_write(file_t *file, const char *buf,
 write_done:
     mutex_unlock(&fs->io_lock);
     kfree(sector);
-    if (error < 0 && fs->metadata_error) return error;
+    if (error < 0 && fat_has_error(fs)) return error;
     *pos += done;
     return done ? (ssize_t)done : error;
 }
 
-static int fat_setattr(UNUSED inode_t *inode, UNUSED iattr_t *attr)
+static int fat_free_chain(fat32_info_t *fs, uint32_t first,
+                          uint8_t *scratch)
 {
-    return OS_ERR_READ_ONLY;
+    uint32_t current = first;
+    for (uint32_t steps = 0; current && steps < fs->cluster_count; steps++) {
+        uint32_t next;
+        int result = fat_next(fs, current, scratch, &next);
+        if (result < 0) return result;
+        result = fat_set_entry(fs, current, 0, scratch);
+        if (result < 0) return result;
+        if (current < fs->next_free) fs->next_free = current;
+        result = fat_fsinfo_change(fs, 1, scratch);
+        if (result < 0) return result;
+        current = next;
+    }
+    return current ? OS_ERR_BAD_FORMAT : 0;
+}
+
+static int fat_validate_chain(const fat32_info_t *fs, uint32_t first,
+                               uint8_t *scratch)
+{
+    if (!fat_cluster_valid(fs, first)) return OS_ERR_BAD_FORMAT;
+    uint32_t current = first, hare = first;
+    for (uint32_t steps = 0; steps < fs->cluster_count; steps++) {
+        int result = fat_next(fs, current, scratch, &current);
+        if (result < 0) return result;
+        if (!current) return 0;
+        for (unsigned i = 0; i < 2 && hare; i++) {
+            result = fat_next(fs, hare, scratch, &hare);
+            if (result < 0) return result;
+        }
+        if (hare && hare == current) return OS_ERR_BAD_FORMAT;
+    }
+    return OS_ERR_BAD_FORMAT;
+}
+
+static int fat_setattr(inode_t *inode, iattr_t *attr)
+{
+    if (attr->ia_valid != ATTR_SIZE || !S_ISREG(inode->mode))
+        return OS_ERR_UNSUPPORTED;
+    if (attr->ia_size < 0 || (uint64_t)attr->ia_size > UINT32_MAX)
+        return OS_ERR_TOO_LARGE;
+    fat32_info_t *fs = inode->sb->private_data;
+    fat32_node_t *node = inode->private_data;
+    if (node->attrs & FAT32_ATTR_READ_ONLY) return OS_ERR_READ_ONLY;
+    uint32_t size = attr->ia_size;
+    if (size > inode->size) return OS_ERR_UNSUPPORTED;
+    if (size == inode->size && (size || !node->first_cluster)) return 0;
+    uint8_t *scratch = kmalloc(fs->sector_size);
+    if (!scratch) return OS_ERR_NO_MEMORY;
+    mutex_lock(&fs->io_lock);
+    int result = fat_has_error(fs) ? OS_ERR_IO : 0;
+    uint32_t first = node->first_cluster, tail = 0;
+    if (result < 0) goto truncate_done;
+    if (first) {
+        result = fat_validate_chain(fs, first, scratch);
+        if (result < 0) goto truncate_done;
+    }
+    if (size) {
+        if (!fat_cluster_valid(fs, first)) {
+            result = OS_ERR_BAD_FORMAT;
+            goto truncate_done;
+        }
+        result = fat_cluster_at(fs, first, (size - 1) / fs->cluster_bytes,
+                                scratch, &tail);
+        if (result < 0) goto truncate_done;
+    }
+    /* Publish the smaller size before releasing any cluster. If later FAT
+     * writes fail, the old chain may leak space, but the file never points
+     * at a cluster that another file can allocate. */
+    result = fat_commit_file_entry(fs, inode, size ? first : 0, size,
+                                   scratch);
+    if (result < 0) goto truncate_done;
+    inode->size = size;
+    if (!size) node->first_cluster = 0;
+    if (tail) {
+        uint32_t next;
+        result = fat_next(fs, tail, scratch, &next);
+        if (result < 0) goto truncate_done;
+        if (next) {
+            result = fat_set_entry(fs, tail, FAT32_EOC, scratch);
+            if (result < 0) goto truncate_done;
+            result = fat_free_chain(fs, next, scratch);
+        }
+    } else if (first) {
+        result = fat_free_chain(fs, first, scratch);
+    }
+truncate_done:
+    if (result < 0 && inode->size == size) fat_mark_error(fs);
+    mutex_unlock(&fs->io_lock);
+    kfree(scratch);
+    return result;
 }
 
 static int fat_fsync(file_t *file)
@@ -696,11 +802,12 @@ static int fat_fsync(file_t *file)
     int result = block_flush_disk(fs->device->type == BLOCK_PARTITION ?
                                   ((partition_t *)fs->device)->parent :
                                   fs->device);
-    return fs->metadata_error ? OS_ERR_IO : result;
+    return fat_has_error(fs) ? OS_ERR_IO : result;
 }
 
 static inode_operations_t fat_iops = {
     .lookup = fat_lookup,
+    .create = fat_create,
     .delete = fat_node_delete,
     .setattr = fat_setattr,
 };
@@ -725,7 +832,8 @@ static inode_t *fat_make_inode(super_block_t *sb, uint64_t ino,
     node->first_cluster = cluster;
     node->attrs = attrs;
     inode->ino = ino;
-    inode->mode = (attrs & FAT32_ATTR_DIR) ? S_IFDIR | 0555 : S_IFREG | 0444;
+    inode->mode = (attrs & FAT32_ATTR_DIR) ? S_IFDIR | 0777 : S_IFREG | 0666;
+    if (attrs & FAT32_ATTR_READ_ONLY) inode->mode &= ~0222U;
     inode->size = size;
     inode->sb = sb;
     inode->private_data = node;
@@ -752,13 +860,251 @@ static bool fat_name_equal(const char *a, const char *b)
     return !*a && !*b;
 }
 
+typedef struct {
+    uint64_t lba;
+    uint32_t offset;
+} fat_dir_slot_t;
+
+static bool fat_sfn_char(uint8_t c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/* VFS has already validated UTF-8 and the 255-byte name limit. FAT stores
+ * long names as UTF-16 code units and excludes Windows-reserved characters. */
+static int fat_encode_name(const char *name, uint16_t units[256],
+                           unsigned *unit_count, uint8_t direct_sfn[11])
+{
+    size_t length = strlen(name);
+    if (!length || length > MAX_NAME || name[length - 1] == '.' ||
+        name[length - 1] == ' ') return OS_ERR_INVALID;
+    memset(direct_sfn, ' ', 11);
+    bool direct = true, extension = false;
+    unsigned base_count = 0, extension_count = 0, used = 0;
+    for (size_t i = 0; i < length;) {
+        uint32_t cp;
+        size_t bytes = os_utf8_decode((const unsigned char *)name + i,
+                                      length - i, &cp);
+        if (!bytes || cp < 0x20 || cp == 0x7f || cp == '/' || cp == '\\' ||
+            cp == '"' || cp == '*' || cp == ':' || cp == '<' || cp == '>' ||
+            cp == '?' || cp == '|' || cp == 0xffff)
+            return OS_ERR_INVALID;
+        i += bytes;
+        uint32_t original_cp = cp;
+        if (cp > 0xffff) {
+            if (used + 2 > 255) return OS_ERR_NAME_TOO_LONG;
+            cp -= 0x10000;
+            units[used++] = 0xd800 | (cp >> 10);
+            units[used++] = 0xdc00 | (cp & 0x3ff);
+        } else {
+            if (used == 255) return OS_ERR_NAME_TOO_LONG;
+            units[used++] = cp;
+        }
+        if (original_cp == '.' && !extension) {
+            extension = true;
+            if (!base_count) direct = false;
+        } else if (original_cp == '.' || original_cp >= 0x80 ||
+                   !fat_sfn_char(original_cp)) {
+            direct = false;
+        } else if (!extension) {
+            if (base_count < 8) direct_sfn[base_count] = original_cp;
+            if (++base_count > 8) direct = false;
+        } else {
+            if (extension_count < 3)
+                direct_sfn[8 + extension_count] = original_cp;
+            if (++extension_count > 3) direct = false;
+        }
+    }
+    if (!base_count) direct = false;
+    if (!direct) memset(direct_sfn, 0, 11);
+    *unit_count = used;
+    return 0;
+}
+
+static void fat_alias(uint32_t serial, const char *name, uint8_t sfn[11])
+{
+    static const char hex[] = "0123456789ABCDEF";
+    memcpy(sfn, "OS000000   ", 11);
+    for (unsigned i = 0; i < 6; i++)
+        sfn[7 - i] = hex[(serial >> (i * 4)) & 15];
+    const char *dot = NULL;
+    for (const char *p = name; *p; p++) if (*p == '.') dot = p;
+    if (!dot) return;
+    unsigned n = 0;
+    for (const char *p = dot + 1; *p && n < 3; p++) {
+        uint8_t c = *p;
+        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (!fat_sfn_char(c)) break;
+        sfn[8 + n++] = c;
+    }
+}
+
+/* Find consecutive directory entries, reserving one more zero terminator if
+ * the run passes the original end marker. New directory clusters are zeroed
+ * before the predecessor FAT entry is linked to them. */
+static int fat_find_slots(fat32_info_t *fs, uint32_t start, unsigned needed,
+                          fat_dir_slot_t slots[FAT32_LFN_SLOTS + 2],
+                          bool *needs_terminator, uint8_t *scratch)
+{
+    if (!fat_cluster_valid(fs, start) || needed > FAT32_LFN_SLOTS + 1)
+        return OS_ERR_BAD_FORMAT;
+    fat_chain_cursor_t cursor = { .cluster = start, .hare = start };
+    unsigned run = 0;
+    bool ended = false;
+    for (;;) {
+        for (uint32_t sector = 0; sector < fs->sectors_per_cluster; sector++) {
+            uint64_t lba;
+            int result = fat_cluster_sector(fs, cursor.cluster, sector, &lba);
+            if (result < 0) return result;
+            result = fat_read_sector(fs, lba, scratch);
+            if (result < 0) return result;
+            for (uint32_t off = 0; off < fs->sector_size; off += 32) {
+                if (scratch[off] == 0) ended = true;
+                bool free = ended || scratch[off] == 0xe5;
+                if (!free) { run = 0; continue; }
+                slots[run++] = (fat_dir_slot_t){ lba, off };
+                if (run == needed && !ended) {
+                    *needs_terminator = false;
+                    return 0;
+                }
+                if (run == needed + 1 && ended) {
+                    *needs_terminator = true;
+                    return 0;
+                }
+            }
+        }
+        int result = fat_chain_advance(fs, &cursor, 0, scratch);
+        if (result < 0) return result;
+    }
+}
+
+static int fat_write_slot(fat32_info_t *fs, fat_dir_slot_t slot,
+                           const uint8_t entry[32], uint8_t *scratch)
+{
+    int result = fat_read_sector(fs, slot.lba, scratch);
+    if (result < 0) return result;
+    memcpy(scratch + slot.offset, entry, 32);
+    result = partition_write_fs(fs->device, slot.lba, 1, scratch);
+    if (result < 0) fat_mark_error(fs);
+    return result;
+}
+
+static void fat_lfn_entry(uint8_t entry[32], const uint16_t *units,
+                          unsigned total_units, unsigned ordinal,
+                          unsigned count, uint8_t checksum)
+{
+    static const uint8_t offsets[13] = {
+        1,3,5,7,9,14,16,18,20,22,24,28,30
+    };
+    memset(entry, 0xff, 32);
+    entry[0] = ordinal | (ordinal == count ? 0x40 : 0);
+    entry[11] = FAT32_ATTR_LFN;
+    entry[12] = 0;
+    entry[13] = checksum;
+    entry[26] = entry[27] = 0;
+    for (unsigned i = 0; i < 13; i++) {
+        unsigned index = (ordinal - 1) * 13 + i;
+        uint16_t value = index < total_units ? units[index] :
+                         index == total_units ? 0 : 0xffff;
+        entry[offsets[i]] = value;
+        entry[offsets[i] + 1] = value >> 8;
+    }
+}
+
+static int fat_create(inode_t *dir, dentry_t *dentry, UNUSED int mode)
+{
+    fat32_info_t *fs = dir->sb->private_data;
+    fat32_node_t *parent = dir->private_data;
+    if (!S_ISDIR(dir->mode)) return OS_ERR_NOT_DIR;
+    if (parent->attrs & FAT32_ATTR_READ_ONLY) return OS_ERR_READ_ONLY;
+    uint16_t units[256];
+    uint8_t sfn[11];
+    unsigned unit_count;
+    int result = fat_encode_name(dentry->name, units, &unit_count, sfn);
+    if (result < 0) return result;
+    bool long_name = !sfn[0];
+    unsigned lfn_count = long_name ? (unit_count + 12) / 13 : 0;
+    uint8_t *scratch = kmalloc(fs->sector_size);
+    if (!scratch) return OS_ERR_NO_MEMORY;
+    mutex_lock(&fs->io_lock);
+    if (fat_has_error(fs)) { result = OS_ERR_IO; goto done; }
+    /* Recheck both the visible name and the hidden short alias. VFS caches
+     * exact dentry spellings, while FAT names are case-insensitive. */
+    for (uint32_t serial = 1; serial <= 0xffffff; serial++) {
+        if (long_name) fat_alias(serial, dentry->name, sfn);
+        uint8_t alias_entry[32] = { 0 };
+        memcpy(alias_entry, sfn, 11);
+        char alias_name[13];
+        result = fat_sfn_name(alias_entry, alias_name);
+        if (result < 0) goto done;
+        fat32_iter_t it;
+        result = fat_iter_init(fs, &it, parent->first_cluster);
+        if (result < 0) goto done;
+        fat32_entry_t found;
+        bool used = false;
+        while ((result = fat_iter_next(fs, &it, &found)) > 0) {
+            if (fat_name_equal(found.name, dentry->name)) {
+                result = OS_ERR_EXISTS;
+                break;
+            }
+            if (!memcmp(found.short_name, sfn, 11) ||
+                fat_name_equal(found.name, alias_name)) used = true;
+        }
+        kfree(it.sector);
+        if (result < 0) goto done;
+        if (!used) break;
+        if (!long_name) { result = OS_ERR_EXISTS; goto done; }
+        if (serial == 0xffffff) { result = OS_ERR_NO_SPACE; goto done; }
+    }
+    fat_dir_slot_t slots[FAT32_LFN_SLOTS + 2];
+    bool terminator;
+    result = fat_find_slots(fs, parent->first_cluster, lfn_count + 1,
+                            slots, &terminator, scratch);
+    if (result < 0) goto done;
+    uint64_t ino = slots[lfn_count].lba * fs->sector_size +
+                   slots[lfn_count].offset;
+    inode_t *child = fat_make_inode(dir->sb, ino, 0, 0, 0);
+    if (!child) { result = OS_ERR_NO_MEMORY; goto done; }
+    uint8_t entry[32];
+    if (terminator) {
+        memset(entry, 0, sizeof(entry));
+        result = fat_write_slot(fs, slots[lfn_count + 1], entry, scratch);
+    }
+    uint8_t checksum = fat_sfn_checksum(sfn);
+    for (unsigned i = 0; result >= 0 && i < lfn_count; i++) {
+        fat_lfn_entry(entry, units, unit_count, lfn_count - i,
+                      lfn_count, checksum);
+        result = fat_write_slot(fs, slots[i], entry, scratch);
+    }
+    if (result >= 0) {
+        memset(entry, 0, sizeof(entry));
+        memcpy(entry, sfn, 11);
+        entry[11] = 0x20; /* Archive. */
+        entry[24] = 0x21; /* 1980-01-01 until FAT timestamps are wired. */
+        result = fat_write_slot(fs, slots[lfn_count], entry, scratch);
+    }
+    if (result < 0) {
+        /* A failed metadata write may have reached the device; require an
+         * offline check instead of trying an unsafe in-place rollback. */
+        fat_mark_error(fs);
+        inode_put(child);
+        goto done;
+    }
+    dentry->inode = child;
+done:
+    mutex_unlock(&fs->io_lock);
+    kfree(scratch);
+    return result;
+}
+
 static int fat_lookup(inode_t *dir, dentry_t *dentry)
 {
     fat32_info_t *fs = dir->sb->private_data;
     fat32_node_t *node = dir->private_data;
     fat32_iter_t it;
+    mutex_lock(&fs->io_lock);
     int result = fat_iter_init(fs, &it, node->first_cluster);
-    if (result < 0) return result;
+    if (result < 0) { mutex_unlock(&fs->io_lock); return result; }
     fat32_entry_t found;
     while ((result = fat_iter_next(fs, &it, &found)) > 0) {
         if (!fat_name_equal(found.name, dentry->name)) continue;
@@ -769,13 +1115,15 @@ static int fat_lookup(inode_t *dir, dentry_t *dentry)
         dentry->inode = child;
         dentry->in_mnt = dir->sb;
         kfree(it.sector);
+        mutex_unlock(&fs->io_lock);
         return VFS_LOOKUP_FOUND;
     }
     kfree(it.sector);
+    mutex_unlock(&fs->io_lock);
     return result < 0 ? result : VFS_LOOKUP_MISSING;
 }
 
-static int fat_readdir(file_t *file, struct dirent *out, unsigned count)
+static int fat_readdir_locked(file_t *file, struct dirent *out, unsigned count)
 {
     fat32_info_t *fs = file->inode->sb->private_data;
     fat32_node_t *node = file->inode->private_data;
@@ -811,6 +1159,15 @@ static int fat_readdir(file_t *file, struct dirent *out, unsigned count)
     it->pending = false;
     file->pos = ++it->visible_index;
     return reclen;
+}
+
+static int fat_readdir(file_t *file, struct dirent *out, unsigned count)
+{
+    fat32_info_t *fs = file->inode->sb->private_data;
+    mutex_lock(&fs->io_lock);
+    int result = fat_readdir_locked(file, out, count);
+    mutex_unlock(&fs->io_lock);
+    return result;
 }
 
 static int fat_cluster_at(const fat32_info_t *fs, uint32_t start,
@@ -964,7 +1321,7 @@ static void fat_put_super(super_block_t *sb)
 static int fat_sync(super_block_t *sb)
 {
     fat32_info_t *fs = sb->private_data;
-    return fs && fs->metadata_error ? OS_ERR_IO : 0;
+    return fs && fat_has_error(fs) ? OS_ERR_IO : 0;
 }
 
 super_operations_t fat32_super_ops = {
