@@ -1,5 +1,6 @@
 #include "mm/tlb_transaction.h"
 #include "machine/cpu.h"
+#include "machine/apic.h"
 #include "lib/safelist.h"
 #include "mm/mm.h"
 
@@ -48,16 +49,24 @@ void tlb_transaction_begin(const tlb_invalidation_t *pages, size_t count)
     uint64_t generation = __atomic_add_fetch(&transaction_generation, 1,
                                               __ATOMIC_RELEASE);
     tlb_safe_point();
+    /* An idle CPU may have disarmed its TSC deadline timer and be in HLT.
+     * Wake it explicitly; waiting for a periodic timer would never finish. */
+    for (uint32_t id = 0; id < cpus->total_num; id++)
+        if (id != get_logic_cpu_id())
+            (void)apic_send_resched_ipi(id);
+    unsigned attempts = 0;
     for (;;) {
         bool complete = true;
         for (uint32_t id = 0; id < cpus->total_num; id++) {
             if (__atomic_load_n(&cpus->items[id].tlb_generation_seen,
                                 __ATOMIC_ACQUIRE) != generation) {
                 complete = false;
-                break;
+                if (!(attempts & 127U) && id != get_logic_cpu_id())
+                    (void)apic_send_resched_ipi(id);
             }
         }
         if (complete) break;
+        attempts++;
         sys_yield();
     }
 }
