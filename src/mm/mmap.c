@@ -491,17 +491,30 @@ static vm_region_t *shared_region(pcb_t *task, uint64_t address)
 static int shared_copy_begin(pcb_t *task, uint64_t address,
                              file_page_t **page, bool wait)
 {
-    vm_region_t *area = shared_region(task, address);
-    if (!area) return 0;
-    vm_shared_mapping_t *m = area->shared;
-    size_t i = (address - m->start) / VM_PAGE_SIZE;
-    if (i >= m->count || !m->pages[i])
-        return OS_ERR_BAD_ADDRESS;
-    *page = m->pages[i];
     for (;;) {
-        if (m->file_offset + i * VM_PAGE_SIZE >= shared_size(m))
+        /* A truncate holds mapping_lock while it changes inode->size. Take
+         * the write credential under that same lock, so the EOF check and
+         * permission to copy cannot straddle a completed truncate. */
+        if (wait) mutex_lock(&mapping_lock);
+        else if (!mutex_trylock(&mapping_lock)) return OS_ERR_AGAIN;
+        vm_region_t *area = shared_region(task, address);
+        if (!area) {
+            mutex_unlock(&mapping_lock);
+            return 0;
+        }
+        vm_shared_mapping_t *m = area->shared;
+        size_t i = (address - m->start) / VM_PAGE_SIZE;
+        if (i >= m->count || !m->pages[i]) {
+            mutex_unlock(&mapping_lock);
             return OS_ERR_BAD_ADDRESS;
+        }
+        *page = m->pages[i];
+        if (m->file_offset + i * VM_PAGE_SIZE >= shared_size(m)) {
+            mutex_unlock(&mapping_lock);
+            return OS_ERR_BAD_ADDRESS;
+        }
         int result = file_cache_page_write_begin(*page);
+        mutex_unlock(&mapping_lock);
         if (result == 0) return 1;
         if (!wait) return result;
         file_cache_page_wait_thaw(*page);

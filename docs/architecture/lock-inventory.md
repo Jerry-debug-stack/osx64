@@ -143,7 +143,7 @@ cmos_lock
 | `inode_t.i_meta_lock -> vfs_mgr.dentry_cache_list.lock` | 持目录 inode 锁的 `dentry_get/put`；当前未见持 cache 锁反取 inode 锁。 |
 | `vfs_mgr.namespace_lock -> file_t.lock -> inode_t.i_meta_lock` | `sys_getdent`；回调写内核暂存记录，解锁后复制给用户。 |
 | `file_t.lock -> inode_t.i_data_lock -> inode_t.i_meta_lock` | 普通写入；读是 `file_t.lock -> inode_t.i_meta_lock`。pipe/设备写只取 meta 读侧，以允许对端推进。 |
-| `flush_lock -> inode_t.i_data_lock -> inode_t.i_meta_lock -> mapping_lock -> transaction_lock` | 文件页写回以 16 页为批量冻结。IPI 确认和内核写凭证结束前会等待；不持全局 `mount_lock/namespace_lock`。`mapping_lock` 下可取 `cache_lock/mm.lock`，但写凭证、异常安全点和 IPI 确认均不反取 `mapping_lock`。 |
+| `flush_lock -> inode_t.i_data_lock -> inode_t.i_meta_lock -> mapping_lock -> transaction_lock` | 文件页写回以 16 页为批量冻结。IPI 确认和内核写凭证结束前会等待；不持全局 `mount_lock/namespace_lock`。`copy_to_user` 短暂持 `mapping_lock -> cache_lock` 检查 EOF 并领取凭证，实际拷贝和归还凭证在锁外；无睡眠信号路径只尝试取锁。IPI 确认不反取 `mapping_lock`。 |
 | `inode_t.i_data_lock -> inode_t.i_meta_lock -> mapping_lock` | 截断冻结共享页并确认 TLB 后更新 size；`sys_truncate` 已先固定 inode 与挂载并释放 `mount_lock`，`O_TRUNC` 在 open 放掉 mount 锁后执行。 |
 | `inode_t.i_meta_lock -> ext2_fs_info_t.sync_gate`；`ext2_fs_info_t.sync_gate -> ext2_group_desc_cache_t.block_lock/inode_lock -> ext2_fs_info_t.free_count_lock` | ext2 写入/目录项修改触发分配或释放；同步持 `mount -> namespace -> sync_gate` 写侧，当前不反取 inode 锁。 |
 | `inode_t.i_meta_lock -> ext2_group_desc_cache_t.inode_table_lock` | ext2 inode 写盘；`ext2_inode_cache_lock` 与表块锁的已核对路径不同时持有。 |
