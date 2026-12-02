@@ -2,7 +2,7 @@
 
 普通文件可新建、覆盖、从当前 EOF 追加、通过 `truncate/ftruncate` 扩大或截短、删除、重命名；目录可新建、列举、在为空时删除及跨目录移动。创建时直接可用的全大写 8.3 名称写短目录项；其余有效 UTF-8 名称转成 UTF-16LE 的 VFAT 长目录项，并分配唯一的 `OSxxxxxx` 短名。新目录先分配簇并写好 `.`、`..`，再发布父目录项。移动目录时更新 `..`；重命名将活动 inode 的盘上短目录项位置同步改到新位置。扩大时先将新增可见字节清零，再发布新大小；截短先发布新大小，再释放多余簇，避免文件继续指向已释放的簇。FAT 及 FSInfo 的主副本随簇变动更新。删除先撤销短目录项的可见性，仍打开的文件可继续访问；最后一个引用关闭后才回收簇，同一目录槽位重新使用时也不会错误复用旧 inode。目录创建、查找、列举与文件读写共用卷锁；不同大小写拼法指向同一个活动 inode。`fsync` 与 `O_SYNC` 刷新所在盘的块缓存和设备缓存，`sync` 仍由全局同步路径处理。QEMU 写入后由宿主 `fsck.fat` 和 `mtools` 读回验证。
 
-尚未支持：从文件末尾以外的位置直接稀疏写入及 FAT 时间属性写入；`touch` 创建文件后若设置时间会报不支持。需要先 `truncate` 扩大文件，才能从原 EOF 后的位置写入。名称冲突目前只做 ASCII 大小写折叠，完整 Unicode 折叠仍待处理。簇分配或目录更新中途发生 I/O 错误可能留下未挂接的簇或未完成的目录项，需要离线 `fsck` 修复；元数据写失败会令本次挂载后续写入报错，避免继续扩大不一致。现有 VFS 的覆盖式重命名先删除目标，后移动源；若后者失败，目标不会自动恢复。故障后的状态还需实现。
+尚未支持：从文件末尾以外的位置直接稀疏写入及 FAT 时间属性写入；`touch` 创建文件后若设置时间会报不支持。需要先 `truncate` 扩大文件，才能从原 EOF 后的位置写入。名称比较使用 Unicode 18.0 简单大写映射，不做多字符大小写展开或 Unicode 规范化；新增名称不会与这一映射下的现有名称或短别名冲突。短目录项若只含未配置 OEM 代码页的非 ASCII 字节，读取仍会拒绝。簇分配或目录更新中途发生 I/O 错误可能留下未挂接的簇或未完成的目录项，需要离线 `fsck` 修复；元数据写失败会令本次挂载后续写入报错，避免继续扩大不一致。现有 VFS 的覆盖式重命名先删除目标，后移动源；若后者失败，目标不会自动恢复。故障后的状态还需实现。
 
 独立测试：
 
@@ -14,4 +14,5 @@ python3 tests/fat32_unlink_qemu.py --image target/images/<构建配置>/default/
 python3 tests/fat32_directory_qemu.py --image target/images/<构建配置>/default/hdd.img
 python3 tests/fat32_resize_qemu.py --image target/images/<构建配置>/default/hdd.img
 python3 tests/fat32_rename_qemu.py --image target/images/<构建配置>/default/hdd.img
+python3 tests/fat32_case_qemu.py --image target/images/<构建配置>/default/hdd.img
 ```

@@ -1,6 +1,7 @@
 /* FAT32 mount. Disk offsets and directory positions are checked before use;
  * metadata writers serialize through io_lock and publish directory size last. */
 #include "fs/fat32.h"
+#include "fs/fat_case.h"
 #include "fs/block.h"
 #include "mm/mm.h"
 #include "lib/string.h"
@@ -960,15 +961,21 @@ static inode_t *fat_make_inode(super_block_t *sb, uint64_t ino,
 
 static bool fat_name_equal(const char *a, const char *b)
 {
-    /* ASCII case-insensitivity is the common short-name path. Unicode
-     * uppercase tables belong with the writable VFAT implementation. */
-    while (*a && *b) {
-        uint8_t x = *a++, y = *b++;
-        if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
-        if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
-        if (x != y) return false;
+    size_t len_a = strlen(a), len_b = strlen(b);
+    size_t pos_a = 0, pos_b = 0;
+    while (pos_a < len_a && pos_b < len_b) {
+        uint32_t cp_a, cp_b;
+        size_t step_a = os_utf8_decode((const unsigned char *)a + pos_a,
+                                       len_a - pos_a, &cp_a);
+        size_t step_b = os_utf8_decode((const unsigned char *)b + pos_b,
+                                       len_b - pos_b, &cp_b);
+        if (!step_a || !step_b ||
+            fat_simple_upper(cp_a) != fat_simple_upper(cp_b))
+            return false;
+        pos_a += step_a;
+        pos_b += step_b;
     }
-    return !*a && !*b;
+    return pos_a == len_a && pos_b == len_b;
 }
 
 typedef struct {

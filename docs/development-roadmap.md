@@ -53,7 +53,7 @@ ext2 `MAP_SHARED` 已在 `3fa8d0f` 接通；当前不是从零开始实现。设
 
 ## 5. FAT32 与磁盘工具
 
-进度：已完成 FAT32 的只读挂载、目录与文件读取；MBR FAT32 和 GPT EFI System 分区均可识别。VFAT 长目录项经序号与校验和验证后转换为 UTF-8，短名解释 Windows 小写标志位；循环簇链、越界簇、坏 BPB 会报错。目录 fd 保存迭代位置，避免每个目录项重新扫描。QEMU 临时镜像的 MBR/GPT、中文名称、多簇文件和三类损坏输入回归通过。具体边界见 [FAT32 只读阶段](storage/fat32-readonly.md)。`mkfs.fat32` 现可在目标机建立分区内的 FAT32 格式；由目标机生成的镜像通过宿主 `fsck.fat` 和 `mtools` 检查，使用方法见 [FAT32 分区格式化](storage/fat32-format.md)。内核现可新建、覆盖、追加、截短、扩长、删除及重命名普通文件，也可新建、删除空目录及跨目录移动目录；UTF-8 长名写入 VFAT 目录项并配唯一短名，跨簇分配和释放更新两份 FAT 与 FSInfo。QEMU 中重命名覆盖目标后经宿主 `fsck.fat` 和 `mtools` 检查通过。同步落盘和剩余限制见 [FAT32 写入进度](storage/fat32-write.md)。大小写、时间属性、故障注入与 EFI 文件部署仍待完成，故本项不勾选。
+进度：已完成 FAT32 的只读挂载、目录与文件读取；MBR FAT32 和 GPT EFI System 分区均可识别。VFAT 长目录项经序号与校验和验证后转换为 UTF-8，短名解释 Windows 小写标志位；循环簇链、越界簇、坏 BPB 会报错。目录 fd 保存迭代位置，避免每个目录项重新扫描。QEMU 临时镜像的 MBR/GPT、中文名称、多簇文件和三类损坏输入回归通过。具体边界见 [FAT32 只读阶段](storage/fat32-readonly.md)。`mkfs.fat32` 现可在目标机建立分区内的 FAT32 格式；由目标机生成的镜像通过宿主 `fsck.fat` 和 `mtools` 检查，使用方法见 [FAT32 分区格式化](storage/fat32-format.md)。内核现可新建、覆盖、追加、截短、扩长、删除及重命名普通文件，也可新建、删除空目录及跨目录移动目录；UTF-8 长名写入 VFAT 目录项并配唯一短名，跨簇分配和释放更新两份 FAT 与 FSInfo。名称冲突检查使用固定 Unicode 18 简单大写表，QEMU 的 BMP 与补充平面大小写对照通过。同步落盘和剩余限制见 [FAT32 写入进度](storage/fat32-write.md)。时间属性、故障注入与 EFI 文件部署仍待完成，故本项不勾选。
 
 - [ ] FAT32 先完成只读、目录遍历、损坏链及边界校验；随后实现创建、覆盖、扩展、截断、删除、重命名、`sync/fsync` 和误拔后的错误处理。
 - [ ] 使用 VFAT 长目录项和 UTF-16LE/UTF-8 转换；按下述规则处理短名、大小写与冲突，并用 Linux/Windows 创建的镜像做互操作验证。
