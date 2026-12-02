@@ -2061,6 +2061,7 @@ static void uhci_yield_interrupt_to_queue(struct uhci_controller *hc,
 void uhci_kernel_thread(void) {
     while (1) {
         struct uhci_controller *hc;
+        bool active_any = false;
         // 遍历所有 UHCI 控制器
         list_for_each_entry(hc, &uhci_controllers, uhci_controller_list) {
             spin_lock(&hc->lock);
@@ -2169,12 +2170,14 @@ void uhci_kernel_thread(void) {
                 }
             }
 
+            active_any |= hc->active_req || hc->retiring_req ||
+                          !list_empty(&hc->req_queue);
             spin_unlock(&hc->lock);
             if (report_failure)
                 wb_printf("[ UHCI  ] controller failed; waiting for HCHalted before DMA reclaim\n");
         }
         /* Poll an active transfer promptly, but do not wake an idle CPU
          * every millisecond while no request is outstanding. */
-        (void)sys_sleep_ms(hc->active_req ? 5 : 20);
+        (void)sys_sleep_ms(active_any ? 5 : 20);
     }
 }

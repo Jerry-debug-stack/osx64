@@ -3470,6 +3470,7 @@ static int ehci_fail_controller(struct ehci_controller *hc, uint64_t now)
 void ehci_kernel_thread(void) {
     while (1) {
         struct ehci_controller *hc;
+        bool active_any = false;
         list_for_each_entry(hc, &ehci_controllers, ehci_controller_list) {
             spin_lock(&hc->lock);
             uint32_t op_base = hc->cap_length;
@@ -3665,6 +3666,8 @@ ehci_request_done:
                     wake_up_all(&req->wq);
                 }
             }
+            active_any |= hc->active_req || hc->retiring_req ||
+                          !list_empty(&hc->req_queue);
             spin_unlock(&hc->lock);
             if (report_failure) {
                 wb_printf("[ EHCI  ] controller failed (%s): USBSTS %#x USBCMD %#x; waiting for HCHalted before DMA reclaim\n",
@@ -3685,6 +3688,6 @@ ehci_request_done:
         }
         /* Poll an active transfer promptly, but do not wake an idle CPU
          * every millisecond while no request is outstanding. */
-        (void)sys_sleep_ms(hc->active_req ? 5 : 20);
+        (void)sys_sleep_ms(active_any ? 5 : 20);
     }
 }
