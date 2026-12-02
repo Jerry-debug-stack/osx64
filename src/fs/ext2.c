@@ -41,8 +41,11 @@ static void ext2_put_super(struct super_block *sb);
 static int ext2_set_block_all_zero(super_block_t *sb,uint32_t new_block,uint32_t block_size);
 static int ext2_free_ind_blocks(struct super_block *sb, uint32_t block,
                                int level, ext2_inode_t *ei, int *freed);
+static int ext2_count_ind_blocks(struct super_block *sb, uint32_t block,
+                                int level, uint64_t *count);
 static int ext2_shrink_to_direct(struct inode *inode, uint32_t new_size);
 static int ext2_shrink_within_double(struct inode *inode, uint32_t new_size);
+static int ext2_shrink_within_triple(struct inode *inode, uint32_t new_size);
 static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,
                            bool *dirty, bool *new_data);
 static int ext2_write_inode(struct super_block *sb, uint32_t ino, struct ext2_inode *ei);
@@ -920,14 +923,16 @@ static int ext2_shrink_to_direct(struct inode *inode, uint32_t new_size)
     uint8_t *tail_backup = NULL;
     int failure = OS_ERR_UNCLASSIFIED;
 
-    if (old.i_block[EXT2_TIND_BLOCK])
-        return OS_ERR_UNSUPPORTED;
     int checked = ext2_check_ind_tree(inode->sb,
                                       old.i_block[EXT2_IND_BLOCK], 1);
     if (checked < 0)
         return checked;
     checked = ext2_check_ind_tree(inode->sb,
                                  old.i_block[EXT2_DIND_BLOCK], 2);
+    if (checked < 0)
+        return checked;
+    checked = ext2_check_ind_tree(inode->sb,
+                                 old.i_block[EXT2_TIND_BLOCK], 3);
     if (checked < 0)
         return checked;
 
@@ -958,6 +963,7 @@ static int ext2_shrink_to_direct(struct inode *inode, uint32_t new_size)
     }
     ei->i_block[EXT2_IND_BLOCK] = 0;
     ei->i_block[EXT2_DIND_BLOCK] = 0;
+    ei->i_block[EXT2_TIND_BLOCK] = 0;
     ei->i_blocks = 0;
     for (uint32_t i = 0; i < EXT2_NDIR_BLOCKS; i++) {
         if (ei->i_block[i])
@@ -997,6 +1003,12 @@ static int ext2_shrink_to_direct(struct inode *inode, uint32_t new_size)
         failure = ext2_free_ind_blocks(inode->sb,
                                       old.i_block[EXT2_DIND_BLOCK],
                                       2, &release, &freed);
+        if (failure < 0) goto free_failed;
+    }
+    if (old.i_block[EXT2_TIND_BLOCK]) {
+        failure = ext2_free_ind_blocks(inode->sb,
+                                      old.i_block[EXT2_TIND_BLOCK],
+                                      3, &release, &freed);
         if (failure < 0) goto free_failed;
     }
     if (tail_backup)
@@ -1041,10 +1053,12 @@ static int ext2_shrink_to_indirect(struct inode *inode, uint32_t new_size)
 
     if (ind_start > per_block)
         return OS_ERR_TOO_LARGE;
-    if (old.i_block[EXT2_TIND_BLOCK])
-        return OS_ERR_UNSUPPORTED;
     int checked = ext2_check_ind_tree(inode->sb,
                                       old.i_block[EXT2_DIND_BLOCK], 2);
+    if (checked < 0)
+        return checked;
+    checked = ext2_check_ind_tree(inode->sb,
+                                 old.i_block[EXT2_TIND_BLOCK], 3);
     if (checked < 0)
         return checked;
     if (old.i_block[EXT2_IND_BLOCK]) {
@@ -1098,6 +1112,7 @@ static int ext2_shrink_to_indirect(struct inode *inode, uint32_t new_size)
     }
 
     ei->i_block[EXT2_DIND_BLOCK] = 0;
+    ei->i_block[EXT2_TIND_BLOCK] = 0;
     ei->i_size = new_size;
     ei->i_mtime = ei->i_ctime = get_time();
     ei->i_blocks = 0;
@@ -1137,6 +1152,12 @@ static int ext2_shrink_to_indirect(struct inode *inode, uint32_t new_size)
         ret = ext2_free_ind_blocks(inode->sb,
                                    old.i_block[EXT2_DIND_BLOCK],
                                    2, &release, &freed);
+        if (ret < 0) goto free_failed;
+    }
+    if (old.i_block[EXT2_TIND_BLOCK]) {
+        ret = ext2_free_ind_blocks(inode->sb,
+                                   old.i_block[EXT2_TIND_BLOCK],
+                                   3, &release, &freed);
         if (ret < 0) goto free_failed;
     }
     ret = 0;
@@ -1224,7 +1245,9 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
     ext2_fs_info_t *fsi = inode->sb->private_data;
     uint64_t pointers_per_block = fsi->block_size / sizeof(uint32_t);
     uint64_t max_size = (EXT2_NDIR_BLOCKS + pointers_per_block +
-                         pointers_per_block * pointers_per_block) * fsi->block_size;
+                         pointers_per_block * pointers_per_block +
+                         pointers_per_block * pointers_per_block *
+                         pointers_per_block) * fsi->block_size;
     if ((uint64_t)new_size > max_size)
         return OS_ERR_TOO_LARGE;
     uint64_t old_size = inode->size;
@@ -1235,12 +1258,19 @@ static int ext2_setattr(struct inode *inode, struct iattr *attr)
     if ((uint64_t)new_size < old_size &&
         ((uint64_t)new_size <= EXT2_NDIR_BLOCKS * fsi->block_size ||
          (!ei->i_block[EXT2_IND_BLOCK] &&
-          !ei->i_block[EXT2_DIND_BLOCK])))
+          !ei->i_block[EXT2_DIND_BLOCK] &&
+          !ei->i_block[EXT2_TIND_BLOCK])))
         return ext2_shrink_to_direct(inode, new_size);
     if ((uint64_t)new_size < old_size &&
         (uint64_t)new_size <=
             (EXT2_NDIR_BLOCKS + pointers_per_block) * fsi->block_size)
         return ext2_shrink_to_indirect(inode, new_size);
+    uint64_t triple_start = (EXT2_NDIR_BLOCKS + pointers_per_block +
+                             pointers_per_block * pointers_per_block) *
+                            fsi->block_size;
+    if ((uint64_t)new_size < old_size &&
+        (uint64_t)new_size > triple_start)
+        return ext2_shrink_within_triple(inode, new_size);
     if ((uint64_t)new_size < old_size)
         return ext2_shrink_within_double(inode, new_size);
 
@@ -1728,10 +1758,9 @@ static int ext2_rollback_new_data(inode_t *inode, uint32_t logical_block,
         entries[index] = 0;
         if (ext2_rw_block(inode->sb, parent_block, scratch, false) < 0)
             return OS_ERR_IO;
-    } else {
+    } else if ((uint64_t)logical_block < EXT2_NDIR_BLOCKS + per_block +
+                                        (uint64_t)per_block * per_block) {
         uint32_t offset = logical_block - EXT2_NDIR_BLOCKS - per_block;
-        if (offset >= per_block * per_block)
-            return OS_ERR_TOO_LARGE;
         if (!ei->i_block[EXT2_DIND_BLOCK])
             return OS_ERR_BAD_FORMAT;
         if (ext2_rw_block(inode->sb, ei->i_block[EXT2_DIND_BLOCK], scratch, true) < 0)
@@ -1745,6 +1774,33 @@ static int ext2_rollback_new_data(inode_t *inode, uint32_t logical_block,
         if (entries[index] != phys_block)
             return OS_ERR_BAD_FORMAT;
         entries[index] = 0;
+        if (ext2_rw_block(inode->sb, parent_block, scratch, false) < 0)
+            return OS_ERR_IO;
+    } else {
+        uint64_t offset = (uint64_t)logical_block - EXT2_NDIR_BLOCKS -
+                          per_block - (uint64_t)per_block * per_block;
+        if (offset >= (uint64_t)per_block * per_block * per_block)
+            return OS_ERR_TOO_LARGE;
+        parent_block = ei->i_block[EXT2_TIND_BLOCK];
+        if (!parent_block)
+            return OS_ERR_BAD_FORMAT;
+        uint32_t indices[3] = {
+            offset / ((uint64_t)per_block * per_block),
+            (offset / per_block) % per_block,
+            offset % per_block
+        };
+        for (int level = 0; level < 2; level++) {
+            if (ext2_rw_block(inode->sb, parent_block, scratch, true) < 0)
+                return OS_ERR_IO;
+            parent_block = entries[indices[level]];
+            if (!parent_block)
+                return OS_ERR_BAD_FORMAT;
+        }
+        if (ext2_rw_block(inode->sb, parent_block, scratch, true) < 0)
+            return OS_ERR_IO;
+        if (entries[indices[2]] != phys_block)
+            return OS_ERR_BAD_FORMAT;
+        entries[indices[2]] = 0;
         if (ext2_rw_block(inode->sb, parent_block, scratch, false) < 0)
             return OS_ERR_IO;
     }
@@ -2081,6 +2137,28 @@ static int ext2_free_ind_blocks(struct super_block *sb, uint32_t block,
     return 0;
 }
 
+static int ext2_count_ind_blocks(struct super_block *sb, uint32_t block,
+                                int level, uint64_t *count)
+{
+    if (!block) return 0;
+    ++*count;
+    if (!level) return 0;
+    ext2_fs_info_t *fsi = sb->private_data;
+    uint32_t *buf = kmalloc(fsi->block_size);
+    if (!buf) return OS_ERR_NO_MEMORY;
+    if (ext2_rw_block(sb, block, buf, true) < 0) {
+        kfree(buf);
+        return OS_ERR_IO;
+    }
+    uint32_t per_block = fsi->block_size / sizeof(*buf);
+    for (uint32_t i = 0; i < per_block; i++) {
+        int ret = ext2_count_ind_blocks(sb, buf[i], level - 1, count);
+        if (ret < 0) { kfree(buf); return ret; }
+    }
+    kfree(buf);
+    return 0;
+}
+
 static int ext2_count_single_tree(struct super_block *sb, uint32_t root,
                                   uint32_t *count)
 {
@@ -2119,16 +2197,18 @@ static int ext2_shrink_within_double(struct inode *inode, uint32_t new_size)
     uint32_t *root = NULL, *old_root = NULL;
     uint32_t *sub = NULL, *old_sub = NULL;
     uint8_t *tail_backup = NULL;
-    uint32_t tail_block = 0, removed = 0;
+    uint32_t tail_block = 0;
+    uint64_t removed = 0;
     uint32_t delta = 2 << fsi->es.s_log_block_size;
     bool sub_changed = false, root_changed = false;
     bool sub_written = false, root_written = false;
     int freed = 0, ret = OS_ERR_UNCLASSIFIED;
 
-    if (first >= per_block)
+    if (first > per_block)
         return OS_ERR_TOO_LARGE;
-    if (old.i_block[EXT2_TIND_BLOCK])
-        return OS_ERR_UNSUPPORTED;
+    ret = ext2_count_ind_blocks(inode->sb,
+                                old.i_block[EXT2_TIND_BLOCK], 3, &removed);
+    if (ret < 0) return ret;
     if (root_block) {
         root = kmalloc(block_size);
         old_root = kmalloc(block_size);
@@ -2215,6 +2295,7 @@ static int ext2_shrink_within_double(struct inode *inode, uint32_t new_size)
         root_written = true;
     }
     ei->i_size = new_size;
+    ei->i_block[EXT2_TIND_BLOCK] = 0;
     ei->i_blocks = old.i_blocks - removed * delta;
     ei->i_mtime = ei->i_ctime = get_time();
     ret = ext2_write_inode(inode->sb, inode->ino, ei);
@@ -2243,6 +2324,12 @@ static int ext2_shrink_within_double(struct inode *inode, uint32_t new_size)
                 if (ret < 0) goto free_failed;
             }
         }
+    }
+    if (old.i_block[EXT2_TIND_BLOCK]) {
+        ret = ext2_free_ind_blocks(inode->sb,
+                                   old.i_block[EXT2_TIND_BLOCK],
+                                   3, &release, &freed);
+        if (ret < 0) goto free_failed;
     }
     ret = 0;
     goto out;
@@ -2280,6 +2367,199 @@ out:
     if (tail_backup) kfree(tail_backup);
     if (old_sub) kfree(old_sub);
     if (sub) kfree(sub);
+    if (old_root) kfree(old_root);
+    if (root) kfree(root);
+    return ret;
+}
+
+/* Trim a three-level tree at one boundary. Publish the smaller inode before
+ * releasing detached subtrees, so no released block remains reachable. */
+static int ext2_shrink_within_triple(struct inode *inode, uint32_t new_size)
+{
+    ext2_fs_info_t *fsi = inode->sb->private_data;
+    ext2_inode_t *ei = inode->private_data;
+    ext2_inode_t old = *ei;
+    uint64_t old_size = inode->size;
+    uint32_t bs = fsi->block_size;
+    uint32_t per = bs / sizeof(uint32_t);
+    uint64_t start = EXT2_NDIR_BLOCKS + per + (uint64_t)per * per;
+    uint64_t retained = ((uint64_t)new_size + bs - 1) / bs - start;
+    uint32_t top = retained / ((uint64_t)per * per);
+    uint32_t within_top = retained % ((uint64_t)per * per);
+    uint32_t mid = within_top / per;
+    uint32_t within_mid = within_top % per;
+    uint32_t top_cut = top + (within_top != 0);
+    uint32_t mid_cut = mid + (within_mid != 0);
+    uint32_t root_block = old.i_block[EXT2_TIND_BLOCK];
+    uint32_t *root = NULL, *old_root = NULL;
+    uint32_t *middle = NULL, *old_middle = NULL;
+    uint32_t *leaf = NULL, *old_leaf = NULL;
+    uint8_t *tail_backup = NULL;
+    uint32_t tail_block = 0;
+    uint64_t removed = 0;
+    uint32_t delta = 2 << fsi->es.s_log_block_size;
+    int ret = OS_ERR_UNCLASSIFIED, freed = 0;
+    bool root_changed = false, middle_changed = false, leaf_changed = false;
+    bool root_written = false, middle_written = false, leaf_written = false;
+
+    if (top >= per) return OS_ERR_TOO_LARGE;
+    if (root_block) {
+        root = kmalloc(bs);
+        old_root = kmalloc(bs);
+        if (!root || !old_root) { ret = OS_ERR_NO_MEMORY; goto out; }
+        if (ext2_rw_block(inode->sb, root_block, root, true) < 0) {
+            ret = OS_ERR_IO;
+            goto out;
+        }
+        memcpy(old_root, root, bs);
+        if (within_top && old_root[top]) {
+            middle = kmalloc(bs);
+            old_middle = kmalloc(bs);
+            if (!middle || !old_middle) { ret = OS_ERR_NO_MEMORY; goto out; }
+            if (ext2_rw_block(inode->sb, old_root[top], middle, true) < 0) {
+                ret = OS_ERR_IO;
+                goto out;
+            }
+            memcpy(old_middle, middle, bs);
+            if (within_mid && old_middle[mid]) {
+                leaf = kmalloc(bs);
+                old_leaf = kmalloc(bs);
+                if (!leaf || !old_leaf) { ret = OS_ERR_NO_MEMORY; goto out; }
+                if (ext2_rw_block(inode->sb, old_middle[mid], leaf, true) < 0) {
+                    ret = OS_ERR_IO;
+                    goto out;
+                }
+                memcpy(old_leaf, leaf, bs);
+                for (uint32_t i = within_mid; i < per; i++) {
+                    if (leaf[i]) {
+                        leaf[i] = 0;
+                        removed++;
+                        leaf_changed = true;
+                    }
+                }
+            }
+            for (uint32_t i = mid_cut; i < per; i++) {
+                if (!middle[i]) continue;
+                ret = ext2_count_ind_blocks(inode->sb, middle[i], 1,
+                                             &removed);
+                if (ret < 0) goto out;
+                middle[i] = 0;
+                middle_changed = true;
+            }
+        }
+        for (uint32_t i = top_cut; i < per; i++) {
+            if (!root[i]) continue;
+            ret = ext2_count_ind_blocks(inode->sb, root[i], 2, &removed);
+            if (ret < 0) goto out;
+            root[i] = 0;
+            root_changed = true;
+        }
+    }
+    if (removed * delta > old.i_blocks) {
+        ret = OS_ERR_BAD_FORMAT;
+        goto out;
+    }
+    if (new_size % bs) {
+        int phys = ext2_bmap(inode, new_size / bs);
+        if (phys < 0) { ret = phys; goto out; }
+        tail_block = (uint32_t)phys;
+        if (tail_block) {
+            tail_backup = kmalloc(bs);
+            if (!tail_backup) { ret = OS_ERR_NO_MEMORY; goto out; }
+            if (ext2_rw_block(inode->sb, tail_block, tail_backup, true) < 0) {
+                ret = OS_ERR_IO;
+                goto out;
+            }
+        }
+    }
+    ret = ext2_zero_eof_tail(inode, new_size);
+    if (ret < 0) goto out;
+    if (leaf_changed) {
+        leaf_written = true;
+        if (ext2_rw_block(inode->sb, old_middle[mid], leaf, false) < 0) {
+            ret = OS_ERR_IO;
+            goto restore;
+        }
+    }
+    if (middle_changed) {
+        middle_written = true;
+        if (ext2_rw_block(inode->sb, old_root[top], middle, false) < 0) {
+            ret = OS_ERR_IO;
+            goto restore;
+        }
+    }
+    if (root_changed) {
+        root_written = true;
+        if (ext2_rw_block(inode->sb, root_block, root, false) < 0) {
+            ret = OS_ERR_IO;
+            goto restore;
+        }
+    }
+    ei->i_size = new_size;
+    ei->i_blocks = old.i_blocks - removed * delta;
+    ei->i_mtime = ei->i_ctime = get_time();
+    ret = ext2_write_inode(inode->sb, inode->ino, ei);
+    if (ret < 0) {
+        *ei = old;
+        (void)ext2_write_inode(inode->sb, inode->ino, ei);
+        goto restore;
+    }
+    inode->size = new_size;
+    if (old_leaf) {
+        for (uint32_t i = within_mid; i < per; i++) {
+            if (!old_leaf[i]) continue;
+            ret = ext2_free_block(inode->sb, old_leaf[i]);
+            if (ret < 0) goto free_failed;
+            freed++;
+        }
+    }
+    ext2_inode_t release = old;
+    if (old_middle) {
+        for (uint32_t i = mid_cut; i < per; i++) {
+            if (!old_middle[i]) continue;
+            ret = ext2_free_ind_blocks(inode->sb, old_middle[i], 1,
+                                       &release, &freed);
+            if (ret < 0) goto free_failed;
+        }
+    }
+    if (old_root) {
+        for (uint32_t i = top_cut; i < per; i++) {
+            if (!old_root[i]) continue;
+            ret = ext2_free_ind_blocks(inode->sb, old_root[i], 2,
+                                       &release, &freed);
+            if (ret < 0) goto free_failed;
+        }
+    }
+    ret = 0;
+    goto out;
+
+free_failed:
+    /* Once a block is freed, old pointers cannot safely be restored. */
+    if (freed) goto out;
+    *ei = old;
+    if (ext2_write_inode(inode->sb, inode->ino, ei) == 0) {
+        inode->size = old_size;
+        goto restore;
+    }
+    ei->i_size = new_size;
+    ei->i_blocks = old.i_blocks - removed * delta;
+    goto out;
+
+restore:
+    if (root_written)
+        (void)ext2_rw_block(inode->sb, root_block, old_root, false);
+    if (middle_written)
+        (void)ext2_rw_block(inode->sb, old_root[top], old_middle, false);
+    if (leaf_written)
+        (void)ext2_rw_block(inode->sb, old_middle[mid], old_leaf, false);
+    if (tail_backup)
+        (void)ext2_rw_block(inode->sb, tail_block, tail_backup, false);
+out:
+    if (tail_backup) kfree(tail_backup);
+    if (old_leaf) kfree(old_leaf);
+    if (leaf) kfree(leaf);
+    if (old_middle) kfree(old_middle);
+    if (middle) kfree(middle);
     if (old_root) kfree(old_root);
     if (root) kfree(root);
     return ret;
@@ -2367,7 +2647,7 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,
         return ret;
     }
 
-    /* 二级间接块（三级类似，这里省略以保持简洁） */
+    /* 二级间接块 */
     if (logical_block < EXT2_NDIR_BLOCKS + ind_blocks + dind_blocks) {
         uint32_t offset = logical_block - (EXT2_NDIR_BLOCKS + ind_blocks);
         uint32_t dind_idx = offset / per_block;
@@ -2448,6 +2728,68 @@ static int ext2_bmap_alloc(struct inode *inode, uint32_t logical_block,
         ret = ind_buf[ind_idx];
         kfree(ind_buf);
         return ret;
+    }
+
+    uint64_t triple_start = EXT2_NDIR_BLOCKS + ind_blocks +
+                            (uint64_t)dind_blocks;
+    uint64_t triple_capacity = (uint64_t)per_block * per_block * per_block;
+    if ((uint64_t)logical_block < triple_start + triple_capacity) {
+        uint64_t offset = (uint64_t)logical_block - triple_start;
+        uint32_t indices[3] = {
+            offset / ((uint64_t)per_block * per_block),
+            (offset / per_block) % per_block,
+            offset % per_block
+        };
+        uint32_t *entries = kmalloc(block_size);
+        if (!entries) return OS_ERR_NO_MEMORY;
+        uint32_t parent = ei->i_block[EXT2_TIND_BLOCK];
+        if (!parent) {
+            int allocated = ext2_alloc_block(inode->sb);
+            if (allocated < 0) { kfree(entries); return allocated; }
+            parent = (uint32_t)allocated;
+            int zeroed = ext2_set_block_all_zero(inode->sb, parent, block_size);
+            if (zeroed < 0) {
+                (void)ext2_free_block(inode->sb, parent);
+                kfree(entries);
+                return zeroed;
+            }
+            ei->i_block[EXT2_TIND_BLOCK] = parent;
+            ei->i_blocks += delta;
+            if (dirty) *dirty = true;
+        }
+        for (int level = 0; level < 3; level++) {
+            if (ext2_rw_block(inode->sb, parent, entries, true) < 0) {
+                kfree(entries);
+                return OS_ERR_IO;
+            }
+            uint32_t child = entries[indices[level]];
+            if (!child) {
+                int allocated = ext2_alloc_block(inode->sb);
+                if (allocated < 0) { kfree(entries); return allocated; }
+                child = (uint32_t)allocated;
+                if (level < 2) {
+                    int zeroed = ext2_set_block_all_zero(inode->sb, child,
+                                                           block_size);
+                    if (zeroed < 0) {
+                        (void)ext2_free_block(inode->sb, child);
+                        kfree(entries);
+                        return zeroed;
+                    }
+                }
+                entries[indices[level]] = child;
+                if (ext2_rw_block(inode->sb, parent, entries, false) < 0) {
+                    (void)ext2_free_block(inode->sb, child);
+                    kfree(entries);
+                    return OS_ERR_IO;
+                }
+                ei->i_blocks += delta;
+                if (dirty) *dirty = true;
+                if (level == 2 && new_data) *new_data = true;
+            }
+            parent = child;
+        }
+        kfree(entries);
+        return parent;
     }
 
     /* 超出范围 */
@@ -2801,7 +3143,9 @@ static int ext2_bmap(struct inode *inode, uint32_t logical_block)
     uint32_t per_block = block_size / sizeof(uint32_t);  // 每块可存块指针数
     uint32_t ind_blocks = per_block;                      // 一级间接块数
     uint32_t dind_blocks = per_block * per_block;         // 二级间接块数
-    UNUSED uint32_t tind_blocks = per_block * per_block * per_block; // 三级间接块数
+    uint64_t tind_start = EXT2_NDIR_BLOCKS + ind_blocks +
+                          (uint64_t)dind_blocks;
+    uint64_t tind_blocks = (uint64_t)per_block * per_block * per_block;
 
     uint32_t *ind_buf = NULL;
     int ret = 0;
@@ -2857,8 +3201,28 @@ static int ext2_bmap(struct inode *inode, uint32_t logical_block)
         return ret;
     }
 
-    // 三级间接块（如果需要，类似处理）
-    // 这里省略三级间接，因为小文件系统可能用不到
+    if ((uint64_t)logical_block < tind_start + tind_blocks) {
+        if (!ei->i_block[EXT2_TIND_BLOCK]) return 0;
+        uint64_t offset = (uint64_t)logical_block - tind_start;
+        uint32_t indices[3] = {
+            offset / ((uint64_t)per_block * per_block),
+            (offset / per_block) % per_block,
+            offset % per_block
+        };
+        uint32_t parent = ei->i_block[EXT2_TIND_BLOCK];
+        ind_buf = kmalloc(block_size);
+        if (!ind_buf) return OS_ERR_NO_MEMORY;
+        for (int level = 0; level < 3; level++) {
+            if (ext2_rw_block(inode->sb, parent, ind_buf, true) < 0) {
+                kfree(ind_buf);
+                return OS_ERR_IO;
+            }
+            parent = ind_buf[indices[level]];
+            if (!parent) break;
+        }
+        kfree(ind_buf);
+        return parent;
+    }
 
     return OS_ERR_TOO_LARGE;  // 超出范围
 }
@@ -2910,7 +3274,12 @@ static int ext2_bmap_range(struct inode *inode, uint32_t logical_block,
                 }
             }
         } else {
-            return OS_ERR_TOO_LARGE;
+            /* The read window is small. Reuse the checked three-level walk
+             * here; it avoids allocating a third scratch block per read. */
+            int phys = ext2_bmap(inode, (uint32_t)logical);
+            if (phys < 0) return phys;
+            blocks[0] = (uint32_t)phys;
+            take = 1;
         }
         logical += take;
         blocks += take;
