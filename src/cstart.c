@@ -1,5 +1,6 @@
 #include "machine/debug.h"
 #include "const.h"
+#include "mm/tlb_transaction.h"
 #include "multiboot.h"
 #include <stdint.h>
 #include "view/view.h"
@@ -61,6 +62,7 @@ _Noreturn void cstart(MULTIBOOT_INFO* info)
     wb_printf("[SYSTEM ] apic ready\n");
     init_protect(1);
     init_task();
+    tlb_transaction_init();
     init_time();
     debug_core_init();
     init_keyboard();

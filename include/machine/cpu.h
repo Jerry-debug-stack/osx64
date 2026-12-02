@@ -66,6 +66,7 @@ typedef struct
     uint64_t load_pull_tasks;
     uint64_t timer_migrate_count;
     uint64_t lazy_rearm_count;
+    uint64_t tlb_generation_seen;
 } CPU_ITEM;
 
 typedef struct

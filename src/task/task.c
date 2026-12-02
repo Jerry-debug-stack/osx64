@@ -4,6 +4,7 @@
 #include "uconst.h"
 #include "mm/mm.h"
 #include "mm/mmap.h"
+#include "mm/tlb_transaction.h"
 #include "lib/string.h"
 #include "machine/cpu.h"
 #include "machine/msr.h"
@@ -345,6 +346,7 @@ void syscall_account_enter(void)
 
 void syscall_account_exit(void)
 {
+    tlb_safe_point();
     pcb_t *task = get_current();
     if (!task || !task->in_syscall)
         return;
@@ -477,6 +479,7 @@ void __schedule_locked(uint8_t intr){
             will_run->syscall_run_start_hpet = account_now;
     }
     switch_cr3_if_needed(will_run);
+    tlb_safe_point();
     item->debug_sched_stage = 4;
     sample_io_wakeup_run(item, will_run);
     will_run->cpuid = id;
@@ -547,6 +550,7 @@ void __schedule_other_locked(spinlock_t *wq_lock){
             will_run->syscall_run_start_hpet = account_now;
     }
     switch_cr3_if_needed(will_run);
+    tlb_safe_point();
     sample_io_wakeup_run(item, will_run);
     will_run->cpuid = id;
     sched_timer_install(item, will_run, hpet_time_ns());
@@ -845,6 +849,7 @@ void put_to_ready_list_first_io(pcb_t *task)
  * device locks and acknowledged the interrupt. */
 void irq_exit_resched(void)
 {
+    tlb_safe_point();
     CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
     if (cpu->debug_core)
         return;

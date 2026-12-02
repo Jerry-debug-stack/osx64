@@ -492,7 +492,7 @@ static ssize_t pty_master_write(struct file *file, const char *buf, size_t len, 
     char staged[1024];
     size_t count = 0;
 
-    /* VFS serializes writes to this inode.  Copy user bytes before taking
+    /* VFS serializes writes to this inode. Copy input bytes before taking
      * the line lock, and bound each line-lock hold on long writes. */
     while (count < len) {
         size_t chunk = len - count;
@@ -659,8 +659,8 @@ static ssize_t pty_slave_read(struct file *file, char *buf, size_t len, UNUSED l
     spin_unlock(&ld->lock);
     if (retired)
         kfree(retired);
-    /* The completed line is bounded by LINE_MAX.  Touch the user page only
-     * after releasing the line lock, including on a partial line read. */
+    /* The completed line is bounded by LINE_MAX. Fill the VFS's kernel
+     * staging buffer only after releasing the line lock. */
     memcpy(buf, staged, count);
     return count;
 }

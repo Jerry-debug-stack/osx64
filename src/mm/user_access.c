@@ -9,7 +9,8 @@
 #include "lib/string.h"
 #include "uerror.h"
 
-/* 1: mapped user page, 0: absent page, -1: forbidden mapping. */
+/* 1: mapped and writable as requested, 2: mapped but PTE write-protected,
+ * 0: absent, -1: forbidden mapping. VMA permissions are checked separately. */
 static int user_page_state(uint64_t page, uint64_t cr3, bool writable)
 {
     uint64_t indices[4] = {
@@ -24,11 +25,10 @@ static int user_page_state(uint64_t page, uint64_t cr3, bool writable)
         if (!(entry & PAGE_PRESENT))
             return 0;
         if (!(entry & PAGE_USER_MODE) ||
-            (writable && !(entry & PAGE_WRITABLE)) ||
             (level < 3 && (entry & PAGE_BIG_ENTRY)))
             return -1;
         if (level == 3)
-            return 1;
+            return writable && !(entry & PAGE_WRITABLE) ? 2 : 1;
         table = easy_phy2linear(entry & 0xfffffffffffff000ULL);
     }
     return -1;
@@ -52,7 +52,11 @@ bool user_buffer_accessible(uint64_t cr3, const void *buffer,
                      (page >= USER_MMAP_START && page < USER_MMAP_END &&
                       vm_address_allowed(task, page, writable)) ||
                      (page >= USER_STACK_START && page < USER_STACK_TOP));
-        if (state < 0 || (state == 0 && !lazy))
+        bool protected_mapping = state == 2 &&
+            page >= USER_MMAP_START && page < USER_MMAP_END &&
+            cr3 == task->cr3 && vm_address_allowed(task, page, true);
+        if (state < 0 || (state == 0 && !lazy) ||
+            (state == 2 && !protected_mapping))
             return false;
         if (page == last)
             return true;
