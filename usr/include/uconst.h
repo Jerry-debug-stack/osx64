@@ -29,6 +29,10 @@
 #define O_NOFOLLOW 00400000 /* 不跟随符号链接 */
 #define O_CLOEXEC 02000000 /* 执行时关闭 */
 
+/* Native fcntl commands shared with the kernel and newlib ABI. */
+#define F_GETFL 3
+#define F_SETFL 4
+
 #define DT_UNKNOWN  0
 #define DT_REG      1   // 普通文件
 #define DT_DIR      2   // 目录

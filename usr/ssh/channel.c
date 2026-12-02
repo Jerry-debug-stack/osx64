@@ -1,21 +1,57 @@
-/* osx64 PTY-backed subset of TinySSH's session channel.  Only an
- * authenticated interactive root shell is supported in this stage. */
+/* One-account TinySSH session channel: a PTY for interactive shells, pipes
+ * for commands that must preserve stdout, stderr, and stdin separately. */
 #include "sysapi.h"
 #include "uconst.h"
 #include "uprintf.h"
 #include "ustring.h"
 #include "uenv.h"
+#include "usignal.h"
 #include "vendor/tinyssh/channel.h"
 #include "vendor/tinyssh/global.h"
 #include "vendor/tinyssh/purge.h"
 
 #define SSH_MASTER "/dev/ptmx"
 #define SSH_DEFAULT_SHELL "/bin/osh"
+#define SSH_COMMAND_SHELL "/bin/sh"
 #define SSH_FD_LIMIT 64
 
 struct channel channel;
 static int child_done;
 static int child_status;
+
+static void close_fd(int *fd)
+{
+    if (*fd >= 0) close(*fd);
+    *fd = -1;
+}
+
+static int make_nonblocking(int fd)
+{
+    int flags = os_fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && os_fcntl(fd, F_SETFL,
+                                  (uintptr_t)(flags | O_NONBLOCK)) == 0;
+}
+
+static void close_pipe_ends(int parent[3], int child[3])
+{
+    for (int i = 0; i < 3; i++) {
+        close_fd(&parent[i]);
+        close_fd(&child[i]);
+    }
+}
+
+static int open_command_pipes(int parent[3], int child[3])
+{
+    for (int i = 0; i < 3; i++) {
+        int pair[2];
+        if (pipe(pair) < 0) return 0;
+        /* stdin flows to the child; stdout and stderr flow from it. */
+        parent[i] = pair[i == 0 ? 1 : 0];
+        child[i] = pair[i == 0 ? 0 : 1];
+        if (!make_nonblocking(parent[i])) return 0;
+    }
+    return 1;
+}
 
 static void check_child(void)
 {
@@ -114,33 +150,63 @@ int channel_env(const char *name, const char *value)
 
 int channel_exec(const char *command)
 {
-    if (!channel.flagterminal || command || channel.pid || channel.slave < 0)
+    if (!channel.maxpacket || channel.pid ||
+        (!channel.flagterminal && !command) ||
+        (channel.flagterminal && channel.slave < 0))
         return 0;
+    int parent[3] = {-1, -1, -1};
+    int child[3] = {-1, -1, -1};
+    if (!channel.flagterminal && !open_command_pipes(parent, child)) {
+        close_pipe_ends(parent, child);
+        return 0;
+    }
     int pid = fork();
-    if (pid < 0) return 0;
+    if (pid < 0) {
+        close_pipe_ends(parent, child);
+        return 0;
+    }
     if (pid == 0) {
-        close(channel.master);
-        if (dup2(channel.slave, 0) != 0 ||
-            dup2(channel.slave, 1) != 1 ||
-            dup2(channel.slave, 2) != 2) exit(111);
-        if (channel.slave > 2) close(channel.slave);
+        if (channel.flagterminal) {
+            close(channel.master);
+            if (dup2(channel.slave, 0) != 0 ||
+                dup2(channel.slave, 1) != 1 ||
+                dup2(channel.slave, 2) != 2) exit(111);
+            if (channel.slave > 2) close(channel.slave);
+        } else {
+            for (int i = 0; i < 3; i++) close(parent[i]);
+            for (int i = 0; i < 3; i++)
+                if (dup2(child[i], i) != i) exit(111);
+            for (int i = 0; i < 3; i++)
+                if (child[i] > 2) close(child[i]);
+        }
         for (int fd = 3; fd < SSH_FD_LIMIT; fd++) close(fd);
+        /* The server ignores SIGPIPE while writing to child stdin. The shell
+         * and its descendants should retain the ordinary pipe behavior. */
+        signal(SIGPIPE, SIG_DFL);
         chdir("/root");
         char path[128];
         const char *root = getenv("OS_ROOT");
-        const char *shell = SSH_DEFAULT_SHELL;
+        const char *shell = command ? SSH_COMMAND_SHELL : SSH_DEFAULT_SHELL;
         if (root && root[0] == '/' &&
-            u_format(path, sizeof(path), "%s/bin/osh", root) < sizeof(path))
+            u_format(path, sizeof(path), "%s/bin/%s", root,
+                     command ? "sh" : "osh") < sizeof(path))
             shell = path;
-        char *argv[] = {(char *)shell, NULL};
+        char *argv[] = {(char *)shell, command ? "-c" : NULL,
+                        (char *)command, NULL};
         execv(shell, argv);
         exit(111);
     }
-    close(channel.slave);
-    channel.slave = -1;
     channel.pid = pid;
-    channel.fd0 = channel.fd1 = channel.master;
-    channel.fd2 = -1;
+    if (channel.flagterminal) {
+        close_fd(&channel.slave);
+        channel.fd0 = channel.fd1 = channel.master;
+        channel.fd2 = -1;
+    } else {
+        for (int i = 0; i < 3; i++) close_fd(&child[i]);
+        channel.fd0 = parent[0];
+        channel.fd1 = parent[1];
+        channel.fd2 = parent[2];
+    }
     if (channel.remoteeof) channel_puteof();
     return 1;
 }
@@ -167,6 +233,8 @@ void channel_putextended(long long length)
 void channel_puteof(void)
 {
     channel.remoteeof = 1;
+    if (!channel.flagterminal && channel.pid > 0 && channel.len0 == 0)
+        close_fd(&channel.fd0);
 }
 
 void channel_close(void)
@@ -193,31 +261,66 @@ long long channel_read(unsigned char *buffer, long long length)
         channel.remotewindow -= (crypto_uint32)n;
         return n;
     }
-    check_child();
-    if (child_done && channel.fd1 >= 0) {
-        close(channel.fd1);
-        channel.fd0 = channel.fd1 = channel.master = -1;
+    if (!channel.flagterminal && n != OS_ERR_AGAIN &&
+        n != OS_ERR_INTERRUPTED) {
+        close_fd(&channel.fd1);
+    } else {
+        check_child();
+        if (child_done && channel.fd1 >= 0 && n != OS_ERR_AGAIN) {
+            close_fd(&channel.fd1);
+            channel.fd0 = channel.master = -1;
+        }
     }
     return 0;
 }
 
 long long channel_extendedread(unsigned char *buffer, long long length)
 {
-    (void)buffer;
-    (void)length;
+    if (!buffer || length <= 0 || channel.fd2 < 0 ||
+        !channel.remotewindow) return 0;
+    if ((crypto_uint32)length > channel.remotewindow)
+        length = channel.remotewindow;
+    if (length > 4096) length = 4096;
+    ssize_t n = read(channel.fd2, (char *)buffer, (size_t)length);
+    if (n > 0) {
+        channel.remotewindow -= (crypto_uint32)n;
+        return n;
+    }
+    if (n != OS_ERR_AGAIN && n != OS_ERR_INTERRUPTED)
+        close_fd(&channel.fd2);
     return 0;
+}
+
+static int fd_readable(int fd)
+{
+    os_pollfd_t event = {.fd = fd, .events = OS_POLLIN};
+    return os_poll(&event, 1, 0) > 0 &&
+           (event.revents & (OS_POLLIN | OS_POLLHUP | OS_POLLERR));
+}
+
+static int fd_writable(int fd)
+{
+    os_pollfd_t event = {.fd = fd, .events = OS_POLLOUT};
+    return os_poll(&event, 1, 0) > 0 &&
+           (event.revents & (OS_POLLOUT | OS_POLLHUP | OS_POLLERR));
 }
 
 int channel_readisready(void)
 {
     return channel.maxpacket && channel.pid > 0 && channel.fd1 >= 0 &&
-           channel.remotewindow > 0;
+           channel.remotewindow > 0 &&
+           (channel.flagterminal || fd_readable(channel.fd1));
 }
 
-int channel_extendedreadisready(void) { return 0; }
+int channel_extendedreadisready(void)
+{
+    return channel.maxpacket && channel.pid > 0 && channel.fd2 >= 0 &&
+           channel.remotewindow > 0 && fd_readable(channel.fd2);
+}
 
 void channel_writehangup(void)
 {
+    if (!channel.flagterminal) close_fd(&channel.fd0);
     channel.fd0 = -1;
     channel.len0 = 0;
 }
@@ -228,22 +331,33 @@ int channel_write(void)
     if (!channel.len0) return 1;
     ssize_t n = write(channel.fd0, (const char *)channel.buf0,
                       (size_t)channel.len0);
-    if (n <= 0) { channel_writehangup(); return 0; }
+    if (n == OS_ERR_AGAIN || n == OS_ERR_INTERRUPTED || n == 0)
+        return 1;
+    if (n < 0) {
+        channel_writehangup();
+        /* A command may exit before the client finishes sending stdin.
+         * Its stdout, stderr, and exit status still belong to this session. */
+        return !channel.flagterminal;
+    }
     memmove(channel.buf0, channel.buf0 + n, (size_t)(channel.len0 - n));
     channel.len0 -= n;
+    if (!channel.len0 && channel.remoteeof && !channel.flagterminal)
+        close_fd(&channel.fd0);
     return 1;
 }
 
 int channel_writeisready(void)
 {
     return channel.maxpacket && channel.pid > 0 && channel.fd0 >= 0 &&
-           channel.len0 > 0;
+           channel.len0 > 0 &&
+           (channel.flagterminal || fd_writable(channel.fd0));
 }
 
 int channel_iseof(void)
 {
     check_child();
-    return channel.maxpacket && child_done && channel.fd1 < 0;
+    return channel.maxpacket && child_done && channel.fd1 < 0 &&
+           channel.fd2 < 0;
 }
 
 int channel_waitnohang(int *signal, int *code)
@@ -278,6 +392,11 @@ void channel_incrementlocalwindow(crypto_uint32 amount)
 
 int ssh_channel_cleanup(void)
 {
+    if (channel.fd0 >= 0 && channel.fd0 != channel.master)
+        close_fd(&channel.fd0);
+    if (channel.fd1 >= 0 && channel.fd1 != channel.master)
+        close_fd(&channel.fd1);
+    close_fd(&channel.fd2);
     if (channel.master >= 0) close(channel.master);
     if (channel.slave >= 0) close(channel.slave);
     channel.master = channel.slave = channel.fd0 = channel.fd1 = -1;

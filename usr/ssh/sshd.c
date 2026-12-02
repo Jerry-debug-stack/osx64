@@ -85,6 +85,8 @@ static int handle_connection(int fd)
         if (channel_writeisready() && !channel_write()) return -1;
         if (channel_readisready() && packet_putisready())
             packet_channel_send_data(&scratch);
+        if (channel_extendedreadisready() && packet_putisready())
+            packet_channel_send_extendeddata(&scratch);
         if (channel_iseof() && !packet.flagclosesent) {
             int exit_signal, exit_code;
             if (channel_waitnohang(&exit_signal, &exit_code)) {
@@ -177,6 +179,7 @@ int main(char *argv[])
     channel_init();
     global_init();
     if (signal(SIGTERM, stop_service) == (signal_handler_t)-1) return 1;
+    if (signal(SIGPIPE, SIG_IGN) == (signal_handler_t)-1) return 1;
     log_init(2, "sshd", 0, 0);
     enable_crypto();
     if (load_host_public_key() != 0) {

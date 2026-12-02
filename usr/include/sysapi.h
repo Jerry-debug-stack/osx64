@@ -83,6 +83,7 @@ ssize_t readlink(const char *path, char *buffer, size_t size);
 int lstat(const char *path, stat_t *stat);
 int dup(int oldfd);
 int dup2(int oldfd, int newfd);
+int os_fcntl(int fd, int command, uintptr_t argument);
 int getcwd(char *buf, size_t size);
 int mount(const char *dev_path,const char *to_path);
 /* umount: 0 detached and flushed; negative OS_ERR_* means detachment failed;

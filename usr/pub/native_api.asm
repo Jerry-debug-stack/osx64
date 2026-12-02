@@ -36,6 +36,11 @@ extern __os_sys_poll
 os_poll:
     jmp __os_sys_poll
 
+global os_fcntl
+extern __os_sys_fcntl
+os_fcntl:
+    jmp __os_sys_fcntl
+
 global mkdir
 extern __os_sys_mkdir
 mkdir:

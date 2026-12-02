@@ -14,15 +14,18 @@ The default image includes `ssh-keygen`, which generates a host key on the
 target's persistent disk, and enables `sshd` at boot. For a new installation,
 run `ssh-keygen` once and place the client's OpenSSH-format Ed25519 public key
 in `/etc/ssh/authorized_keys` before starting the service. From the
-client, connect with `ssh -tt root@<target-ip>`. The host key is retained on
+client, connect with `ssh -tt root@<target-ip>`. For a non-interactive command,
+use `ssh root@<target-ip> 'command'`; it runs through `/bin/sh -c` without a
+PTY. The host key is retained on
 the target disk; do not regenerate it during an ordinary update. The service
 waits for the network address at boot and restarts after an unexpected exit.
 
 The server supports one root account, Ed25519 public-key authentication and
-up to eight simultaneous PTY-backed interactive shells. Each session opens
-`/dev/ptmx` to claim a separate numbered PTY; excess connections are closed.
-It does not offer
-passwords, remote commands, SFTP, forwarding or rekey. Initial terminal
+up to eight simultaneous sessions. Interactive sessions open `/dev/ptmx` to
+claim separate numbered PTYs; remote commands use pipes so stdout and stderr
+stay distinct, stdin EOF reaches the command, and the SSH exit status reflects
+the command's exit code. Excess connections are closed. It does not offer
+passwords, SFTP, forwarding or rekey. Initial terminal
 dimensions are stored in the PTY and window-change requests update it with
 `TIOCSWINSZ`; a missing dimension falls back to 80x25. SSH environment
 requests (including `TERM`) are still ignored. A session is closed after one
