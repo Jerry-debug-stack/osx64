@@ -13,3 +13,15 @@ python3 tests/fat32_read_qemu.py --image target/images/<构建配置>/default/hd
 ```
 
 脚本生成临时 MBR/GPT FAT32 镜像，并验证读取、复制、中文名称、多簇文件，以及损坏的簇链、长名校验和和 BPB 被拒绝。镜像由 Linux `mkfs.fat` 和 `mtools` 创建；Windows 创建镜像的互操作验收仍需单独进行。
+
+若取得 Windows 格式化的 512 字节逻辑扇区 FAT32 **原始分区镜像**，在
+Windows 中向其中写入 `WINTEST.TXT`（内容 `WINDOWS_FAT32_PASS`）和
+`中文文件.txt`（内容 `WINDOWS_UTF8_PASS`），再运行：
+
+```sh
+python3 tests/fat32_windows_fixture_qemu.py --image target/images/<构建配置>/default/hdd.img --fixture <原始分区镜像>
+```
+
+脚本不改原始镜像；它在临时 QEMU 叠加盘中读两种名称并写一个文件，随后由
+宿主 `fsck.fat` 和 `mtools` 检查。该脚本已用 Linux 创建的镜像验证流程，
+尚未取得 Windows 创建的样本，因此不能据此宣布 Windows 互操作通过。
