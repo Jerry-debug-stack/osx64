@@ -121,6 +121,8 @@ def main():
     parser.add_argument("--trace-events", type=Path,
                         help="enable QEMU trace events; save trace.log in --out-dir")
     parser.add_argument("--extra-drive", type=Path)
+    parser.add_argument("--extra-blkdebug-config", type=Path,
+                        help="inject extra AHCI-drive I/O errors using QEMU blkdebug rules")
     parser.add_argument("--usb-drive", type=Path,
                         help="attach a writable USB mass-storage disk")
     parser.add_argument("--usb-blkdebug-config", type=Path,
@@ -163,6 +165,8 @@ def main():
         parser.error("--burst-bps requires --burst")
     if args.extra_drive_physical_block_size and not args.extra_drive:
         parser.error("--extra-drive-physical-block-size requires --extra-drive")
+    if args.extra_blkdebug_config and not args.extra_drive:
+        parser.error("--extra-blkdebug-config requires --extra-drive")
     if args.usb_remove_on and not args.usb_drive:
         parser.error("--usb-remove-on requires --usb-drive")
     if args.usb_reinsert_on and not args.usb_remove_on:
@@ -176,6 +180,8 @@ def main():
     blkdebug = args.blkdebug_config.resolve(strict=True) if args.blkdebug_config else None
     trace_events = args.trace_events.resolve(strict=True) if args.trace_events else None
     extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
+    extra_blkdebug = (args.extra_blkdebug_config.resolve(strict=True)
+                      if args.extra_blkdebug_config else None)
     usb = args.usb_drive.resolve(strict=True) if args.usb_drive else None
     usb_blkdebug = (args.usb_blkdebug_config.resolve(strict=True)
                     if args.usb_blkdebug_config else None)
@@ -211,14 +217,22 @@ def main():
     if trace_events:
         command.extend(["-trace", f"events={trace_events},file={out_dir / 'trace.log'}"])
     if extra:
-        extra_overlay = out_dir / "extra.qcow2"
-        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
-                        "-b", str(extra), str(extra_overlay)], check=True)
+        extra_overlay = out_dir / ("extra.raw" if extra_blkdebug else "extra.qcow2")
+        if extra_blkdebug:
+            subprocess.run(["cp", "--reflink=auto", "--sparse=always",
+                            str(extra), str(extra_overlay)], check=True)
+        else:
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
+                            "-b", str(extra), str(extra_overlay)], check=True)
         extra_device = "ide-hd,drive=disk1,bus=ahci.1"
         if args.extra_drive_physical_block_size:
             extra_device += (",physical_block_size=" +
                              str(args.extra_drive_physical_block_size))
-        command.extend(["-drive", f"file={extra_overlay},if=none,id=disk1,format=qcow2",
+        extra_file = (f"blkdebug:{extra_blkdebug}:{extra_overlay}"
+                      if extra_blkdebug else str(extra_overlay))
+        extra_format = "raw" if extra_blkdebug else "qcow2"
+        command.extend(["-drive", f"file={extra_file},if=none,id=disk1,format={extra_format}" +
+                        (",werror=report" if extra_blkdebug else ""),
                         "-device", extra_device])
     if usb:
         usb_overlay = out_dir / ("usb.raw" if usb_blkdebug else "usb.qcow2")

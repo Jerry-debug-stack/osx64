@@ -6,6 +6,8 @@
 
 尚未支持：从文件末尾以外的位置直接稀疏写入；需要先 `truncate` 扩大文件，才能从原 EOF 后的位置写入。名称比较使用 Unicode 18.0 简单大写映射，不做多字符大小写展开或 Unicode 规范化；新增名称不会与这一映射下的现有名称或短别名冲突。短目录项若只含未配置 OEM 代码页的非 ASCII 字节，读取仍会拒绝。簇分配或目录更新中途发生 I/O 错误可能留下未挂接的簇或未完成的目录项，需要离线 `fsck` 修复；元数据写失败会令本次挂载后续写入报错，避免继续扩大不一致。现有 VFS 的覆盖式重命名先删除目标，后移动源；若后者失败，目标不会自动恢复。故障后的状态还需实现。
 
+持续块设备写失败的 QEMU 注入已确认 `fsync` 返回 `EIO`，另一块盘仍可读，未成功刷出的修改没有误写到 FAT32 盘。单次设备写失败可能由 AHCI 重试成功，因而不能用它验证上层错误返回。目录项与 FAT 更新之间的故障状态还需分别验证。
+
 独立测试：
 
 ```sh
@@ -18,4 +20,5 @@ python3 tests/fat32_resize_qemu.py --image target/images/<构建配置>/default/
 python3 tests/fat32_rename_qemu.py --image target/images/<构建配置>/default/hdd.img
 python3 tests/fat32_case_qemu.py --image target/images/<构建配置>/default/hdd.img
 python3 tests/fat32_time_qemu.py --image target/images/<构建配置>/default/hdd.img
+python3 tests/fat32_write_fault_qemu.py --image target/images/<构建配置>/default/hdd.img
 ```
