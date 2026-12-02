@@ -15,7 +15,7 @@ int sys_sleep_ms(uint32_t milliseconds);
 #define FILE_CACHE_MIN_SINGLE (16ULL * 1024)
 #define FILE_CACHE_DIRTY_AGE_NS (5ULL * 1000 * 1000 * 1000)
 
-typedef struct file_page {
+struct file_page {
     inode_t *inode;
     uint64_t index;
     uint8_t *data;
@@ -27,7 +27,7 @@ typedef struct file_page {
     bool dirty;
     list_head_t inode_link;
     list_head_t lru_link;
-} file_page_t;
+};
 
 typedef struct file_cache {
     inode_t *inode;
@@ -338,11 +338,24 @@ static int get_page(struct file *file, uint64_t index, unsigned read_ahead,
     }
 }
 
-static void put_page(file_page_t *page)
+void file_cache_unpin_page(file_page_t *page)
 {
+    if (!page) return;
     spin_lock(&cache_lock);
     page->pins--;
     spin_unlock(&cache_lock);
+}
+
+int file_cache_pin_page(struct file *file, uint64_t index, file_page_t **page)
+{
+    if (!page || !cache_eligible(file ? file->inode : NULL))
+        return OS_ERR_INVALID;
+    return get_page(file, index, 1, page);
+}
+
+void *file_cache_page_data(file_page_t *page)
+{
+    return page ? page->data : NULL;
 }
 
 ssize_t file_cache_read(struct file *file, char *buf, size_t count,
@@ -369,7 +382,7 @@ ssize_t file_cache_read(struct file *file, char *buf, size_t count,
         size_t take = FILE_PAGE_BYTES - offset;
         if (take > count - done) take = count - done;
         memcpy(buf + done, page->data + offset, take);
-        put_page(page);
+        file_cache_unpin_page(page);
         done += take;
     }
     file->pos += done;
@@ -396,7 +409,7 @@ ssize_t file_cache_write(struct file *file, uint64_t offset,
         page->dirty = true;
         page->generation++;
         spin_unlock(&cache_lock);
-        put_page(page);
+        file_cache_unpin_page(page);
         done += take;
     }
     return (ssize_t)done;

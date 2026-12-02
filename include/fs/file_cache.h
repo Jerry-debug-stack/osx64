@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include "fs/fs.h"
 
+typedef struct file_page file_page_t;
+
 int file_cache_init(void);
 
 /* ext2 regular data uses resident 4 KiB pages; other files bypass. */
@@ -14,6 +16,10 @@ ssize_t file_cache_read(struct file *file, char *buf, size_t count,
 /* Caller holds the inode data and metadata write locks. */
 ssize_t file_cache_write(struct file *file, uint64_t offset,
                          const char *buf, size_t count);
+/* A mapping holds this pin until its PTE has been removed. */
+int file_cache_pin_page(struct file *file, uint64_t index, file_page_t **page);
+void file_cache_unpin_page(file_page_t *page);
+void *file_cache_page_data(file_page_t *page);
 int file_cache_flush_inode_locked(inode_t *inode);
 int file_cache_flush_inode(inode_t *inode);
 int file_cache_flush_all(bool aged_only);

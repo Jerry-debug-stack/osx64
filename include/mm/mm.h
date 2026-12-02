@@ -20,9 +20,11 @@ int copy_pagetable_and_mem(uint64_t dest,uint64_t source);
 
 /* Caller holds mm.lock, except during the single-CPU init_mm phase. */
 uint64_t alloc_page_4k(void);
-/* Physical pages have a single owner today; the MRT is an allocation map.
+/* The MRT also holds references for pages mapped by more than one owner.
  * Callers of decrease_reference_page_4k hold mm.lock. */
 uint8_t decrease_reference_page_4k(uint64_t addr);
+/* Adds one reference to an allocated page, or fails before 8-bit overflow. */
+int retain_page_4k(uint64_t addr);
 
 uint64_t alloc_n_pages_4k(uint32_t n);
 /* Contiguous physical pages whose entire range is addressable by 32-bit DMA. */

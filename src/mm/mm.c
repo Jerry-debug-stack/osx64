@@ -324,6 +324,21 @@ void free_n_pages_4k(uint32_t n, uint64_t addr)
     spin_unlock(&mm.lock);
 }
 
+int retain_page_4k(uint64_t addr)
+{
+    if ((addr & 0xfff) || addr >= mm.hpa)
+        return -1;
+    spin_lock(&mm.lock);
+    uint8_t *refs = &mrt_table[addr >> 12];
+    if (*refs == 0 || *refs >= 0xfe) {
+        spin_unlock(&mm.lock);
+        return -1;
+    }
+    ++*refs;
+    spin_unlock(&mm.lock);
+    return 0;
+}
+
 uint8_t decrease_reference_page_4k(uint64_t addr)
 {
     if (addr >= mm.hpa)
