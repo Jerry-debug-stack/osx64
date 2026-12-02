@@ -85,9 +85,11 @@ int main(int argc, char **argv)
         memcmp(two_pages + 4096, "snapshot", 8) != 0 ||
         memcmp(private_file, "snapshot", 8) != 0 ||
         lseek(source, 0, SEEK_CUR) != old_pos) return 1;
-    errno = 0;
-    if (mmap(NULL, 8, PROT_READ, MAP_SHARED, source, 4096) != MAP_FAILED ||
-        errno != ENOTSUP) return 1;
+    char *shared_file = mmap(NULL, 8, PROT_READ, MAP_SHARED,
+                             source, 4096);
+    if (shared_file == MAP_FAILED ||
+        memcmp(shared_file, "snapshot", 8) != 0 ||
+        munmap(shared_file, 8)) return 1;
     errno = 0;
     if (mmap(NULL, 8192, PROT_READ, MAP_PRIVATE, source, 4096) != MAP_FAILED ||
         errno != EINVAL) return 1;

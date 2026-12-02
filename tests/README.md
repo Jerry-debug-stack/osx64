@@ -34,6 +34,12 @@ fork 后的数据隔离、子进程退出、exec 后映射记录清除，以及�
 的零填充、越过最后一页的错误、映射不改变文件偏移、关闭及截断后的快照
 独立性，以及修改映射不回写文件。未接入主 Makefile。
 
+`sh tests/mmap_shared_qemu.sh` 在两 CPU 的临时 QEMU/KVM 镜像中编译并运行
+`mmap_shared_probe.c`。它检查 ext2 `MAP_SHARED` 与普通读写互见、别名映射、
+`fork`、局部解除映射、`fsync` 与重启持久化、`ftruncate/truncate/O_TRUNC`
+之后的 EOF 和 `SIGBUS`、关闭后取消链接，以及另一进程持续写入时的同步。
+测试脚本也不接入主 Makefile。
+
 ## 串口交互验证
 
 先运行 `make`，再把生成的 `target/images/<配置>/default/hdd.img` 传给脚本。脚本使用临时 qcow2 覆盖层，不改动原始镜像。

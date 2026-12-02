@@ -574,7 +574,7 @@ int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
     if (task->is_ker || !length)
         return OS_ERR_INVALID;
     if (flags != (VM_MAP_PRIVATE | VM_MAP_ANON) &&
-        flags != VM_MAP_PRIVATE)
+        flags != VM_MAP_PRIVATE && flags != VM_MAP_SHARED)
         return OS_ERR_UNSUPPORTED;
     if (prot & ~(VM_PROT_READ | VM_PROT_WRITE))
         return OS_ERR_UNSUPPORTED;
