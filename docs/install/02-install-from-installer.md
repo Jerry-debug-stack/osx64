@@ -204,7 +204,7 @@ cat "$BOOT_MNT/grub/grub.cfg"
 首阶段代码，`i386-pc/` 是同次构建的模块，`bin/grub-mkimage`
 是目标机可执行的映像生成器。`bin/mkcore` 调用它，把以下配置
 和 `biosdisk`、`part_msdos`、`ext2`、`search_fs_uuid`、`normal`、
-`configfile`、`multiboot`、`all_video` 等模块放进新 core：
+`configfile`、`test`、`multiboot`、`all_video` 等模块放进新 core：
 
 ```text
 search --fs-uuid --set=root <BOOT_UUID>

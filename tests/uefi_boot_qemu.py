@@ -62,7 +62,15 @@ def main():
     parser.add_argument("--machine", choices=("pc", "q35"), default="q35")
     parser.add_argument("--user-bundle", type=Path,
                         help="load the staged user tar as a Multiboot2 module")
+    parser.add_argument("--efi-file", type=Path,
+                        help="use a prebuilt BOOTX64.EFI that loads BOOT's grub.cfg")
+    parser.add_argument("--esp-image", type=Path,
+                        help="boot an existing GPT disk whose ESP was populated by osx64")
     args = parser.parse_args()
+    if args.efi_file and args.user_bundle:
+        parser.error("--efi-file and --user-bundle cannot be combined")
+    if args.esp_image and (args.efi_file or args.user_bundle):
+        parser.error("--esp-image cannot be combined with EFI-file or user-bundle staging")
     image = args.image.resolve()
     out = args.out_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -85,32 +93,38 @@ def main():
                      (" user=module" if args.user_bundle else "") + "\n")
     if args.user_bundle:
         early_config += "module2 ($esp)/user-update.tar osx64-user-update\n"
-    early.write_text(early_config + "boot\n")
     efi = out / "BOOTX64.EFI"
-    run("grub-mkimage", "-O", "x86_64-efi", "-p", "/grub",
-        "-c", str(early), "-o", str(efi),
-        "part_gpt", "part_msdos", "fat", "ext2", "search",
-        "search_fs_uuid", "search_label", "test", "configfile", "multiboot2",
-        "all_video", "serial", "normal")
+    if args.efi_file:
+        shutil.copyfile(args.efi_file.resolve(strict=True), efi)
+    elif not args.esp_image:
+        early.write_text(early_config + "boot\n")
+        run("grub-mkimage", "-O", "x86_64-efi", "-p", "/grub",
+            "-c", str(early), "-o", str(efi),
+            "part_gpt", "part_msdos", "fat", "ext2", "search",
+            "search_fs_uuid", "search_label", "test", "configfile", "multiboot2",
+            "all_video", "serial", "normal")
 
     # 64 MiB GPT disk: a 62 MiB FAT32 partition begins at LBA 2048.
     esp = out / "esp.img"
     fat = out / "esp-fat.img"
-    with esp.open("wb") as disk:
-        disk.truncate(64 * 1024 * 1024)
-    run("sgdisk", "--zap-all", "--new=1:2048:129023",
-        "--typecode=1:ef00", "--change-name=1:OSX64-ESP", str(esp))
-    with fat.open("wb") as partition:
-        partition.truncate(62 * 1024 * 1024)
-    run("mkfs.fat", "-F", "32", "-n", "OSXEFI", str(fat))
-    run("mmd", "-i", str(fat), "::/EFI", "::/EFI/BOOT")
-    run("mcopy", "-i", str(fat), str(efi), "::/EFI/BOOT/BOOTX64.EFI")
-    if args.user_bundle:
-        run("mcopy", "-i", str(fat), str(args.user_bundle.resolve()),
-            "::/user-update.tar")
-    with esp.open("r+b") as disk, fat.open("rb") as partition:
-        disk.seek(ESP_START)
-        shutil.copyfileobj(partition, disk, 1024 * 1024)
+    if args.esp_image:
+        shutil.copyfile(args.esp_image.resolve(strict=True), esp)
+    else:
+        with esp.open("wb") as disk:
+            disk.truncate(64 * 1024 * 1024)
+        run("sgdisk", "--zap-all", "--new=1:2048:129023",
+            "--typecode=1:ef00", "--change-name=1:OSX64-ESP", str(esp))
+        with fat.open("wb") as partition:
+            partition.truncate(62 * 1024 * 1024)
+        run("mkfs.fat", "-F", "32", "-n", "OSXEFI", str(fat))
+        run("mmd", "-i", str(fat), "::/EFI", "::/EFI/BOOT")
+        run("mcopy", "-i", str(fat), str(efi), "::/EFI/BOOT/BOOTX64.EFI")
+        if args.user_bundle:
+            run("mcopy", "-i", str(fat), str(args.user_bundle.resolve()),
+                "::/user-update.tar")
+        with esp.open("r+b") as disk, fat.open("rb") as partition:
+            disk.seek(ESP_START)
+            shutil.copyfileobj(partition, disk, 1024 * 1024)
 
     ovmf = Path("/usr/share/edk2/x64")
     vars_copy = out / "OVMF_VARS.fd"

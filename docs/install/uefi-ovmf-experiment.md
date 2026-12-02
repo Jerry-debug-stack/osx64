@@ -32,9 +32,11 @@ EFI GRUB 使用 `multiboot2`。原 `multiboot` 能把内核送到 ACPI 初始化
 delivery mode 改为 INIT deassert；OVMF 双核及模块用户包均已进入 Shell。
 
 这是 QEMU 下的 EFI 启动验证。它没有改变现有 BIOS 安装镜像，也没有
-在真实机器安装 EFI 启动项；FAT32 由宿主工具制作，内核无需先实现
-FAT32 驱动。实际 UEFI 安装还需要整理发布菜单、ESP 更新与真机测试；
-当前 ACPI 表查找使用 RSDT，只有 XSDT 的固件尚未适配。
+在真实机器安装 EFI 启动项。另一个
+[EFI 文件部署测试](efi-file-deploy.md)会用 osx64 的 FAT32 驱动复制
+`BOOTX64.EFI`，然后让 OVMF 从该 ESP 加载 BOOT 分区的共用 `grub.cfg`。
+当前 ACPI 表查找使用 RSDT，只有 XSDT 的固件尚未适配；真机 UEFI
+启动仍待验证。
 
 协议依据：[GNU GRUB 的 Multiboot2 规范](https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html)
 和 [Intel 软件开发手册的本地 APIC ICR 定义](https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf)。

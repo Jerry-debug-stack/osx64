@@ -320,6 +320,14 @@ $(GRUB_IMAGE): $(IMAGE_LAYOUT_READY) $(GRUB_KIT_STAMP) makeiso.sh
 .PHONY: image-grub-kit
 image-grub-kit: $(GRUB_IMAGE)
 
+# EFI loader is bound to the installed BOOT UUID, which may differ from the
+# image made by `all`. Request it explicitly after partitioning the target.
+EFI_OUTPUT ?= target/build/$(BUILD_CONFIG)/grub/BOOTX64.EFI
+.PHONY: efi-boot-file
+efi-boot-file:
+	@test -n "$(BOOT_UUID)" || { echo 'Set BOOT_UUID=<uuid>' >&2; exit 2; }
+	sh toolchain/grub/build-efi.sh "$(BOOT_UUID)" "$(EFI_OUTPUT)"
+
 # The installer consumes only the repository-local SDK staging tree.
 override SDK_PACKAGE_DIR := $(abspath sdk/root/opt/osx64-sdk/v2)
 INSTALLER_IMAGE := target/images/$(BUILD_CONFIG)/$(PRESET)/hdd-installer.img

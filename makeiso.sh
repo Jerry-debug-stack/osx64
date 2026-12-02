@@ -87,7 +87,7 @@ normal
 EOF
 "$grub_mkimage" -O i386-pc -d "$grub_dir" -p /grub \
     -c "$work_dir/load.cfg" -o "$work_dir/core.img" \
-    biosdisk part_msdos ext2 search search_fs_uuid normal configfile multiboot all_video
+    biosdisk part_msdos ext2 search search_fs_uuid normal configfile test multiboot all_video
 core_size=$(stat -c %s "$work_dir/core.img")
 if (( core_size > 2047 * 512 )); then
     echo "GRUB core image does not fit before the first partition" >&2

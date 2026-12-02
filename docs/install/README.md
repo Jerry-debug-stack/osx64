@@ -20,4 +20,5 @@ SDK 构建依赖见[完整构建协议](../../toolchain/native/FULL-SDK-BUILD.md
 GRUB 工具包见[GRUB 文档](../../toolchain/grub/README.md)。
 
 独立的 EFI 固件实验见 [UEFI/OVMF 启动实验](uefi-ovmf-experiment.md)；
+目标机写入 ESP 文件的步骤见 [UEFI 启动文件部署](efi-file-deploy.md)。
 现有四阶段安装流程仍使用 Legacy BIOS。

@@ -74,7 +74,7 @@ printf 'search --fs-uuid --set=root %s\nset prefix=($root)/grub\nnormal\n' \
 "$GRUB_KIT/bin/grub-mkimage" -O i386-pc -d "$GRUB_KIT/i386-pc" \
     -p /grub -c "$CORE_CFG" -o "$CORE" \
     biosdisk part_msdos ext2 search search_fs_uuid normal configfile \
-    multiboot all_video
+    test multiboot all_video
 ```
 
 随后照第二阶段检查 `CORE` 大小、首扇区指针及嵌入区容量，并用

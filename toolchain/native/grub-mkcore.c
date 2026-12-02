@@ -30,7 +30,7 @@ int main(int argc, char **argv)
         GRUB, "-O", "i386-pc", "-d", MODS, "-p", "/grub",
         "-c", CFG, "-o", out,
         "biosdisk", "part_msdos", "ext2", "search", "search_fs_uuid",
-        "normal", "configfile", "multiboot", "all_video", NULL
+        "normal", "configfile", "test", "multiboot", "all_video", NULL
     };
     pid_t pid = fork();
     if (pid < 0) return 1;
