@@ -14,7 +14,7 @@ from fat32_read_qemu import make_disk, make_fat
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def compile_probe(work):
+def compile_probe(work, source="tests/fat32_write_fault_probe.c"):
     key = subprocess.check_output(
         ["make", "-s", "--eval", "show-key:;@echo $(BUILD_CONFIG)",
          "show-key"], cwd=ROOT, text=True).strip()
@@ -29,7 +29,7 @@ def compile_probe(work):
         "-D__osx64__", "-Iusr/newlib/include", "-Iusr/include", "-m64",
         "-ffreestanding", "-nostdlib", "-fno-builtin", "-fno-stack-protector",
         "-mcmodel=large", "-mno-avx", "-mmmx", "-msse", "-mstackrealign",
-        "-c", "tests/fat32_write_fault_probe.c")
+        "-c", source)
     user_obj = ROOT / "target/build" / key / "usr/obj"
     run("ld", "-m", "elf_x86_64", "--entry=_user_start", "-o", str(elf),
         str(user_obj / "newlib/crt0.o"),
