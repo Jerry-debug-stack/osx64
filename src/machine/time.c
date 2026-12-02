@@ -100,6 +100,7 @@ void arm_tsc_timer(CPU_ITEM *cpu)
      * local-CPU transaction.  A timer IRQ between the MSR write and the field
      * update would otherwise let the handler re-arm from stale state. */
     uint8_t intr = io_cli();
+    uint64_t old_deadline_tsc = msr_read(IA32_TSC_DEADLINE);
     uint64_t deadline_ns = UINT64_MAX;
     spin_lock(&cpu->timer_list.lock);
     if (!list_empty(&cpu->timer_list.list)) {
@@ -146,6 +147,15 @@ void arm_tsc_timer(CPU_ITEM *cpu)
     uint64_t deadline_tsc = now_tsc + ticks;
     if (deadline_tsc < now_tsc)
         deadline_tsc = UINT64_MAX;
+    /* Repeated callers must not postpone an already armed interrupt.  In
+     * particular, an expired list head is rounded a little into the future
+     * above; a stream of re-arms could otherwise keep moving that deadline
+     * forward and starve sleepers indefinitely.  An early extra interrupt
+     * after the old timer is removed is harmless. */
+    if (old_deadline_tsc && old_deadline_tsc <= deadline_tsc) {
+        io_set_intr(intr);
+        return;
+    }
     msr_write(IA32_TSC_DEADLINE, deadline_tsc);
     cpu->armed_deadline_ns = deadline_ns;
     io_set_intr(intr);
