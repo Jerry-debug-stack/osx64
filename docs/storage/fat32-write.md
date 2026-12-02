@@ -1,8 +1,8 @@
 # FAT32 写入进度
 
-普通文件可新建、覆盖、从当前 EOF 追加、截短。创建时直接可用的全大写 8.3 名称写短目录项；其余有效 UTF-8 名称转成 UTF-16LE 的 VFAT 长目录项，并分配唯一的 `OSxxxxxx` 短名。扩展时更新两份 FAT、FSInfo 和目录项大小；截短先发布新大小，再释放多余簇，避免文件继续指向已释放的簇。目录创建、查找、列举与文件读写共用卷锁；不同大小写拼法指向同一个活动 inode。`fsync` 与 `O_SYNC` 刷新所在盘的块缓存和设备缓存，`sync` 仍由全局同步路径处理。QEMU 写入后由宿主 `fsck.fat` 和 `mtools` 读回验证。
+普通文件可新建、覆盖、从当前 EOF 追加、截短和删除。创建时直接可用的全大写 8.3 名称写短目录项；其余有效 UTF-8 名称转成 UTF-16LE 的 VFAT 长目录项，并分配唯一的 `OSxxxxxx` 短名。扩展时更新两份 FAT、FSInfo 和目录项大小；截短先发布新大小，再释放多余簇，避免文件继续指向已释放的簇。删除先撤销短目录项的可见性，仍打开的文件可继续访问；最后一个引用关闭后才回收簇，同一目录槽位重新使用时也不会错误复用旧 inode。目录创建、查找、列举与文件读写共用卷锁；不同大小写拼法指向同一个活动 inode。`fsync` 与 `O_SYNC` 刷新所在盘的块缓存和设备缓存，`sync` 仍由全局同步路径处理。QEMU 写入后由宿主 `fsck.fat` 和 `mtools` 读回验证。
 
-尚未支持：从文件末尾以外的位置稀疏扩展、`ftruncate` 扩大文件、创建和删除目录、删除文件、重命名及 FAT 时间属性写入；`touch` 创建文件后若设置时间会报不支持。名称冲突目前只做 ASCII 大小写折叠，完整 Unicode 折叠仍待处理。簇分配或目录更新中途发生 I/O 错误可能留下未挂接的簇或未完成的目录项，需要离线 `fsck` 修复；元数据写失败会令本次挂载后续写入报错，避免继续扩大不一致。完整目录生命周期和故障后的状态还需实现。
+尚未支持：从文件末尾以外的位置稀疏扩展、`ftruncate` 扩大文件、创建和删除目录、重命名及 FAT 时间属性写入；`touch` 创建文件后若设置时间会报不支持。名称冲突目前只做 ASCII 大小写折叠，完整 Unicode 折叠仍待处理。簇分配或目录更新中途发生 I/O 错误可能留下未挂接的簇或未完成的目录项，需要离线 `fsck` 修复；元数据写失败会令本次挂载后续写入报错，避免继续扩大不一致。完整目录生命周期和故障后的状态还需实现。
 
 独立测试：
 
@@ -10,4 +10,5 @@
 python3 tests/fat32_inplace_qemu.py --image target/images/<构建配置>/default/hdd.img
 python3 tests/fat32_append_qemu.py --image target/images/<构建配置>/default/hdd.img
 python3 tests/fat32_create_qemu.py --image target/images/<构建配置>/default/hdd.img
+python3 tests/fat32_unlink_qemu.py --image target/images/<构建配置>/default/hdd.img
 ```

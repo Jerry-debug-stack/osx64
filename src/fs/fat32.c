@@ -43,6 +43,7 @@ static void fat_mark_error(fat32_info_t *fs)
 typedef struct {
     uint32_t first_cluster;
     uint8_t attrs;
+    bool unlinked;
 } fat32_node_t;
 
 typedef struct {
@@ -50,6 +51,8 @@ typedef struct {
     uint32_t first_cluster, size;
     uint8_t attrs;
     uint8_t short_name[11];
+    uint8_t lfn_count;
+    uint64_t lfn_slots[FAT32_LFN_SLOTS];
     char name[MAX_NAME + 1];
 } fat32_entry_t;
 
@@ -62,6 +65,7 @@ typedef struct {
     fat32_entry_t pending_entry;
     uint8_t lfn_checksum, lfn_expected, lfn_count;
     uint16_t lfn[FAT32_LFN_SLOTS * 13];
+    uint64_t lfn_slots[FAT32_LFN_SLOTS];
 } fat32_iter_t;
 
 static uint16_t fat16(const uint8_t *p)
@@ -478,6 +482,7 @@ static int fat_iter_next(const fat32_info_t *fs, fat32_iter_t *it,
             };
             for (unsigned i = 0; i < 13; i++)
                 it->lfn[(ord - 1) * 13U + i] = fat16(de + offsets[i]);
+            it->lfn_slots[it->lfn_count - ord] = slot_ino;
             it->lfn_expected--;
         } else {
             if (it->lfn_count && (it->lfn_expected ||
@@ -497,6 +502,10 @@ static int fat_iter_next(const fat32_info_t *fs, fat32_iter_t *it,
                 entry->size = fat32(de + 28);
                 entry->attrs = de[11];
                 memcpy(entry->short_name, de, 11);
+                entry->lfn_count = it->lfn_count;
+                if (it->lfn_count)
+                    memcpy(entry->lfn_slots, it->lfn_slots,
+                           it->lfn_count * sizeof(uint64_t));
                 entry->ino = slot_ino;
                 if (!dot_entry && (entry->attrs & FAT32_ATTR_DIR) &&
                     !fat_cluster_valid(fs, entry->first_cluster))
@@ -586,11 +595,27 @@ static inode_t *fat_inode_publish(inode_t *candidate)
     }
 }
 
+static int fat_free_chain(fat32_info_t *fs, uint32_t first,
+                          uint8_t *scratch);
+
 static int fat_node_delete(inode_t *inode)
 {
     mutex_lock(&fat_inode_cache_lock);
     list_del_init(&inode->lru_node);
     mutex_unlock(&fat_inode_cache_lock);
+    fat32_node_t *node = inode->private_data;
+    if (atomic_read(&inode->link_count) == 0 && node->first_cluster) {
+        fat32_info_t *fs = inode->sb->private_data;
+        uint8_t *scratch = kmalloc(fs->sector_size);
+        if (!scratch) fat_mark_error(fs);
+        else {
+            mutex_lock(&fs->io_lock);
+            if (fat_free_chain(fs, node->first_cluster, scratch) < 0)
+                fat_mark_error(fs);
+            mutex_unlock(&fs->io_lock);
+            kfree(scratch);
+        }
+    }
     kfree(inode->private_data);
     inode->private_data = NULL;
     return 0;
@@ -598,6 +623,7 @@ static int fat_node_delete(inode_t *inode)
 
 static int fat_lookup(inode_t *dir, dentry_t *dentry);
 static int fat_create(inode_t *dir, dentry_t *dentry, int mode);
+static int fat_unlink(inode_t *dir, dentry_t *dentry);
 static ssize_t fat_read(file_t *file, char *buf, size_t len, int64_t *pos);
 static int fat_readdir(file_t *file, struct dirent *out, unsigned count);
 static int fat_cluster_at(const fat32_info_t *fs, uint32_t start,
@@ -688,9 +714,9 @@ static ssize_t fat_write(file_t *file, const char *buf,
     }
     if ((uint64_t)*pos + done > old_size) {
         uint32_t new_size = (uint64_t)*pos + done;
-        int committed = fat_commit_file_entry(fs, file->inode,
-                                              node->first_cluster, new_size,
-                                              sector);
+        int committed = node->unlinked ? 0 :
+            fat_commit_file_entry(fs, file->inode, node->first_cluster,
+                                  new_size, sector);
         if (committed < 0) error = committed;
         else file->inode->size = new_size;
     }
@@ -772,8 +798,8 @@ static int fat_setattr(inode_t *inode, iattr_t *attr)
     /* Publish the smaller size before releasing any cluster. If later FAT
      * writes fail, the old chain may leak space, but the file never points
      * at a cluster that another file can allocate. */
-    result = fat_commit_file_entry(fs, inode, size ? first : 0, size,
-                                   scratch);
+    result = node->unlinked ? 0 :
+        fat_commit_file_entry(fs, inode, size ? first : 0, size, scratch);
     if (result < 0) goto truncate_done;
     inode->size = size;
     if (!size) node->first_cluster = 0;
@@ -808,6 +834,7 @@ static int fat_fsync(file_t *file)
 static inode_operations_t fat_iops = {
     .lookup = fat_lookup,
     .create = fat_create,
+    .unlink = fat_unlink,
     .delete = fat_node_delete,
     .setattr = fat_setattr,
 };
@@ -829,6 +856,7 @@ static inode_t *fat_make_inode(super_block_t *sb, uint64_t ino,
     fat32_node_t *node = kmalloc(sizeof(*node));
     if (!node) { kfree(inode); return NULL; }
     memset(inode, 0, sizeof(*inode));
+    memset(node, 0, sizeof(*node));
     node->first_cluster = cluster;
     node->attrs = attrs;
     inode->ino = ino;
@@ -1092,6 +1120,70 @@ static int fat_create(inode_t *dir, dentry_t *dentry, UNUSED int mode)
     }
     dentry->inode = child;
 done:
+    mutex_unlock(&fs->io_lock);
+    kfree(scratch);
+    return result;
+}
+
+static int fat_delete_slot(fat32_info_t *fs, uint64_t ino, bool long_slot,
+                            uint8_t *scratch)
+{
+    if (ino >= (uint64_t)fs->device->total_blocks * fs->sector_size ||
+        ino % 32) return OS_ERR_BAD_FORMAT;
+    uint64_t lba = ino / fs->sector_size;
+    uint32_t offset = ino % fs->sector_size;
+    int result = fat_read_sector(fs, lba, scratch);
+    if (result < 0) return result;
+    uint8_t *entry = scratch + offset;
+    if (entry[0] == 0 || entry[0] == 0xe5 ||
+        ((entry[11] == FAT32_ATTR_LFN) != long_slot))
+        return OS_ERR_BAD_FORMAT;
+    entry[0] = 0xe5;
+    result = partition_write_fs(fs->device, lba, 1, scratch);
+    if (result < 0) fat_mark_error(fs);
+    return result;
+}
+
+static int fat_unlink(inode_t *dir, dentry_t *dentry)
+{
+    if (!dentry->inode || !S_ISREG(dentry->inode->mode))
+        return OS_ERR_IS_DIR;
+    fat32_info_t *fs = dir->sb->private_data;
+    fat32_node_t *parent = dir->private_data;
+    fat32_node_t *node = dentry->inode->private_data;
+    if (parent->attrs & FAT32_ATTR_READ_ONLY ||
+        node->attrs & FAT32_ATTR_READ_ONLY) return OS_ERR_READ_ONLY;
+    uint8_t *scratch = kmalloc(fs->sector_size);
+    if (!scratch) return OS_ERR_NO_MEMORY;
+    mutex_lock(&fs->io_lock);
+    int result = fat_has_error(fs) ? OS_ERR_IO : 0;
+    if (result < 0) goto unlink_done;
+    fat32_iter_t it;
+    result = fat_iter_init(fs, &it, parent->first_cluster);
+    if (result < 0) goto unlink_done;
+    fat32_entry_t found;
+    while ((result = fat_iter_next(fs, &it, &found)) > 0) {
+        if (found.ino == dentry->inode->ino) break;
+    }
+    kfree(it.sector);
+    if (result == 0) result = OS_ERR_NOT_FOUND;
+    if (result < 0) goto unlink_done;
+    /* The short entry is the visibility point. The open inode retains its
+     * clusters until its final reference drops; writes to it still work. */
+    result = fat_delete_slot(fs, found.ino, false, scratch);
+    if (result < 0) goto unlink_done;
+    node->unlinked = true;
+    mutex_lock(&fat_inode_cache_lock);
+    list_del_init(&dentry->inode->lru_node);
+    mutex_unlock(&fat_inode_cache_lock);
+    for (unsigned i = 0; i < found.lfn_count; i++) {
+        if (fat_delete_slot(fs, found.lfn_slots[i], true, scratch) < 0) {
+            fat_mark_error(fs);
+            break;
+        }
+    }
+    result = 0; /* VFS must drop the name after the short entry is gone. */
+unlink_done:
     mutex_unlock(&fs->io_lock);
     kfree(scratch);
     return result;
