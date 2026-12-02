@@ -118,6 +118,8 @@ def main():
     parser.add_argument("--extra-drive", type=Path)
     parser.add_argument("--usb-drive", type=Path,
                         help="attach a writable USB mass-storage disk")
+    parser.add_argument("--usb-blkdebug-config", type=Path,
+                        help="inject USB-drive I/O errors using QEMU blkdebug rules")
     parser.add_argument("--usb-controller", choices=("xhci", "ehci", "uhci"),
                         default="xhci", help="controller for --usb-drive")
     parser.add_argument("--usb-remove-on",
@@ -160,12 +162,18 @@ def main():
         parser.error("--usb-remove-on requires --usb-drive")
     if args.usb_reinsert_on and not args.usb_remove_on:
         parser.error("--usb-reinsert-on requires --usb-remove-on")
+    if args.usb_blkdebug_config and not args.usb_drive:
+        parser.error("--usb-blkdebug-config requires --usb-drive")
+    if args.usb_blkdebug_config and args.usb_reinsert_on:
+        parser.error("USB blkdebug and monitor reinsertion cannot be combined")
 
     image = args.image.resolve(strict=True)
     blkdebug = args.blkdebug_config.resolve(strict=True) if args.blkdebug_config else None
     trace_events = args.trace_events.resolve(strict=True) if args.trace_events else None
     extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
     usb = args.usb_drive.resolve(strict=True) if args.usb_drive else None
+    usb_blkdebug = (args.usb_blkdebug_config.resolve(strict=True)
+                    if args.usb_blkdebug_config else None)
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if any(out_dir.iterdir()):
@@ -208,14 +216,21 @@ def main():
         command.extend(["-drive", f"file={extra_overlay},if=none,id=disk1,format=qcow2",
                         "-device", extra_device])
     if usb:
-        usb_overlay = out_dir / "usb.qcow2"
-        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
-                        "-b", str(usb), str(usb_overlay)], check=True)
+        usb_overlay = out_dir / ("usb.raw" if usb_blkdebug else "usb.qcow2")
+        if usb_blkdebug:
+            subprocess.run(["cp", "--reflink=auto", "--sparse=always",
+                            str(usb), str(usb_overlay)], check=True)
+        else:
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
+                            "-b", str(usb), str(usb_overlay)], check=True)
+        usb_file = (f"blkdebug:{usb_blkdebug}:{usb_overlay}"
+                    if usb_blkdebug else str(usb_overlay))
+        usb_format = "raw" if usb_blkdebug else "qcow2"
         controller = {"xhci": "qemu-xhci", "ehci": "usb-ehci",
                       "uhci": "piix3-usb-uhci"}[args.usb_controller]
         bus = args.usb_controller + ".0"
         command.extend(["-device", f"{controller},id={args.usb_controller}",
-                        "-drive", f"file={usb_overlay},if=none,id=usb0,format=qcow2",
+                        "-drive", f"file={usb_file},if=none,id=usb0,format={usb_format}",
                         "-device", f"usb-storage,id=usbdev,drive=usb0,bus={bus}"])
 
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
