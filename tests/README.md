@@ -88,3 +88,6 @@ python3 tests/multinic_qemu.py \
 
 `python3 tests/fat32_read_qemu.py --image target/images/<配置>/default/hdd.img`
 生成 MBR/GPT 临时盘及三种损坏输入，检查只读挂载、目录和文件读取。不接入主 Makefile。
+
+`python3 tests/mkfs_fat32_qemu.py --image target/images/<配置>/default/hdd.img`
+在 osx64 中格式化临时分区，并用宿主 `fsck.fat`、`mtools` 检查读回镜像。

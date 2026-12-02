@@ -10,6 +10,7 @@ hexeditor
 mbedit
 gptedit
 mkfs.ext2
+mkfs.fat32
 osctl
 gzip
 xzdec
