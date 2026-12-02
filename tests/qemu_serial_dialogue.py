@@ -115,7 +115,9 @@ def main():
                         help="inject boot-drive I/O errors using QEMU blkdebug rules")
     parser.add_argument("--extra-drive", type=Path)
     parser.add_argument("--usb-drive", type=Path,
-                        help="attach a writable USB mass-storage disk to xHCI")
+                        help="attach a writable USB mass-storage disk")
+    parser.add_argument("--usb-controller", choices=("xhci", "ehci", "uhci"),
+                        default="xhci", help="controller for --usb-drive")
     parser.add_argument("--usb-remove-on",
                         help="remove the USB device through QEMU monitor when this guest text appears")
     parser.add_argument("--usb-reinsert-on",
@@ -204,9 +206,12 @@ def main():
         usb_overlay = out_dir / "usb.qcow2"
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                         "-b", str(usb), str(usb_overlay)], check=True)
-        command.extend(["-device", "qemu-xhci,id=xhci",
+        controller = {"xhci": "qemu-xhci", "ehci": "usb-ehci",
+                      "uhci": "piix3-usb-uhci"}[args.usb_controller]
+        bus = args.usb_controller + ".0"
+        command.extend(["-device", f"{controller},id={args.usb_controller}",
                         "-drive", f"file={usb_overlay},if=none,id=usb0,format=qcow2",
-                        "-device", "usb-storage,id=usbdev,drive=usb0,bus=xhci.0"])
+                        "-device", f"usb-storage,id=usbdev,drive=usb0,bus={bus}"])
 
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, bufsize=0)
@@ -251,7 +256,7 @@ def main():
                             break
                         response = hmp_command(
                             monitor_path,
-                            "device_add usb-storage,id=usbdev2,drive=usb1,bus=xhci.0")
+                            f"device_add usb-storage,id=usbdev2,drive=usb1,bus={bus}")
                         if b"Error:" in response or b"unknown" in response:
                             status = f"USB reinsertion failed: {response!r}"
                             break

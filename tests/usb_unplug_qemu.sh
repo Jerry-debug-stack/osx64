@@ -30,6 +30,7 @@ dd if="$test_dir/usb.ext2" of="$test_dir/usb.img" bs=1M seek=1 conv=notrunc stat
 
 python3 tests/qemu_serial_dialogue.py \
     --image "$image" --usb-drive "$test_dir/usb.img" \
+    --usb-controller "${USB_CONTROLLER:-xhci}" \
     --usb-remove-on USB_WRITTEN --usb-reinsert-on OFFLINE_UMOUNT_OK \
     --accel "${QEMU_ACCEL:-kvm}" --cpu "${QEMU_CPU:-host}" \
     --cpus 2 --timeout "${QEMU_TIMEOUT:-120}" --char-delay 0.04 \
