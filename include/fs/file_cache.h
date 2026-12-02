@@ -7,13 +7,17 @@
 
 int file_cache_init(void);
 
-/* Return true when the cache handled the read; false means bypass. */
+/* ext2 regular data uses resident 4 KiB pages; other files bypass. */
 ssize_t file_cache_read(struct file *file, char *buf, size_t count,
                         bool *handled);
 
-/* Update an existing cache after a successful write-through write. */
-void file_cache_write(struct file *file, uint64_t offset,
-                      const char *buf, size_t count);
+/* Caller holds the inode data and metadata write locks. */
+ssize_t file_cache_write(struct file *file, uint64_t offset,
+                         const char *buf, size_t count);
+int file_cache_flush_inode_locked(inode_t *inode);
+int file_cache_flush_inode(inode_t *inode);
+int file_cache_flush_all(bool aged_only);
+int file_cache_flush_super(super_block_t *sb);
 
 void file_cache_invalidate(inode_t *inode);
 void file_cache_invalidate_all(void);

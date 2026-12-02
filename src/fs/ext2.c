@@ -1,5 +1,6 @@
 #include "fs/fs.h"
 #include "fs/ext2.h"
+#include "fs/file_cache.h"
 #include "uutf8.h"
 #include "fs/fsmod.h"
 #include "mm/mm.h"
@@ -1874,7 +1875,8 @@ static int ext2_rollback_dir_growth(inode_t *dir, uint32_t logical_block,
     return 0;
 }
 
-static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len, loff_t *ppos)
+static ssize_t ext2_write_direct(struct file *file, const char *buf,
+                                 size_t len, loff_t *ppos)
 {
     inode_t *inode = file->inode;
     /* Directory data and block pointers are owned by directory operations.
@@ -1971,6 +1973,41 @@ static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len,
     if (ret > 0)
         *ppos = pos;
     return metadata_error < 0 ? metadata_error : ret;
+}
+
+int ext2_cached_page_writeback(inode_t *inode, uint64_t offset,
+                               const void *data, size_t length)
+{
+    if (offset > UINT32_MAX || length > UINT32_MAX - offset)
+        return OS_ERR_TOO_LARGE;
+    file_t backing = {.inode = inode};
+    loff_t position = (loff_t)offset;
+    ssize_t written = ext2_write_direct(&backing, data, length, &position);
+    return written == (ssize_t)length ? 0 :
+           written < 0 ? (int)written : OS_ERR_IO;
+}
+
+static ssize_t ext2_write(struct file *file, const char *buf, size_t len,
+                          loff_t *ppos)
+{
+    inode_t *inode = file->inode;
+    if (!S_ISREG(inode->mode))
+        return S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_INVALID;
+    loff_t pos = *ppos;
+    if (len && (pos < 0 || (uint64_t)pos > UINT32_MAX ||
+                len > UINT32_MAX - (uint64_t)pos))
+        return OS_ERR_TOO_LARGE;
+    if (!len) return 0;
+    ssize_t accepted = file_cache_write(file, (uint64_t)pos, buf, len);
+    if (accepted <= 0) return accepted;
+    pos += accepted;
+    if ((uint64_t)pos > inode->size) inode->size = (uint64_t)pos;
+    struct ext2_inode *ei = inode->private_data;
+    ei->i_size = inode->size;
+    ei->i_ctime = ei->i_mtime = get_time();
+    int error = ext2_write_inode(inode->sb, inode->ino, ei);
+    *ppos = pos;
+    return error < 0 ? error : accepted;
 }
 
 static int ext2_open(UNUSED struct inode *inode,UNUSED struct file *file){

@@ -5,6 +5,10 @@
 #include "fs.h"
 #include "lib/safelist.h"
 
+/* Invoked by the file-page cache with i_data_lock and i_meta_lock held. */
+int ext2_cached_page_writeback(inode_t *inode, uint64_t offset,
+                               const void *data, size_t length);
+
 /*
  * 超级块魔数
  */

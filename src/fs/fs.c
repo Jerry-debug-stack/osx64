@@ -60,6 +60,7 @@ static file_operations_t null_file_ops = {
  */
 static struct file *vfs_open(const char *path, int flags, int mode, int *error);
 static struct file *vfs_open_at(dentry_t *start, const char *path, int flags, int mode, int *error);
+static int vfs_fsync_file(file_t *file);
 ssize_t vfs_read(struct file *file, char *buf, size_t count);
 ssize_t vfs_write(struct file *file, const char *buf, size_t count);
 
@@ -653,6 +654,8 @@ void inode_put(inode_t *inode){
         return;
 
     file_cache_inode_release(inode);
+    if (atomic_read(&inode->refcount) != 0)
+        return; /* A failed final writeback retains an orphan for retry. */
     if (inode->inode_ops && inode->inode_ops->delete)
         inode->inode_ops->delete(inode);
     fifo_inode_cleanup(inode);
@@ -895,6 +898,10 @@ int sys_umount(const char *target_path)
     bool offline = sb->part && sb->part->parent &&
         __atomic_load_n(&sb->part->parent->state, __ATOMIC_ACQUIRE) ==
             BLOCK_OFFLINE;
+    if (!offline && file_cache_flush_super(sb) < 0) {
+        ret = OS_ERR_IO;
+        goto out_put_mountpoint;
+    }
     if (!offline && sb->super_ops && sb->super_ops->sync_fs) {
         ret = sb->super_ops->sync_fs(sb);
         if (ret < 0)
@@ -1516,7 +1523,9 @@ found:
         struct iattr attr = { .ia_valid = ATTR_SIZE, .ia_size = 0 };
         mutex_lock(&inode->i_data_lock);
         write_lock(&inode->i_meta_lock);
-        ret = inode->inode_ops->setattr(inode, &attr);
+        ret = file_cache_flush_inode_locked(inode);
+        if (ret == 0)
+            ret = inode->inode_ops->setattr(inode, &attr);
         if (ret == 0)
             file_cache_invalidate(inode);
         write_unlock(&inode->i_meta_lock);
@@ -1564,6 +1573,8 @@ ssize_t vfs_read(struct file *file, char *buf, size_t count)
     /* A terminal or pipe read can sleep waiting for input. Its peer may use
      * the same open file (dup/fork), so holding the offset lock would also
      * block that peer's write. These streams do not use file->pos. */
+    int retries = 0;
+retry:
     bool stream = vfs_stream_io(file);
     if (!file->inode)
         return file->file_ops->read(file, buf, count, NULL);
@@ -1582,6 +1593,11 @@ ssize_t vfs_read(struct file *file, char *buf, size_t count)
         if (cache_handled) {
             read_unlock(&file->inode->i_meta_lock);
             if (!stream) mutex_unlock(&file->lock);
+            if (ret == OS_ERR_AGAIN && retries++ == 0) {
+                if (file_cache_flush_all(false) < 0)
+                    return OS_ERR_IO;
+                goto retry;
+            }
             return ret;
         }
     }
@@ -1597,6 +1613,8 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
     if (!file || !file->file_ops || !file->file_ops->write)
         return file && file->inode && S_ISDIR(file->inode->mode) ?
                OS_ERR_IS_DIR : OS_ERR_UNSUPPORTED;
+    int retries = 0;
+retry:
     bool stream = vfs_stream_io(file);
     if (!file->inode)
         return file->file_ops->write(file, buf, count, NULL);
@@ -1621,10 +1639,7 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
     }
     if (regular && (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_APPEND))
         file->pos = file->inode->size;
-    off_t write_offset = file->pos;
     ssize_t ret = file->file_ops->write(file, buf, count, (int64_t*)&file->pos);
-    if (regular && ret > 0)
-        file_cache_write(file, (uint64_t)write_offset, buf, (size_t)ret);
     /* O_SYNC is a property of the open file description. Finish the data
      * write before entering the global sync path: sync_fs may need VFS and
      * filesystem locks held by this write. RAMFS and streams have no disk
@@ -1641,8 +1656,15 @@ ssize_t vfs_write(struct file *file, const char *buf, size_t count)
     mutex_unlock(&file->inode->i_data_lock);
     if (!stream)
         mutex_unlock(&file->lock);
+    if (regular && file->inode->sb &&
+        file->inode->sb->fs_type == PARTITION_LINUX &&
+        ret == OS_ERR_AGAIN && retries++ == 0) {
+        if (file_cache_flush_all(false) < 0)
+            return OS_ERR_IO;
+        goto retry;
+    }
     if (sync_write) {
-        int sync_ret = sys_sync();
+        int sync_ret = vfs_fsync_file(file);
         if (sync_ret < 0)
             return sync_ret;
     }
@@ -3229,7 +3251,9 @@ int sys_ftruncate(int fd, off_t length)
     write_lock(&inode->i_meta_lock);
 
     // 调用具体文件系统的 setattr
-    int ret = inode->inode_ops->setattr(inode, &attr);
+    int ret = file_cache_flush_inode_locked(inode);
+    if (ret == 0)
+        ret = inode->inode_ops->setattr(inode, &attr);
     if (ret == 0)
         file_cache_invalidate(inode);
 
@@ -3300,7 +3324,9 @@ int sys_truncate(const char *path, off_t length)
     // 加 inode 元数据锁（写锁），保护 size 等元数据
     mutex_lock(&inode->i_data_lock);
     write_lock(&inode->i_meta_lock);
-    ret = inode->inode_ops->setattr(inode, &attr);
+    ret = file_cache_flush_inode_locked(inode);
+    if (ret == 0)
+        ret = inode->inode_ops->setattr(inode, &attr);
     if (ret == 0)
         file_cache_invalidate(inode);
     write_unlock(&inode->i_meta_lock);
@@ -3945,23 +3971,89 @@ int sys_getdents(int fd, void __user *dirp, size_t count)
     return result;
 }
 
-int sys_sync(void){
-    write_lock(&vfs_mgr.mount_lock);
-    write_lock(&vfs_mgr.namespace_lock);
-    int ret = 0;
-    list_head_t *pos;
-    list_for_each(pos,&vfs_mgr.mount_list.list){
-        super_block_t *sb = container_of(pos,super_block_t,mount_list);
-        if (sb->super_ops && sb->super_ops->sync_fs){
-            if (sb->super_ops->sync_fs(sb) < 0)
-                ret = OS_ERR_IO;
+int sys_sync(void)
+{
+    int result = file_cache_flush_all(false);
+    super_block_t **mounts = NULL;
+    size_t capacity = 0, count = 0;
+    for (;;) {
+        read_lock(&vfs_mgr.mount_lock);
+        size_t needed = 0;
+        list_head_t *pos;
+        list_for_each(pos, &vfs_mgr.mount_list.list) needed++;
+        read_unlock(&vfs_mgr.mount_lock);
+        if (needed > capacity) {
+            count = 0;
+            if (mounts) {
+                kfree(mounts);
+                mounts = NULL;
+            }
+            if (needed > UINT32_MAX / sizeof(*mounts)) {
+                result = OS_ERR_NO_MEMORY;
+                mounts = NULL;
+                break;
+            }
+            mounts = kmalloc(needed * sizeof(*mounts));
+            if (!mounts) {
+                result = OS_ERR_NO_MEMORY;
+                break;
+            }
+            capacity = needed;
         }
+        read_lock(&vfs_mgr.mount_lock);
+        count = 0;
+        list_for_each(pos, &vfs_mgr.mount_list.list) {
+            if (count == capacity) break;
+            super_block_t *sb = container_of(pos, super_block_t, mount_list);
+            sb_get(sb);
+            mounts[count++] = sb;
+        }
+        bool complete = pos == &vfs_mgr.mount_list.list;
+        read_unlock(&vfs_mgr.mount_lock);
+        if (complete) break;
+        for (size_t i = 0; i < count; i++) sb_put(mounts[i]);
     }
-    write_unlock(&vfs_mgr.namespace_lock);
-    write_unlock(&vfs_mgr.mount_lock);
+    for (size_t i = 0; i < count; i++) {
+        super_block_t *sb = mounts[i];
+        if (sb->super_ops && sb->super_ops->sync_fs &&
+            sb->super_ops->sync_fs(sb) < 0)
+            result = OS_ERR_IO;
+        sb_put(sb);
+    }
+    if (mounts) kfree(mounts);
     if (block_flush_all() < 0)
-        ret = OS_ERR_IO;
-    return ret;
+        result = OS_ERR_IO;
+    return result;
+}
+
+static int vfs_fsync_file(file_t *file)
+{
+    if (!file || !file->file_ops) return OS_ERR_BAD_FD;
+    if (file->inode && file->inode->sb &&
+        file->inode->sb->fs_type == PARTITION_LINUX &&
+        S_ISREG(file->inode->mode)) {
+        inode_t *inode = file->inode;
+        super_block_t *sb = inode->sb;
+        inode_get(inode);
+        sb_get(sb);
+        int result = file_cache_flush_inode(inode);
+        if (sb->super_ops && sb->super_ops->sync_fs &&
+            sb->super_ops->sync_fs(sb) < 0)
+            result = OS_ERR_IO;
+        if (sb->part && block_flush_disk(sb->part->parent) < 0)
+            result = OS_ERR_IO;
+        sb_put(sb);
+        inode_put(inode);
+        return result;
+    }
+    return file->file_ops->fsync ? file->file_ops->fsync(file) :
+           OS_ERR_INVALID;
+}
+
+int sys_fsync(int fd)
+{
+    file_t *file = fd_get(get_current(), fd);
+    return file ? vfs_fsync_file(file) : OS_ERR_BAD_FD;
 }
 
 int kernel_fstat(int fd, stat_t *stat){

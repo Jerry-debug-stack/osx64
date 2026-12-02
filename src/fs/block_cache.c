@@ -1,4 +1,5 @@
 #include "fs/block_cache.h"
+#include "fs/file_cache.h"
 #include "fs/block.h"
 #include "lib/safelist.h"
 #include "lib/timer.h"
@@ -745,6 +746,7 @@ void block_cache_worker(void)
 {
     for (;;) {
         (void)sys_sleep_ms(1000);
+        (void)file_cache_flush_all(true);
         if (mode != BLOCK_CACHE_WRITEBACK) continue;
         block_device_t *disk = NULL;
         spin_lock(&cache.lock);
