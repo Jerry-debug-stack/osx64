@@ -14,6 +14,14 @@ static void fail(const char *step)
 int main(void)
 {
     if (os_sync() < 0) fail("initial-sync");
+    int buffered = open("/root/fsync-smoke", O_WRONLY | O_CREAT | O_TRUNC,
+                        0644);
+    if (buffered < 0) fail("buffered-open");
+    if (write(buffered, "fsync data\n", 11) != 11)
+        fail("buffered-write");
+    if (fsync(buffered) != 0) fail("fsync");
+    close(buffered);
+
     int fd = open("/root/o-sync-smoke", O_WRONLY | O_CREAT | O_TRUNC | O_SYNC,
                   0644);
     if (fd < 0) fail("open");

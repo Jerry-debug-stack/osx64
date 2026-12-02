@@ -8,6 +8,7 @@
 int sys_sleep_ms(uint32_t milliseconds);
 
 #define FILE_PAGE_BYTES 4096U
+#define FILE_READ_AHEAD_PAGES 8U
 #define FILE_CACHE_DEFAULT_LIMIT (64ULL * 1024 * 1024)
 #define FILE_CACHE_DEFAULT_SINGLE (16ULL * 1024 * 1024)
 #define FILE_CACHE_MIN_LIMIT (64ULL * 1024)
@@ -91,6 +92,48 @@ static file_page_t *evict_clean(file_cache_t *preferred)
     return NULL;
 }
 
+/* A sequential miss is read as one ext2 window, then offered to the cache.
+ * Another reader may have installed a page meanwhile; never replace it. */
+static void cache_read_ahead(inode_t *inode, uint64_t first,
+                             const uint8_t *window, size_t length)
+{
+    for (unsigned i = 1; i < FILE_READ_AHEAD_PAGES; i++) {
+        size_t from = (size_t)i * FILE_PAGE_BYTES;
+        if (from >= length) break;
+        file_page_t *page = kmalloc(sizeof(*page));
+        uint8_t *data = kmalloc(FILE_PAGE_BYTES);
+        if (!page || !data) {
+            if (page) kfree(page);
+            if (data) kfree(data);
+            break;
+        }
+        memset(page, 0, sizeof(*page));
+        memset(data, 0, FILE_PAGE_BYTES);
+        size_t take = length - from;
+        if (take > FILE_PAGE_BYTES) take = FILE_PAGE_BYTES;
+        memcpy(data, window + from, take);
+        page->inode = inode;
+        page->index = first + i;
+        page->data = data;
+        INIT_LIST_HEAD(&page->inode_link);
+        INIT_LIST_HEAD(&page->lru_link);
+
+        spin_lock(&cache_lock);
+        file_cache_t *cache = inode->data_cache;
+        bool room = cache && !find_page(cache, page->index) &&
+                    cache->page_count * FILE_PAGE_BYTES < cache_single &&
+                    cache_bytes + FILE_PAGE_BYTES <= cache_limit;
+        if (room) {
+            list_add_tail(&page->inode_link, &cache->pages);
+            list_add_tail(&page->lru_link, &page_lru);
+            cache->page_count++;
+            cache_bytes += FILE_PAGE_BYTES;
+        }
+        spin_unlock(&cache_lock);
+        if (!room) free_page(page);
+    }
+}
+
 int file_cache_init(void)
 {
     spin_lock_init(&cache_lock);
@@ -139,7 +182,8 @@ void file_cache_get_stats(uint64_t *bytes, uint64_t *files,
 /* The caller owns an inode reference and its metadata lock. A page's pin
  * prevents eviction while the caller copies; the inode lock excludes normal
  * writes and truncate during the copy. */
-static int get_page(struct file *file, uint64_t index, file_page_t **out)
+static int get_page(struct file *file, uint64_t index, unsigned read_ahead,
+                    file_page_t **out)
 {
     inode_t *inode = file->inode;
     for (;;) {
@@ -244,12 +288,34 @@ static int get_page(struct file *file, uint64_t index, file_page_t **out)
                       (inode->size - start < FILE_PAGE_BYTES ?
                        inode->size - start : FILE_PAGE_BYTES) : 0;
         int error = 0;
+        uint8_t *window = NULL;
+        size_t window_bytes = 0;
         if (need) {
             int64_t offset = (int64_t)start;
-            ssize_t got = file->file_ops->read(file, (char *)data, need,
-                                               &offset);
+            size_t available = inode->size - start;
+            if (read_ahead > FILE_READ_AHEAD_PAGES)
+                read_ahead = FILE_READ_AHEAD_PAGES;
+            window_bytes = available < read_ahead * FILE_PAGE_BYTES ?
+                           available : read_ahead * FILE_PAGE_BYTES;
+            if (window_bytes > FILE_PAGE_BYTES)
+                window = kmalloc(window_bytes);
+            ssize_t got = -1;
+            if (window) {
+                got = file->file_ops->read(file, (char *)window,
+                                           window_bytes, &offset);
+                if (got == (ssize_t)window_bytes)
+                    memcpy(data, window, need);
+                else {
+                    kfree(window);
+                    window = NULL;
+                    offset = (int64_t)start;
+                }
+            }
+            if (!window)
+                got = file->file_ops->read(file, (char *)data, need, &offset);
             if (got < 0) error = (int)got;
-            else if ((size_t)got != need) error = OS_ERR_IO;
+            else if ((size_t)got != (window ? window_bytes : need))
+                error = OS_ERR_IO;
         }
         spin_lock(&cache_lock);
         fresh->loading = false;
@@ -259,8 +325,13 @@ static int get_page(struct file *file, uint64_t index, file_page_t **out)
         }
         spin_unlock(&cache_lock);
         if (error) {
+            if (window) kfree(window);
             free_page(fresh);
             return error;
+        }
+        if (window) {
+            cache_read_ahead(inode, index, window, window_bytes);
+            kfree(window);
         }
         *out = fresh;
         return 0;
@@ -287,7 +358,9 @@ ssize_t file_cache_read(struct file *file, char *buf, size_t count,
     while (done < count) {
         uint64_t at = start + done;
         file_page_t *page;
-        int error = get_page(file, at / FILE_PAGE_BYTES, &page);
+        unsigned ahead = (count - done + at % FILE_PAGE_BYTES +
+                          FILE_PAGE_BYTES - 1) / FILE_PAGE_BYTES;
+        int error = get_page(file, at / FILE_PAGE_BYTES, ahead, &page);
         if (error < 0) {
             file->pos += done;
             return done ? (ssize_t)done : error;
@@ -312,7 +385,7 @@ ssize_t file_cache_write(struct file *file, uint64_t offset,
     while (done < count) {
         uint64_t at = offset + done;
         file_page_t *page;
-        int error = get_page(file, at / FILE_PAGE_BYTES, &page);
+        int error = get_page(file, at / FILE_PAGE_BYTES, 1, &page);
         if (error < 0) return done ? (ssize_t)done : error;
         size_t in_page = at % FILE_PAGE_BYTES;
         size_t take = FILE_PAGE_BYTES - in_page;
