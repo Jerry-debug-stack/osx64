@@ -317,6 +317,7 @@ void exception_handler(exception_frame_t *frame)
         pcb_t *current = get_current();
         if (current->is_ker)
             goto fail;
+        bool mapped_eof_fault = false;
         switch (interrupt_num)
         {
         case 2:
@@ -341,6 +342,11 @@ void exception_handler(exception_frame_t *frame)
         case 14:
             uint64_t fault_address;
             __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
+            int shared_result = vm_shared_fault(current, fault_address,
+                                                error_no);
+            if (shared_result == 0) return;
+            if (shared_result == -2) mapped_eof_fault = true;
+            if (shared_result != -1) break;
             if (map_lazy_user_page(current, fault_address, error_no) == 0)
                 return;
             break;
@@ -353,15 +359,15 @@ void exception_handler(exception_frame_t *frame)
         if ((cs & 3) != 3)
             goto fail;
 
-        int signum = fault_signal(interrupt_num);
+        int signum = mapped_eof_fault ? SIGBUS : fault_signal(interrupt_num);
         if (signum) {
             uint64_t fault_address = 0;
             if (interrupt_num == 14)
                 __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
             char diagnostic[320];
             uint32_t written = sprintf(diagnostic,
-                "[SIGSEGV] task=%s intr=%d addr=%#lx err=%#lx rip=%#lx cs=%#lx rsp=%#lx\n",
-                sizeof(diagnostic), current->name, interrupt_num,
+                "[SIGNAL] sig=%d task=%s intr=%d addr=%#lx err=%#lx rip=%#lx cs=%#lx rsp=%#lx\n",
+                sizeof(diagnostic), signum, current->name, interrupt_num,
                 fault_address, error_no, rip, cs, rsp);
             uart_write_emergency(diagnostic, written);
             written = sprintf(diagnostic,

@@ -328,11 +328,21 @@ static void signal_deliver(pcb_t *task, int signum, registers_t *regs,
         .interrupted = *regs,
     };
     save_signal_fpu(task, &user_frame);
-    if (copy_to_user_nofault((void *)call_rsp, &task->sig_restorer,
-                             sizeof(task->sig_restorer)) < 0 ||
-        copy_to_user_nofault((void *)frame_address, &user_frame,
-                             sizeof(user_frame)) < 0)
+    int copied = copy_to_user_nofault((void *)call_rsp,
+                                      &task->sig_restorer,
+                                      sizeof(task->sig_restorer));
+    if (copied == 0)
+        copied = copy_to_user_nofault((void *)frame_address, &user_frame,
+                                      sizeof(user_frame));
+    if (copied < 0) {
+        __atomic_store_n(&task->sig_blocked, blocked, __ATOMIC_RELEASE);
+        if (!synchronous && copied == OS_ERR_AGAIN) {
+            __atomic_fetch_or(&task->sig_pending, 1U << signum,
+                              __ATOMIC_RELEASE);
+            return;
+        }
         sys_exit_signal(signum);
+    }
     regs->rip = handler;
     regs->rsp = call_rsp;
     regs->rdi = (uint64_t)signum;

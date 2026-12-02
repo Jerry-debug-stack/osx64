@@ -19,7 +19,17 @@ ssize_t file_cache_write(struct file *file, uint64_t offset,
 /* A mapping holds this pin until its PTE has been removed. */
 int file_cache_pin_page(struct file *file, uint64_t index, file_page_t **page);
 void file_cache_unpin_page(file_page_t *page);
+void file_cache_retain_page(file_page_t *page);
 void *file_cache_page_data(file_page_t *page);
+int file_cache_page_write_begin(file_page_t *page);
+void file_cache_page_write_end(file_page_t *page);
+int file_cache_page_fault_write(file_page_t *page, uint64_t *pte);
+void file_cache_page_wait_thaw(file_page_t *page);
+void file_cache_page_freeze(file_page_t *page);
+void file_cache_page_wait_writers(file_page_t *page);
+void file_cache_page_thaw(file_page_t *page);
+void file_cache_resize(inode_t *inode, uint64_t old_size,
+                       uint64_t new_size);
 int file_cache_flush_inode_locked(inode_t *inode);
 int file_cache_flush_inode(inode_t *inode);
 int file_cache_flush_all(bool aged_only);

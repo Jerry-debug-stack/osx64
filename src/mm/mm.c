@@ -1,8 +1,10 @@
 #include "mm/mm.h"
 #include "lib/string.h"
 #include "mm/page_pool.h"
+#include "mm/mmap.h"
 #include "multiboot.h"
 #include "machine/apic.h"
+#include "task.h"
 
 /// @brief memory reference table：定义在加载部分的尾部
 extern uint8_t _mrt_start[];
@@ -549,6 +551,20 @@ void unmap_user_range(uint64_t start, uint64_t end, uint64_t ptable_vir)
     }
 }
 
+uint64_t *user_page_pte(uint64_t cr3, uint64_t address)
+{
+    uint64_t *table = (uint64_t *)cr3;
+    unsigned shifts[4] = {39, 30, 21, 12};
+    for (unsigned level = 0; level < 4; level++) {
+        uint64_t *entry = &table[(address >> shifts[level]) & 0x1ff];
+        if (!(*entry & PAGE_PRESENT) ||
+            (level < 3 && (*entry & PAGE_BIG_ENTRY))) return NULL;
+        if (level == 3) return entry;
+        table = easy_phy2linear(*entry & 0xfffffffffffff000ULL);
+    }
+    return NULL;
+}
+
 void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint64_t flags)
 {
     if ((vir_addr & 0x1fffff) || (phy_addr & 0x1fffff)) {
@@ -614,7 +630,8 @@ void free_ptable_and_mem(uint64_t pml4_vir) {
     kfree((void *)pml4_vir);
 }
 
-static int copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level) {
+static int copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level,
+                               uint64_t base) {
     // level: 1=PDPT, 2=PD, 3=PT
     for (int i = 0; i < 512; i++) {
         uint64_t src_pte = src_pt[i];
@@ -632,6 +649,12 @@ static int copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level) {
         if (level == 3) {
             // 最后一级页表：复制物理页
             uint64_t src_phy = src_pte & 0xfffffffffffff000;
+            uint64_t address = base | ((uint64_t)i << 12);
+            if (vm_address_shared(get_current(), address)) {
+                if (retain_page_4k(src_phy) < 0) return -1;
+                dst_pt[i] = src_pte;
+                continue;
+            }
             void *src_vir = easy_phy2linear(src_phy);
             void *new_page = kmalloc(4096);
             if (!new_page)
@@ -657,8 +680,10 @@ static int copy_user_pagetable(uint64_t *src_pt, uint64_t *dst_pt, int level) {
 
             uint64_t dst_next_phy = dst_pt[i] & 0xfffffffffffff000;
             void *dst_next_vir = easy_phy2linear(dst_next_phy);
+            unsigned shift = level == 1 ? 30 : 21;
             if (copy_user_pagetable((uint64_t*)src_next_vir,
-                                    (uint64_t*)dst_next_vir, level + 1) < 0)
+                                    (uint64_t*)dst_next_vir, level + 1,
+                                    base | ((uint64_t)i << shift)) < 0)
                 return -1;
         }
     }
@@ -701,7 +726,8 @@ int copy_pagetable_and_mem(uint64_t dest, uint64_t source) {
         uint64_t dst_next_phy = dst_pml4[i] & 0xfffffffffffff000;
         void *dst_next_vir = easy_phy2linear(dst_next_phy);
         if (copy_user_pagetable((uint64_t*)src_next_vir,
-                                (uint64_t*)dst_next_vir, 1) < 0)
+                                (uint64_t*)dst_next_vir, 1,
+                                (uint64_t)i << 39) < 0)
             return -1;
     }
     return 0;

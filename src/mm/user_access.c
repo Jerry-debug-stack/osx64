@@ -4,6 +4,7 @@
 #include "const.h"
 #include "mm/mm.h"
 #include "mm/mmap.h"
+#include "fs/file_cache.h"
 #include "mm/page_pool.h"
 #include "task.h"
 #include "lib/string.h"
@@ -71,21 +72,57 @@ int copy_to_user_nofault(void *dest, const void *source, size_t length)
         uint64_t first = (uint64_t)dest & ~0xfffULL;
         uint64_t last = ((uint64_t)dest + length - 1) & ~0xfffULL;
         for (uint64_t page = first; ; page += 4096) {
-            if (user_page_state(page, get_current()->cr3, true) != 1)
+            int state = user_page_state(page, get_current()->cr3, true);
+            if (state != 1 &&
+                !(state == 2 && vm_address_shared(get_current(), page)))
                 return OS_ERR_AGAIN;
             if (page == last) break;
         }
     }
-    memcpy(dest, source, length);
+    size_t done = 0;
+    while (done < length) {
+        uint64_t address = (uint64_t)dest + done;
+        size_t offset = address & 0xfff;
+        size_t take = 4096 - offset;
+        if (take > length - done) take = length - done;
+        file_page_t *page = NULL;
+        int shared = vm_shared_copy_begin_nofault(get_current(), address,
+                                                  &page);
+        if (shared < 0) return shared;
+        if (shared) {
+            memcpy((char *)file_cache_page_data(page) + offset,
+                   (const char *)source + done, take);
+            file_cache_page_write_end(page);
+        } else {
+            memcpy((char *)dest + done, (const char *)source + done, take);
+        }
+        done += take;
+    }
     return 0;
 }
 
 int copy_to_user(void *dest, const void *source, size_t length)
 {
-    /* The shared-file page write gate will be entered here. */
     if (!user_buffer_accessible(get_current()->cr3, dest, length, true))
         return OS_ERR_BAD_ADDRESS;
-    memcpy(dest, source, length);
+    size_t done = 0;
+    while (done < length) {
+        uint64_t address = (uint64_t)dest + done;
+        size_t offset = address & 0xfff;
+        size_t take = 4096 - offset;
+        if (take > length - done) take = length - done;
+        file_page_t *page = NULL;
+        int shared = vm_shared_copy_begin(get_current(), address, &page);
+        if (shared < 0) return shared;
+        if (shared) {
+            memcpy((char *)file_cache_page_data(page) + offset,
+                   (const char *)source + done, take);
+            file_cache_page_write_end(page);
+        } else {
+            memcpy((char *)dest + done, (const char *)source + done, take);
+        }
+        done += take;
+    }
     return 0;
 }
 

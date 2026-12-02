@@ -1,4 +1,5 @@
 #include "mm/mm.h"
+#include "mm/mmap.h"
 #include "fs/fs.h"
 #include "fs/locks.h"
 #include "fs/file_cache.h"
@@ -1509,45 +1510,10 @@ found:
         }
     }
 
-    /* Shell redirection commonly opens /dev/null with O_CREAT | O_TRUNC.
-     * Truncation applies to regular files, not devfs device nodes. */
-    if ((flags & O_TRUNC) &&
-        !(dentry->flags & (DENTRY_CHARACTER_DEV | DENTRY_BLOCK_DEV))) {
-        inode_t *inode = file->inode;
-        if ((flags & O_ACCMODE) == O_RDONLY || !S_ISREG(inode->mode) ||
-            !inode->inode_ops || !inode->inode_ops->setattr) {
-            *error = (flags & O_ACCMODE) == O_RDONLY ? OS_ERR_INVALID :
-                     S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_READ_ONLY;
-            goto open_fail;
-        }
-        struct iattr attr = { .ia_valid = ATTR_SIZE, .ia_size = 0 };
-        mutex_lock(&inode->i_data_lock);
-        write_lock(&inode->i_meta_lock);
-        ret = file_cache_flush_inode_locked(inode);
-        if (ret == 0)
-            ret = inode->inode_ops->setattr(inode, &attr);
-        if (ret == 0)
-            file_cache_invalidate(inode);
-        write_unlock(&inode->i_meta_lock);
-        mutex_unlock(&inode->i_data_lock);
-        if (ret < 0) {
-            *error = ret;
-            goto open_fail;
-        }
-        file->pos = 0;
-    }
-
     inode_get(dentry->inode);
     sb_get(file->dentry->in_mnt);
 
     return file;
-
-open_fail:
-    if (file->file_ops->release)
-        file->file_ops->release(file->inode, file);
-    kfree(file);
-    dentry_put(dentry);
-    return NULL;
 }
 
 static struct file *vfs_open(const char *path, int flags, int mode, int *error)
@@ -1953,6 +1919,34 @@ static int sys_open_start(dentry_t *start, const char *path,
             return open_error;
         }
         file->backend_open_pending = false;
+    }
+
+    /* Truncate after dropping mount_lock. A mapped file may require a TLB
+     * transaction and must not wait while holding the global VFS lock. */
+    if ((flags & O_TRUNC) && file->dentry &&
+        !(file->dentry->flags &
+          (DENTRY_CHARACTER_DEV | DENTRY_BLOCK_DEV))) {
+        inode_t *inode = file->inode;
+        int result;
+        if ((flags & O_ACCMODE) == O_RDONLY || !S_ISREG(inode->mode) ||
+            !inode->inode_ops || !inode->inode_ops->setattr) {
+            result = (flags & O_ACCMODE) == O_RDONLY ? OS_ERR_INVALID :
+                     S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_READ_ONLY;
+        } else {
+            struct iattr attr = { .ia_valid = ATTR_SIZE, .ia_size = 0 };
+            mutex_lock(&inode->i_data_lock);
+            write_lock(&inode->i_meta_lock);
+            result = file_cache_flush_inode_locked(inode);
+            if (result == 0) result = vm_shared_set_size(inode, &attr);
+            if (result == 0) file_cache_invalidate(inode);
+            write_unlock(&inode->i_meta_lock);
+            mutex_unlock(&inode->i_data_lock);
+        }
+        if (result < 0) {
+            vfs_close(file);
+            return result;
+        }
+        file->pos = 0;
     }
 
     pcb_t *current = get_current();
@@ -3253,7 +3247,7 @@ int sys_ftruncate(int fd, off_t length)
     // 调用具体文件系统的 setattr
     int ret = file_cache_flush_inode_locked(inode);
     if (ret == 0)
-        ret = inode->inode_ops->setattr(inode, &attr);
+        ret = vm_shared_set_size(inode, &attr);
     if (ret == 0)
         file_cache_invalidate(inode);
 
@@ -3321,17 +3315,30 @@ int sys_truncate(const char *path, off_t length)
     attr.ia_valid = ATTR_SIZE;
     attr.ia_size = length;
 
+    /* Path lookup is complete. Pin the inode and mount, then release the
+     * global mount lock before a dirty-page freeze can wait for CPU ACKs. */
+    inode_get(inode);
+    super_block_t *held_sb = dentry->in_mnt;
+    sb_get(held_sb);
+    dentry_put(dentry);
+    dentry = NULL;
+    dentry_put(start);
+    start = NULL;
+    read_unlock(&vfs_mgr.mount_lock);
+
     // 加 inode 元数据锁（写锁），保护 size 等元数据
     mutex_lock(&inode->i_data_lock);
     write_lock(&inode->i_meta_lock);
     ret = file_cache_flush_inode_locked(inode);
     if (ret == 0)
-        ret = inode->inode_ops->setattr(inode, &attr);
+        ret = vm_shared_set_size(inode, &attr);
     if (ret == 0)
         file_cache_invalidate(inode);
     write_unlock(&inode->i_meta_lock);
     mutex_unlock(&inode->i_data_lock);
-
+    inode_put(inode);
+    sb_put(held_sb);
+    return ret;
 out:
     dentry_put(dentry);
     dentry_put(start);

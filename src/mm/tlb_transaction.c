@@ -39,8 +39,8 @@ void tlb_safe_point(void)
                      __ATOMIC_RELEASE);
 }
 
-/* The caller must not hold a spinlock or VFS lock: another CPU may need to
- * reach its return-to-user or timer safe point before it can acknowledge. */
+/* The caller must not hold a spinlock or global VFS mount/namespace lock.
+ * Per-inode data locks may be held: acknowledgment never acquires them. */
 void tlb_transaction_begin(const tlb_invalidation_t *pages, size_t count)
 {
     mutex_lock(&transaction_lock);

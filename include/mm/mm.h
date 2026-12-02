@@ -17,6 +17,9 @@ void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint
 void free_ptable_and_mem(uint64_t pml4_vir);
 /* On failure, dest contains a partial copy; caller frees it. */
 int copy_pagetable_and_mem(uint64_t dest,uint64_t source);
+/* Return the leaf PTE for a present user page, or NULL. Callers changing it
+ * synchronize with other page-table writers and invalidate stale TLBs. */
+uint64_t *user_page_pte(uint64_t cr3, uint64_t address);
 
 /* Caller holds mm.lock, except during the single-CPU init_mm phase. */
 uint64_t alloc_page_4k(void);

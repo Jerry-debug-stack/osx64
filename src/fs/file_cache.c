@@ -3,12 +3,16 @@
 #include "lib/string.h"
 #include "lib/timer.h"
 #include "mm/mm.h"
+#include "mm/page_pool.h"
+#include "mm/mmap.h"
+#include "lib/irq_event.h"
 #include "task.h"
 
 int sys_sleep_ms(uint32_t milliseconds);
 
 #define FILE_PAGE_BYTES 4096U
 #define FILE_READ_AHEAD_PAGES 8U
+#define FILE_WRITEBACK_BATCH_PAGES 16U
 #define FILE_CACHE_DEFAULT_LIMIT (64ULL * 1024 * 1024)
 #define FILE_CACHE_DEFAULT_SINGLE (16ULL * 1024 * 1024)
 #define FILE_CACHE_MIN_LIMIT (64ULL * 1024)
@@ -22,9 +26,14 @@ struct file_page {
     uint64_t generation;
     uint64_t first_dirty_ns;
     uint64_t visit_epoch;
+    uint64_t resize_epoch;
+    uint64_t writeback_epoch;
     unsigned pins;
     bool loading;
     bool dirty;
+    bool frozen;
+    unsigned kernel_writers;
+    irq_event_t changed;
     list_head_t inode_link;
     list_head_t lru_link;
 };
@@ -47,6 +56,8 @@ static uint64_t cache_bytes, cache_files, cache_hits, cache_misses;
 static uint64_t cache_bypass_budget, cache_bypass_large;
 static uint64_t cache_load_failures, cache_invalidations;
 static uint64_t flush_epoch;
+static uint64_t resize_epoch;
+static uint64_t writeback_epoch;
 
 static bool cache_eligible(const inode_t *inode)
 {
@@ -117,6 +128,7 @@ static void cache_read_ahead(inode_t *inode, uint64_t first,
         page->data = data;
         INIT_LIST_HEAD(&page->inode_link);
         INIT_LIST_HEAD(&page->lru_link);
+        irq_event_init(&page->changed);
 
         spin_lock(&cache_lock);
         file_cache_t *cache = inode->data_cache;
@@ -221,6 +233,7 @@ static int get_page(struct file *file, uint64_t index, unsigned read_ahead,
         INIT_LIST_HEAD(&fresh_cache->list);
         INIT_LIST_HEAD(&fresh->inode_link);
         INIT_LIST_HEAD(&fresh->lru_link);
+        irq_event_init(&fresh->changed);
         fresh->inode = inode;
         fresh->index = index;
         fresh->data = data;
@@ -346,6 +359,13 @@ void file_cache_unpin_page(file_page_t *page)
     spin_unlock(&cache_lock);
 }
 
+void file_cache_retain_page(file_page_t *page)
+{
+    spin_lock(&cache_lock);
+    page->pins++;
+    spin_unlock(&cache_lock);
+}
+
 int file_cache_pin_page(struct file *file, uint64_t index, file_page_t **page)
 {
     if (!page || !cache_eligible(file ? file->inode : NULL))
@@ -356,6 +376,138 @@ int file_cache_pin_page(struct file *file, uint64_t index, file_page_t **page)
 void *file_cache_page_data(file_page_t *page)
 {
     return page ? page->data : NULL;
+}
+
+int file_cache_page_fault_write(file_page_t *page, uint64_t *pte)
+{
+    spin_lock(&cache_lock);
+    if (page->frozen) {
+        spin_unlock(&cache_lock);
+        return OS_ERR_AGAIN;
+    }
+    if (!page->dirty) page->first_dirty_ns = hpet_time_ns();
+    page->dirty = true;
+    page->generation++;
+    __atomic_fetch_or(pte, PAGE_WRITABLE, __ATOMIC_RELEASE);
+    spin_unlock(&cache_lock);
+    return 0;
+}
+
+int file_cache_page_write_begin(file_page_t *page)
+{
+    spin_lock(&cache_lock);
+    if (page->frozen) {
+        spin_unlock(&cache_lock);
+        return OS_ERR_AGAIN;
+    }
+    page->kernel_writers++;
+    if (!page->dirty) page->first_dirty_ns = hpet_time_ns();
+    page->dirty = true;
+    page->generation++;
+    spin_unlock(&cache_lock);
+    return 0;
+}
+
+void file_cache_page_write_end(file_page_t *page)
+{
+    spin_lock(&cache_lock);
+    page->kernel_writers--;
+    bool idle = !page->kernel_writers;
+    spin_unlock(&cache_lock);
+    if (idle) irq_event_signal(&page->changed);
+}
+
+void file_cache_page_wait_thaw(file_page_t *page)
+{
+    uint64_t seen = irq_event_sequence(&page->changed);
+    for (;;) {
+        spin_lock(&cache_lock);
+        bool frozen = page->frozen;
+        spin_unlock(&cache_lock);
+        if (!frozen) return;
+        irq_event_wait(&page->changed, &seen);
+    }
+}
+
+void file_cache_page_freeze(file_page_t *page)
+{
+    spin_lock(&cache_lock);
+    page->frozen = true;
+    spin_unlock(&cache_lock);
+}
+
+void file_cache_page_wait_writers(file_page_t *page)
+{
+    uint64_t seen = irq_event_sequence(&page->changed);
+    for (;;) {
+        spin_lock(&cache_lock);
+        unsigned active = page->kernel_writers;
+        spin_unlock(&cache_lock);
+        if (!active) return;
+        irq_event_wait(&page->changed, &seen);
+    }
+}
+
+void file_cache_page_thaw(file_page_t *page)
+{
+    spin_lock(&cache_lock);
+    page->frozen = false;
+    spin_unlock(&cache_lock);
+    irq_event_signal(&page->changed);
+}
+
+/* Called with inode data/meta locks. Mapped writers are frozen by the VMA
+ * layer; unpinned readers and cache fills cannot pass the metadata lock. */
+void file_cache_resize(inode_t *inode, uint64_t old_size,
+                       uint64_t new_size)
+{
+    spin_lock(&cache_lock);
+    uint64_t epoch = ++resize_epoch;
+    spin_unlock(&cache_lock);
+    for (;;) {
+        file_page_t *page = NULL;
+        spin_lock(&cache_lock);
+        file_cache_t *cache = inode->data_cache;
+        if (cache) {
+            list_head_t *pos;
+            list_for_each(pos, &cache->pages) {
+                file_page_t *candidate =
+                    container_of(pos, file_page_t, inode_link);
+                if (candidate->resize_epoch == epoch || !candidate->pins)
+                    continue;
+                candidate->resize_epoch = epoch;
+                candidate->pins++;
+                page = candidate;
+                break;
+            }
+        }
+        spin_unlock(&cache_lock);
+        if (!page) break;
+        uint64_t start = page->index * FILE_PAGE_BYTES;
+        uint64_t end = start + FILE_PAGE_BYTES;
+        if (new_size < old_size) {
+            if (end > new_size) {
+                size_t from = new_size > start ? new_size - start : 0;
+                memset(page->data + from, 0, FILE_PAGE_BYTES - from);
+                if (start >= new_size) {
+                    spin_lock(&cache_lock);
+                    page->dirty = false;
+                    spin_unlock(&cache_lock);
+                }
+            }
+        } else if (new_size > old_size && end > old_size &&
+                   start < new_size) {
+            size_t from = old_size > start ? old_size - start : 0;
+            size_t to = new_size < end ? new_size - start : FILE_PAGE_BYTES;
+            memset(page->data + from, 0, to - from);
+            spin_lock(&cache_lock);
+            if (!page->dirty) page->first_dirty_ns = hpet_time_ns();
+            page->dirty = true;
+            page->generation++;
+            spin_unlock(&cache_lock);
+        }
+        file_cache_unpin_page(page);
+    }
 }
 
 ssize_t file_cache_read(struct file *file, char *buf, size_t count,
@@ -420,9 +572,15 @@ ssize_t file_cache_write(struct file *file, uint64_t offset,
 int file_cache_flush_inode_locked(inode_t *inode)
 {
     if (!cache_eligible(inode)) return 0;
+    spin_lock(&cache_lock);
+    uint64_t epoch = ++writeback_epoch;
+    spin_unlock(&cache_lock);
+    int first_error = 0;
     for (;;) {
-        file_page_t *page = NULL;
-        uint64_t generation = 0;
+        file_page_t *pages[FILE_WRITEBACK_BATCH_PAGES];
+        void *snapshots[FILE_WRITEBACK_BATCH_PAGES];
+        uint64_t generations[FILE_WRITEBACK_BATCH_PAGES];
+        size_t selected = 0;
         spin_lock(&cache_lock);
         file_cache_t *cache = inode->data_cache;
         if (cache) {
@@ -430,27 +588,47 @@ int file_cache_flush_inode_locked(inode_t *inode)
             list_for_each(pos, &cache->pages) {
                 file_page_t *candidate =
                     container_of(pos, file_page_t, inode_link);
-                if (!candidate->dirty || candidate->loading) continue;
-                page = candidate;
-                page->pins++;
-                generation = page->generation;
-                break;
+                if (!candidate->dirty || candidate->loading ||
+                    candidate->writeback_epoch == epoch) continue;
+                pages[selected] = candidate;
+                candidate->pins++;
+                candidate->writeback_epoch = epoch;
+                generations[selected] = candidate->generation;
+                if (++selected == FILE_WRITEBACK_BATCH_PAGES) break;
             }
         }
         spin_unlock(&cache_lock);
-        if (!page) return 0;
-        uint64_t offset = page->index * FILE_PAGE_BYTES;
-        size_t length = offset < inode->size ?
-                        (inode->size - offset < FILE_PAGE_BYTES ?
-                         inode->size - offset : FILE_PAGE_BYTES) : 0;
-        int result = length ? ext2_cached_page_writeback(
-                                  inode, offset, page->data, length) : 0;
-        spin_lock(&cache_lock);
-        if (result >= 0 && generation == page->generation)
-            page->dirty = false;
-        page->pins--;
-        spin_unlock(&cache_lock);
-        if (result < 0) return result;
+        if (!selected) return first_error;
+        size_t allocated = 0;
+        for (; allocated < selected; allocated++) {
+            snapshots[allocated] = kmalloc(FILE_PAGE_BYTES);
+            if (!snapshots[allocated]) break;
+        }
+        if (allocated != selected) {
+            for (size_t i = 0; i < allocated; i++) kfree(snapshots[i]);
+            for (size_t i = 0; i < selected; i++)
+                file_cache_unpin_page(pages[i]);
+            return first_error ? first_error : OS_ERR_NO_MEMORY;
+        }
+        int snapshot_result = vm_shared_snapshot_batch(pages, snapshots,
+                                                       selected);
+        for (size_t i = 0; i < selected; i++) {
+            uint64_t offset = pages[i]->index * FILE_PAGE_BYTES;
+            size_t length = offset < inode->size ?
+                (inode->size - offset < FILE_PAGE_BYTES ?
+                 inode->size - offset : FILE_PAGE_BYTES) : 0;
+            int result = snapshot_result;
+            if (result >= 0 && length)
+                result = ext2_cached_page_writeback(inode, offset,
+                                                    snapshots[i], length);
+            spin_lock(&cache_lock);
+            if (result >= 0 && generations[i] == pages[i]->generation)
+                pages[i]->dirty = false;
+            pages[i]->pins--;
+            spin_unlock(&cache_lock);
+            if (result < 0 && !first_error) first_error = result;
+            kfree(snapshots[i]);
+        }
     }
 }
 
@@ -556,16 +734,19 @@ void file_cache_invalidate(inode_t *inode)
     spin_lock(&cache_lock);
     cache = inode->data_cache;
     if (cache) {
-        inode->data_cache = NULL;
-        list_del_init(&cache->list);
-        cache_files--;
         list_head_t *pos, *next;
         list_for_each_safe(pos, next, &cache->pages) {
             file_page_t *page = container_of(pos, file_page_t, inode_link);
+            if (page->pins) continue;
             unlink_page(cache, page);
             list_add_tail(&page->inode_link, &garbage);
             cache_invalidations++;
         }
+        if (!cache->page_count) {
+            inode->data_cache = NULL;
+            list_del_init(&cache->list);
+            cache_files--;
+        } else cache = NULL;
     }
     spin_unlock(&cache_lock);
     while (!list_empty(&garbage)) {

@@ -942,10 +942,10 @@ static void free_task(pcb_t *task){
     list_del_init(&task->all_list);
     spin_unlock(&task_manager.all_list.lock);
     /* A kernel thread may own a new user page table while exec is loading. */
+    vm_free_regions(task->vm_regions, task->cr3);
     if (task->cr3 != (uint64_t)vir_ptable4){
         free_ptable_and_mem(task->cr3);
     }
-    vm_free_regions(task->vm_regions);
     /* Defensive cleanup for any descriptor left by an incomplete exit. */
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
     {
@@ -1357,6 +1357,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     memset((void *)cr3, 0, 2048);
     memcpy((void *)(cr3 + 2048), (void *)((uint64_t)vir_ptable4 + 2048), 2048);
 
+    vm_region_t *old_regions = current->vm_regions;
     uint8_t intr = io_cli();
     if (current->cr3 != (uint64_t)vir_ptable4){
         uint64_t old_cr3 = current->cr3;
@@ -1365,6 +1366,8 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         uint64_t kernel_cr3 = (uint64_t)easy_linear2phy(vir_ptable4);
         __asm__ __volatile__("mov %0, %%cr3" : : "r"(kernel_cr3) : "memory");
         io_set_intr(intr);
+        current->vm_regions = NULL;
+        vm_free_regions(old_regions, old_cr3);
         free_ptable_and_mem(old_cr3);
     }else{
         io_set_intr(intr);
@@ -1374,7 +1377,6 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     intr = io_cli();
     current->cr3 = cr3;
     current->user_brk = USER_HEAP_START;
-    vm_free_regions(current->vm_regions);
     current->vm_regions = NULL;
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(phy_cr3) : "memory");
     for (size_t i = 0; i < EXEC_ARG_AREA_SIZE / 4096; i++)
@@ -1436,12 +1438,16 @@ int fork_enter(unsigned long rsp)
     memset(cr3, 0, 2048);
     memcpy(cr3 + 256, vir_ptable4 + 256, 2048);
 
+    vm_fork_lock();
     if (copy_pagetable_and_mem((uint64_t)cr3, current->cr3) < 0) {
+        vm_fork_unlock();
         free_ptable_and_mem((uint64_t)cr3);
         return OS_ERR_NO_MEMORY;
     }
 
-    vm_region_t *regions = vm_clone_regions(current->vm_regions);
+    vm_region_t *regions = vm_clone_regions(current->vm_regions,
+                                             (uint64_t)cr3);
+    vm_fork_unlock();
     if (current->vm_regions && !regions) {
         free_ptable_and_mem((uint64_t)cr3);
         return OS_ERR_NO_MEMORY;
@@ -1449,7 +1455,7 @@ int fork_enter(unsigned long rsp)
 
     pcb_t *child = put_thread(current->name,NULL,current,false,NULL);
     if (!child) {
-        vm_free_regions(regions);
+        vm_free_regions(regions, (uint64_t)cr3);
         free_ptable_and_mem((uint64_t)cr3);
         return OS_ERR_NO_MEMORY;
     }
