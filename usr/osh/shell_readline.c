@@ -5,6 +5,7 @@
 #include "uio.h"
 #include "ustring.h"
 #include "mem.h"
+#include "uutf8.h"
 
 static int send_bytes(const char *text, size_t length)
 {
@@ -56,6 +57,7 @@ static void copy_line(char *dest, size_t *length, size_t *cursor,
 {
     size_t n = strlen(source);
     if (n >= capacity) n = capacity - 1;
+    while (n && (((unsigned char)source[n] & 0xc0) == 0x80)) n--;
     memcpy(dest, source, n);
     dest[n] = 0;
     *length = *cursor = n;
@@ -106,6 +108,8 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
     size_t length = 0, cursor = 0, scratch_length = 0;
     int browsing = -1, escape = 0, overlong = 0;
     int insert_mode = 1;
+    unsigned char pending_utf8[4];
+    size_t pending_length = 0, pending_expected = 0;
     buffer[0] = 0;
     if (send_string("\033[2 q") ||
         !scratch || redraw(&view, buffer, length, cursor)) goto done;
@@ -148,13 +152,16 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
                 continue;
             } else if (c == 'C') {
                 if (cursor < length) {
-                    cursor++;
+                    size_t step = os_utf8_decode(
+                        (const unsigned char *)buffer + cursor,
+                        length - cursor, NULL);
+                    cursor += step ? step : 1;
                     if (view_move_cursor(&view, buffer, cursor)) break;
                 }
                 continue;
             } else if (c == 'D') {
                 if (cursor) {
-                    cursor--;
+                    cursor = os_utf8_prev(buffer, cursor);
                     if (view_move_cursor(&view, buffer, cursor)) break;
                 }
                 continue;
@@ -184,15 +191,51 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
         } else if (escape == 3) {
             escape = 0;
             if (c == '~' && cursor < length) {
-                memmove(buffer + cursor, buffer + cursor + 1,
-                        length - cursor);
-                length--;
+                size_t step = os_utf8_decode(
+                    (const unsigned char *)buffer + cursor,
+                    length - cursor, NULL);
+                if (!step) step = 1;
+                memmove(buffer + cursor, buffer + cursor + step,
+                        length - cursor - step + 1);
+                length -= step;
                 browsing = -1;
                 if (redraw(&view, buffer, length, cursor)) break;
             }
             continue;
         }
-        if (c == 0x1b) { escape = 1; continue; }
+        if (c == 0x1b) {
+            pending_length = pending_expected = 0;
+            escape = 1;
+            continue;
+        }
+        char input[4];
+        size_t input_length = 0;
+        if (pending_length && (c & 0xc0) == 0x80) {
+            pending_utf8[pending_length++] = c;
+            if (pending_length < pending_expected) continue;
+            if (os_utf8_decode(pending_utf8, pending_length, NULL)) {
+                memcpy(input, pending_utf8, pending_length);
+                input_length = pending_length;
+            }
+            pending_length = pending_expected = 0;
+            if (!input_length) continue;
+        } else {
+            pending_length = pending_expected = 0;
+            if (c >= 0x80) {
+                pending_expected = c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+                if (c < 0xc2 || c > 0xf4) {
+                    pending_expected = 0;
+                    continue;
+                }
+                pending_utf8[0] = c;
+                pending_length = 1;
+                continue;
+            }
+            if (c >= 32 && c != 0x7f) {
+                input[0] = (char)c;
+                input_length = 1;
+            }
+        }
         if (c == '\r' || c == '\n') {
             if (cursor < length &&
                 view_move_cursor(&view, buffer, length)) break;
@@ -214,9 +257,13 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
                 break;
             }
             if (cursor < length) {
-                memmove(buffer + cursor, buffer + cursor + 1,
-                        length - cursor);
-                length--;
+                size_t step = os_utf8_decode(
+                    (const unsigned char *)buffer + cursor,
+                    length - cursor, NULL);
+                if (!step) step = 1;
+                memmove(buffer + cursor, buffer + cursor + step,
+                        length - cursor - step + 1);
+                length -= step;
                 browsing = -1;
                 if (redraw(&view, buffer, length, cursor)) break;
             }
@@ -225,10 +272,11 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
         if (c == 0x7f || c == '\b') {
             if (!cursor) continue;
             if (cursor) {
-                memmove(buffer + cursor - 1, buffer + cursor,
+                size_t previous = os_utf8_prev(buffer, cursor);
+                memmove(buffer + previous, buffer + cursor,
                         length - cursor + 1);
-                cursor--;
-                length--;
+                length -= cursor - previous;
+                cursor = previous;
                 if (length + 1 < capacity) overlong = 0;
                 browsing = -1;
                 if (cursor == length) {
@@ -237,31 +285,39 @@ int shell_readline(int fd, const char *prompt, char *buffer, size_t capacity,
                 } else if (redraw(&view, buffer, length, cursor)) break;
                 continue;
             }
-        } else if (c >= 32 && c != 0x7f) {
-            /* Keep arbitrary non-control bytes, including UTF-8 sequences,
-             * byte-transparent.  The terminal does not claim Unicode width
-             * or glyph support yet, but SSH/serial input must not be lost. */
-            if (length + 1 >= capacity) overlong = 1;
+        } else if (input_length) {
+            /* Publish complete code points only. Redraw can therefore
+             * never end on a partial UTF-8 prefix before an escape code. */
+            if (length + input_length >= capacity) overlong = 1;
             else if (cursor == length) {
                 /* Append directly.  This is the overwhelmingly common path
                  * and must not move the cursor to column zero, because the
                  * prompt may follow output that did not end in a newline. */
-                char ch = (char)c;
-                if (send_bytes(&ch, 1)) break;
-                buffer[length++] = ch;
+                if (send_bytes(input, input_length)) break;
+                memcpy(buffer + length, input, input_length);
+                length += input_length;
                 cursor = length;
                 buffer[length] = 0;
                 browsing = -1;
                 continue;
             } else {
-                char ch = (char)c;
                 if (insert_mode) {
-                    memmove(buffer + cursor + 1, buffer + cursor,
+                    memmove(buffer + cursor + input_length, buffer + cursor,
                             length - cursor + 1);
-                    buffer[cursor++] = ch;
-                    length++;
+                    memcpy(buffer + cursor, input, input_length);
+                    cursor += input_length;
+                    length += input_length;
                 } else {
-                    buffer[cursor++] = ch;
+                    size_t step = os_utf8_decode(
+                        (const unsigned char *)buffer + cursor,
+                        length - cursor, NULL);
+                    if (!step) step = 1;
+                    memmove(buffer + cursor + input_length,
+                            buffer + cursor + step,
+                            length - cursor - step + 1);
+                    memcpy(buffer + cursor, input, input_length);
+                    cursor += input_length;
+                    length = length - step + input_length;
                 }
                 browsing = -1;
                 if (redraw(&view, buffer, length, cursor)) break;

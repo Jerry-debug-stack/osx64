@@ -9,6 +9,8 @@
 #include "lib/io.h"
 #include "lib/string.h"
 #include "uconst.h"
+#include "uutf8.h"
+#include "uwidth.h"
 #include "view/view.h"
 #include "task.h"
 
@@ -140,6 +142,24 @@ static void ldisc_echo(struct pty_pair *pair, const char *data, size_t len)
     for (size_t i = 0; i < len; i++)
         if (!pty_output_put_locked(pair, data[i])) break;
     spin_unlock(&pair->lock);
+}
+
+static int ldisc_codepoint_width(const char *text, size_t length)
+{
+    uint32_t cp;
+    if (!os_utf8_decode((const unsigned char *)text, length, &cp))
+        return 1;
+    /* The line discipline does not track tab stops; keep the old one-cell
+     * erase behavior instead of treating a tab as a zero-width control. */
+    if (cp == '\t') return 1;
+    int width = os_char_width(cp);
+    return width > 0 ? width : 0;
+}
+
+static void ldisc_echo_erase(pty_pair_t *pair, int columns, bool clear)
+{
+    for (int n = 0; n < columns; n++)
+        ldisc_echo(pair, clear ? "\b \b" : "\b", clear ? 3 : 1);
 }
 
 static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
@@ -301,21 +321,27 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
                    ld->termios.c_cc[VWERASE] &&
                    (unsigned char)c == ld->termios.c_cc[VWERASE]) {
             int end = ld->line_pos;
-            while (end > 0 &&
-                   (ld->line_buf[end - 1] == ' ' ||
-                    ld->line_buf[end - 1] == '\t'))
-                end--;
-            while (end > 0 &&
-                   ld->line_buf[end - 1] != ' ' &&
-                   ld->line_buf[end - 1] != '\t')
-                end--;
-            int erased = ld->line_pos - end;
-            ld->line_pos = end;
-            if ((ld->termios.c_lflag & ECHO) && erased &&
-                (ld->termios.c_lflag & ECHOE)) {
-                for (int n = 0; n < erased; n++)
-                    ldisc_echo(pair, "\b \b", 3);
+            int columns = 0;
+            while (end > 0) {
+                size_t start = os_utf8_prev(ld->line_buf, (size_t)end);
+                char ch = ld->line_buf[start];
+                if (ch != ' ' && ch != '\t') break;
+                columns += ldisc_codepoint_width(ld->line_buf + start,
+                                                 end - (int)start);
+                end = (int)start;
             }
+            while (end > 0) {
+                size_t start = os_utf8_prev(ld->line_buf, (size_t)end);
+                char ch = ld->line_buf[start];
+                if (ch == ' ' || ch == '\t') break;
+                columns += ldisc_codepoint_width(ld->line_buf + start,
+                                                 end - (int)start);
+                end = (int)start;
+            }
+            ld->line_pos = end;
+            if ((ld->termios.c_lflag & ECHO) && columns)
+                ldisc_echo_erase(pair, columns,
+                                 (ld->termios.c_lflag & ECHOE) != 0);
         } else if ((ld->termios.c_lflag & IEXTEN) &&
                    ld->termios.c_cc[VREPRINT] &&
                    (unsigned char)c == ld->termios.c_cc[VREPRINT]) {
@@ -326,13 +352,14 @@ static void ldisc_input(struct pty_pair *pair, const char *data, size_t len)
         } else if (c == '\b' || (unsigned char)c == ld->termios.c_cc[VERASE]) {
             // 退格
             if (ld->line_pos > 0) {
-                ld->line_pos--;
+                size_t start = os_utf8_prev(ld->line_buf,
+                                            (size_t)ld->line_pos);
+                int columns = ldisc_codepoint_width(ld->line_buf + start,
+                                                     ld->line_pos - (int)start);
+                ld->line_pos = (int)start;
                 if (ld->termios.c_lflag & ECHO) {
-                    // 串口终端的退格只移动光标；空格覆盖旧字，再退回输入位置。
-                    if (ld->termios.c_lflag & ECHOE)
-                        ldisc_echo(pair, "\b \b", 3);
-                    else
-                        ldisc_echo(pair, "\b", 1);
+                    ldisc_echo_erase(pair, columns,
+                                     (ld->termios.c_lflag & ECHOE) != 0);
                 }
             }
         } else {

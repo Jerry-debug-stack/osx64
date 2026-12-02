@@ -1,5 +1,19 @@
 # 独立测试
 
+## Unicode 迁移
+
+`python3 tests/unicode_qemu.py` 构建临时镜像，在 QEMU KVM 中检查 newlib
+多字节函数、UTF-8 名称的创建/改名/符号链接、重启后读取、255 字节名称及
+`EILSEQ`/`ENAMETOOLONG`。脚本还会仅在临时镜像中破坏一个 ext2
+目录项，确认 `getdents` 报 `EILSEQ`。它不接入主 Makefile。
+`python3 tests/unicode_tty_qemu.py` 用串口 PTY 检查规范模式删字、`osh`
+的中文光标/历史、`vi` 的中文输入与保存。
+
+在给现有机器部署严格校验的内核前，可运行
+`sh tests/build_unicode_preflight.sh` 构建只读扫描工具，将产物传到旧系统，
+执行 `unicode_preflight /persist /boot`。工具按十六进制报告非法目录项；
+输出 `clean` 后再部署。新内核已拒绝读取非法名称，因此应在旧内核上扫描。
+
 ## ext2 三级间接块
 
 `ext2_triple_probe.c` 是独立的 newlib 用户态探针，不进入主 Makefile。用 1 KiB
