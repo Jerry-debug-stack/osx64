@@ -90,6 +90,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True,
                         help="raw boot image built by make")
+    parser.add_argument("--blkdebug-config", type=Path,
+                        help="inject boot-drive I/O errors using QEMU blkdebug rules")
     parser.add_argument("--extra-drive", type=Path)
     parser.add_argument("--usb-drive", type=Path,
                         help="attach a writable USB mass-storage disk to xHCI")
@@ -131,6 +133,7 @@ def main():
         parser.error("--usb-remove-on requires --usb-drive")
 
     image = args.image.resolve(strict=True)
+    blkdebug = args.blkdebug_config.resolve(strict=True) if args.blkdebug_config else None
     extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
     usb = args.usb_drive.resolve(strict=True) if args.usb_drive else None
     out_dir = args.out_dir.resolve()
@@ -140,16 +143,27 @@ def main():
     image_hash = digest(image)
     extra_hash = digest(extra) if extra else None
     usb_hash = digest(usb) if usb else None
-    boot_overlay = out_dir / "boot.qcow2"
+    boot_overlay = out_dir / ("boot.raw" if blkdebug else "boot.qcow2")
     monitor_path = out_dir / "monitor.sock"
-    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
-                    "-b", str(image), str(boot_overlay)], check=True)
+    if blkdebug:
+        # blkdebug's sector filter applies to its child. Wrap a raw copy so
+        # the filter sees guest LBAs rather than qcow2 metadata offsets.
+        subprocess.run(["cp", "--reflink=auto", "--sparse=always",
+                        str(image), str(boot_overlay)], check=True)
+    else:
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
+                        "-b", str(image), str(boot_overlay)], check=True)
+    boot_file = f"blkdebug:{blkdebug}:{boot_overlay}" if blkdebug else str(boot_overlay)
+    boot_format = "raw" if blkdebug else "qcow2"
+    boot_drive = f"file={boot_file},if=none,id=disk0,format={boot_format}"
+    if blkdebug:
+        boot_drive += ",werror=report"
     command = ["qemu-system-x86_64", "-accel", args.accel,
                "-cpu", args.cpu, "-smp", str(args.cpus), "-m", str(args.memory_mib),
                "-display", "none", "-serial", "stdio", "-monitor",
                f"unix:{monitor_path},server=on,wait=off" if args.usb_remove_on else "none",
                "-device", "ahci,id=ahci",
-               "-drive", f"file={boot_overlay},if=none,id=disk0,format=qcow2",
+               "-drive", boot_drive,
                "-device", "ide-hd,drive=disk0,bus=ahci.0"]
     if extra:
         extra_overlay = out_dir / "extra.qcow2"

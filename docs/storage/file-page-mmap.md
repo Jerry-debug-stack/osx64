@@ -49,3 +49,6 @@ TLB 确认后才改变文件大小。完整越界页撤 PTE，之后访问报告
 独立回归脚本为 `tests/mmap_shared_qemu.sh`，使用临时镜像，验证共享、
 `fork`、局部解除映射、`fsync`、截断、`SIGBUS`、关闭后取消链接，以及
 重启后的内容。它不接入主 Makefile。
+`tests/mmap_writeback_fault_qemu.sh` 在临时磁盘的文件数据扇区注入两次
+写入 EIO（覆盖 AHCI 自身的一次重试），验证首次 `fsync` 报错、再次
+`fsync` 成功以及重启后读到新内容。
