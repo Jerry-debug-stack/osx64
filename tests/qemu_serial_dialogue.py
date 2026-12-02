@@ -113,6 +113,8 @@ def main():
                         help="raw boot image built by make")
     parser.add_argument("--blkdebug-config", type=Path,
                         help="inject boot-drive I/O errors using QEMU blkdebug rules")
+    parser.add_argument("--trace-events", type=Path,
+                        help="enable QEMU trace events; save trace.log in --out-dir")
     parser.add_argument("--extra-drive", type=Path)
     parser.add_argument("--usb-drive", type=Path,
                         help="attach a writable USB mass-storage disk")
@@ -161,6 +163,7 @@ def main():
 
     image = args.image.resolve(strict=True)
     blkdebug = args.blkdebug_config.resolve(strict=True) if args.blkdebug_config else None
+    trace_events = args.trace_events.resolve(strict=True) if args.trace_events else None
     extra = args.extra_drive.resolve(strict=True) if args.extra_drive else None
     usb = args.usb_drive.resolve(strict=True) if args.usb_drive else None
     out_dir = args.out_dir.resolve()
@@ -192,6 +195,8 @@ def main():
                "-device", "ahci,id=ahci",
                "-drive", boot_drive,
                "-device", "ide-hd,drive=disk0,bus=ahci.0"]
+    if trace_events:
+        command.extend(["-trace", f"events={trace_events},file={out_dir / 'trace.log'}"])
     if extra:
         extra_overlay = out_dir / "extra.qcow2"
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
