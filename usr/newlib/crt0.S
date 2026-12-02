@@ -14,6 +14,7 @@ extern exit
 extern environ
 extern __libc_init_array
 extern __libc_fini_array
+extern __os_locale_init
 extern _init:weak
 extern _fini:weak
 
@@ -37,6 +38,7 @@ _user_start:
 
 .call_main:
     mov r14, rax                    ; preserve argc across init
+    call __os_locale_init
     lea rax, [rel _init]
     test rax, rax
     jz .no_init

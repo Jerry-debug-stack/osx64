@@ -19,6 +19,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <limits.h>
+#include <locale.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -201,6 +202,12 @@ typedef struct {
 #define OS_O_DIRECTORY  00200000
 #define OS_O_NOFOLLOW   00400000
 #define OS_O_CLOEXEC    02000000
+
+/* crt0 calls this after publishing environ and before application ctors. */
+void __os_locale_init(void)
+{
+    setlocale(LC_CTYPE, "C-UTF-8");
+}
 
 static int os_errno(int result)
 {
