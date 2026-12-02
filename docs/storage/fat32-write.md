@@ -8,7 +8,9 @@
 
 持续块设备写失败的 QEMU 注入已确认 `fsync` 返回 `EIO`，另一块盘仍可读，未成功刷出的修改没有误写到 FAT32 盘。单次设备写失败可能由 AHCI 重试成功，因而不能用它验证上层错误返回。目录项与 FAT 更新之间的故障状态还需分别验证。
 
-另一项定点注入关闭块缓存，在为新文件分配簇时持续拒绝第二份 FAT 的对应扇区写入。`write` 返回 `EIO`，本次挂载后续创建也返回 `EIO`，既有文件仍可读，宿主 `fsck.fat -n` 检查通过。这只验证分配阶段的一种失败顺序；多扇区长目录项和跨目录重命名中途失败仍可能留下需要 `fsck` 清理的内容。
+另一项定点注入关闭块缓存，在为新文件分配簇时持续拒绝第二份 FAT 的对应扇区写入。`write` 返回 `EIO`，本次挂载后续创建也返回 `EIO`，既有文件仍可读，宿主 `fsck.fat -n` 检查通过。
+
+命名故障注入用四个连续目录槽跨越扇区边界，让长文件名的三个长目录项写入后拒绝短目录项写入。创建返回 `EIO`，新文件不可见，旧文件可读，后续元数据写入被阻止；`fsck.fat -n` 报告一个可删除的孤立长文件名，说明这一路径需要离线修复。跨目录移动目录时，在新名字发布之后拒绝新父目录的 `..` 写入，移动返回 `EIO`，新名字被撤销，原目录及其文件仍可读，宿主 `fsck.fat -n` 通过。两种注入均在双 CPU QEMU/KVM 中完成；现有 VFS 的覆盖式重命名失败后不恢复原目标，仍是独立边界。
 
 独立测试：
 
@@ -24,4 +26,5 @@ python3 tests/fat32_case_qemu.py --image target/images/<构建配置>/default/hd
 python3 tests/fat32_time_qemu.py --image target/images/<构建配置>/default/hdd.img
 python3 tests/fat32_write_fault_qemu.py --image target/images/<构建配置>/default/hdd.img
 python3 tests/fat32_metadata_fault_qemu.py --image target/images/<构建配置>/default/hdd.img
+python3 tests/fat32_namespace_fault_qemu.py --image target/images/<构建配置>/default/hdd.img
 ```
