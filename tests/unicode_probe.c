@@ -37,6 +37,8 @@ int main(int argc, char **argv)
     memset(&state, 0, sizeof(state));
     require(wcrtomb(encoded, wc, &state) == 3 &&
             memcmp(encoded, "中", 3) == 0, "wcrtomb");
+    require(pathconf("/root", _PC_NAME_MAX) == 255 &&
+            pathconf("/root", _PC_PATH_MAX) == 4096, "pathconf-limits");
 
     if (strcmp(argv[1], "bad-disk") == 0) {
         int fd = open("/run/os/bin", O_RDONLY | O_DIRECTORY);
@@ -65,8 +67,24 @@ int main(int argc, char **argv)
         memset(maximum + 6, 'm', 255);
         maximum[261] = 0;
         fd = open(maximum, O_CREAT | O_WRONLY, 0644);
-        require(fd >= 0 && close(fd) == 0 && unlink(maximum) == 0,
-                "name-255");
+        require(fd >= 0 && close(fd) == 0, "name-255-create");
+        fd = open("/root", O_RDONLY | O_DIRECTORY);
+        require(fd >= 0, "name-255-dir");
+        char records[4096];
+        int found_maximum = 0, nrecords;
+        while ((nrecords = getdents(fd, records, sizeof(records))) > 0) {
+            for (int offset = 0; offset < nrecords;) {
+                struct dirent *entry = (struct dirent *)(records + offset);
+                require(entry->d_reclen >= sizeof(struct dirent) + 1 &&
+                        offset + entry->d_reclen <= nrecords,
+                        "name-255-record");
+                if (strcmp(entry->d_name, maximum + 6) == 0)
+                    found_maximum = 1;
+                offset += entry->d_reclen;
+            }
+        }
+        require(nrecords == 0 && found_maximum && close(fd) == 0 &&
+                unlink(maximum) == 0, "name-255-getdents");
         char too_long[270] = "/root/";
         memset(too_long + 6, 'a', 256);
         too_long[262] = 0;
