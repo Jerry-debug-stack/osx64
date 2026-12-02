@@ -10,6 +10,8 @@
 #include "machine/acpi.h"
 #include "machine/apic.h"
 #include "fs/pty.h"
+#include "fs/fs.h"
+#include "task.h"
 #include "boot_user_bundle.h"
 #include "user_boot.h"
 #include "net/net.h"
@@ -118,6 +120,9 @@ void init(void){
         halt();
     }
     boot_public_paths_init();
+    /* Early controller and cache workers use the VFS root fallback. Assign
+     * per-task cwd/root only after the disk-backed namespace is ready. */
+    init_cwd_for_started_tasks(vfs_mgr.root);
     screen_load_font();
     if (pty_init() != 0) {
         wb_printf("[ ERROR ] PTY initialization failed\n");

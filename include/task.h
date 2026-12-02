@@ -149,6 +149,7 @@ typedef struct task_start {
 extern pcb_t *pcb_of_init;
 
 pcb_t *get_current(void);
+void init_cwd_for_started_tasks(struct dentry *root);
 void put_to_ready_list_first(pcb_t *task);
 void put_to_ready_list_first_io(pcb_t *task);
 void task_wakeup_notify(uint32_t cpu_id, bool io_completion);

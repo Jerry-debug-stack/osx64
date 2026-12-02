@@ -25,7 +25,6 @@
 void init_block(void);
 void poll_init(void);
 
-extern void init_cwd_for_started_tasks(struct dentry *root);
 
 static inline void init_vfs_mgr(void);
 static inline void mount_root_ramfs(void);
@@ -128,7 +127,6 @@ static inline void init_vfs_mgr(void){
     sys_mkdir("/usr",0755);
     sys_mkdir("/usr/lib",0755);
 
-    init_cwd_for_started_tasks(vfs_mgr.root);
 }
 
 static inline void mount_root_ramfs(void)

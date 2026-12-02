@@ -151,7 +151,8 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     if (parent)
     {
         new_task->cwd = parent->cwd;
-        getin_cwd(parent->cwd);
+        if (new_task->cwd)
+            getin_cwd(new_task->cwd);
         new_task->root = parent->root;
         if (new_task->root)
             getin_cwd(new_task->root);
