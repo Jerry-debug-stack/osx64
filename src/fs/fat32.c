@@ -2,8 +2,10 @@
  * metadata writers serialize through io_lock and publish directory size last. */
 #include "fs/fat32.h"
 #include "fs/fat_case.h"
+#include "fs/fat_time.h"
 #include "fs/block.h"
 #include "mm/mm.h"
+#include "lib/timer.h"
 #include "lib/string.h"
 #include "uerror.h"
 #include "uconst.h"
@@ -45,6 +47,7 @@ typedef struct {
     uint32_t first_cluster;
     uint8_t attrs;
     bool unlinked;
+    int64_t atime_sec, mtime_sec, ctime_sec;
 } fat32_node_t;
 
 typedef struct {
@@ -52,6 +55,7 @@ typedef struct {
     uint32_t first_cluster, size;
     uint8_t attrs;
     uint8_t short_name[11];
+    uint8_t raw_entry[32];
     uint8_t lfn_count;
     uint64_t lfn_slots[FAT32_LFN_SLOTS];
     char name[MAX_NAME + 1];
@@ -94,6 +98,7 @@ static int fat_read_sector(const fat32_info_t *fs, uint64_t sector, void *buf)
 
 static int fat_cluster_sector(const fat32_info_t *fs, uint32_t cluster,
                               uint32_t within, uint64_t *lba);
+static void fat_stamp_entry(uint8_t *entry, bool created);
 
 /* EOC is represented as zero only after the on-disk value is validated. */
 static int fat_next(const fat32_info_t *fs, uint32_t cluster,
@@ -298,8 +303,14 @@ static int fat_commit_file_entry(fat32_info_t *fs, inode_t *inode,
     de[29] = size >> 8;
     de[30] = size >> 16;
     de[31] = size >> 24;
+    fat_stamp_entry(de, false);
     result = partition_write_fs(fs->device, lba, 1, scratch);
     if (result < 0) fat_mark_error(fs);
+    else {
+        fat32_node_t *node = inode->private_data;
+        node->mtime_sec = fat_time_decode(fat16(de + 24), fat16(de + 22));
+        node->atime_sec = fat_time_decode(fat16(de + 18), 0);
+    }
     return result;
 }
 
@@ -503,6 +514,7 @@ static int fat_iter_next(const fat32_info_t *fs, fat32_iter_t *it,
                 entry->size = fat32(de + 28);
                 entry->attrs = de[11];
                 memcpy(entry->short_name, de, 11);
+                memcpy(entry->raw_entry, de, 32);
                 entry->lfn_count = it->lfn_count;
                 if (it->lfn_count)
                     memcpy(entry->lfn_slots, it->lfn_slots,
@@ -717,13 +729,17 @@ static ssize_t fat_write(file_t *file, const char *buf,
         if (error < 0) break;
         done += take;
     }
-    if ((uint64_t)*pos + done > old_size) {
-        uint32_t new_size = (uint64_t)*pos + done;
+    if (done) {
+        uint32_t new_size = (uint64_t)*pos + done > old_size ?
+                            (uint64_t)*pos + done : old_size;
         int committed = node->unlinked ? 0 :
             fat_commit_file_entry(fs, file->inode, node->first_cluster,
                                   new_size, sector);
         if (committed < 0) error = committed;
-        else file->inode->size = new_size;
+        else {
+            file->inode->size = new_size;
+            if (node->unlinked) node->mtime_sec = (int64_t)get_time();
+        }
     }
 write_done:
     mutex_unlock(&fs->io_lock);
@@ -835,7 +851,10 @@ static int fat_extend_file(inode_t *inode, uint32_t size)
         result = node->unlinked ? 0 :
             fat_commit_file_entry(fs, inode, node->first_cluster, size,
                                   scratch);
-        if (result >= 0) inode->size = size;
+        if (result >= 0) {
+            inode->size = size;
+            if (node->unlinked) node->mtime_sec = (int64_t)get_time();
+        }
     }
     if (result < 0 && node->first_cluster &&
         (old_size == 0 || cursor.extended)) fat_mark_error(fs);
@@ -845,8 +864,77 @@ extend_done:
     return result;
 }
 
+static int fat_set_times(inode_t *inode, const iattr_t *attr)
+{
+    fat32_info_t *fs = inode->sb->private_data;
+    fat32_node_t *node = inode->private_data;
+    uint16_t access_date = 0, write_date = 0, write_time = 0, ignored;
+    int result;
+    if (attr->ia_valid & ATTR_ATIME) {
+        result = fat_time_encode(attr->ia_atime_sec, &access_date, &ignored);
+        if (result < 0) return result;
+    }
+    if (attr->ia_valid & ATTR_MTIME) {
+        result = fat_time_encode(attr->ia_mtime_sec, &write_date,
+                                 &write_time);
+        if (result < 0) return result;
+    }
+    uint8_t *scratch = kmalloc(fs->sector_size);
+    if (!scratch) return OS_ERR_NO_MEMORY;
+    mutex_lock(&fs->io_lock);
+    if (fat_has_error(fs)) { result = OS_ERR_IO; goto times_done; }
+    if (node->unlinked) {
+        result = 0;
+    } else {
+        if (inode->ino == 1 || inode->ino % 32 ||
+            inode->ino >=
+                (uint64_t)fs->device->total_blocks * fs->sector_size) {
+            result = OS_ERR_UNSUPPORTED;
+            goto times_done;
+        }
+        uint64_t lba = inode->ino / fs->sector_size;
+        uint32_t offset = inode->ino % fs->sector_size;
+        result = fat_read_sector(fs, lba, scratch);
+        if (result < 0) goto times_done;
+        uint8_t *entry = scratch + offset;
+        if (entry[0] == 0 || entry[0] == 0xe5 ||
+            entry[11] == FAT32_ATTR_LFN) {
+            result = OS_ERR_BAD_FORMAT;
+            goto times_done;
+        }
+        if (attr->ia_valid & ATTR_ATIME) {
+            entry[18] = access_date;
+            entry[19] = access_date >> 8;
+        }
+        if (attr->ia_valid & ATTR_MTIME) {
+            entry[22] = write_time;
+            entry[23] = write_time >> 8;
+            entry[24] = write_date;
+            entry[25] = write_date >> 8;
+            entry[11] |= 0x20; /* Archive bit. */
+        }
+        result = partition_write_fs(fs->device, lba, 1, scratch);
+        if (result < 0) fat_mark_error(fs);
+    }
+    if (result >= 0) {
+        if (attr->ia_valid & ATTR_ATIME)
+            node->atime_sec = fat_time_decode(access_date, 0);
+        if (attr->ia_valid & ATTR_MTIME)
+            node->mtime_sec = fat_time_decode(write_date, write_time);
+    }
+times_done:
+    mutex_unlock(&fs->io_lock);
+    kfree(scratch);
+    return result;
+}
+
 static int fat_setattr(inode_t *inode, iattr_t *attr)
 {
+    if (attr->ia_valid & (ATTR_ATIME | ATTR_MTIME)) {
+        if (attr->ia_valid & ~(ATTR_ATIME | ATTR_MTIME))
+            return OS_ERR_UNSUPPORTED;
+        return fat_set_times(inode, attr);
+    }
     if (attr->ia_valid != ATTR_SIZE || !S_ISREG(inode->mode))
         return OS_ERR_UNSUPPORTED;
     if (attr->ia_size < 0 || (uint64_t)attr->ia_size > UINT32_MAX)
@@ -883,6 +971,7 @@ static int fat_setattr(inode_t *inode, iattr_t *attr)
         fat_commit_file_entry(fs, inode, size ? first : 0, size, scratch);
     if (result < 0) goto truncate_done;
     inode->size = size;
+    if (node->unlinked) node->mtime_sec = (int64_t)get_time();
     if (!size) node->first_cluster = 0;
     if (tail) {
         uint32_t next;
@@ -933,7 +1022,8 @@ static file_operations_t fat_fops = {
 };
 
 static inode_t *fat_make_inode(super_block_t *sb, uint64_t ino,
-                               uint32_t cluster, uint32_t size, uint8_t attrs)
+                               uint32_t cluster, uint32_t size, uint8_t attrs,
+                               const uint8_t *entry)
 {
     inode_t *inode = kmalloc(sizeof(*inode));
     if (!inode) return NULL;
@@ -943,6 +1033,13 @@ static inode_t *fat_make_inode(super_block_t *sb, uint64_t ino,
     memset(node, 0, sizeof(*node));
     node->first_cluster = cluster;
     node->attrs = attrs;
+    if (entry) {
+        node->ctime_sec = fat_time_decode(fat16(entry + 16),
+                                           fat16(entry + 14));
+        node->atime_sec = fat_time_decode(fat16(entry + 18), 0);
+        node->mtime_sec = fat_time_decode(fat16(entry + 24),
+                                           fat16(entry + 22));
+    }
     inode->ino = ino;
     inode->mode = (attrs & FAT32_ATTR_DIR) ? S_IFDIR | 0777 : S_IFREG | 0666;
     if (attrs & FAT32_ATTR_READ_ONLY) inode->mode &= ~0222U;
@@ -957,6 +1054,21 @@ static inode_t *fat_make_inode(super_block_t *sb, uint64_t ino,
     mutex_init(&inode->i_data_lock);
     INIT_LIST_HEAD(&inode->lru_node);
     return fat_inode_publish(inode);
+}
+
+void fat32_fill_stat(const inode_t *inode, stat_t *stat)
+{
+    const fat32_node_t *node = inode->private_data;
+    const fat32_info_t *fs = inode->sb->private_data;
+    if (!node || !fs || !stat) return;
+    stat->blksize = fs->cluster_bytes;
+    uint64_t clusters = inode->size ?
+        (inode->size + fs->cluster_bytes - 1) / fs->cluster_bytes :
+        node->first_cluster ? 1 : 0;
+    stat->blocks = clusters * fs->cluster_bytes / 512;
+    stat->atime_sec = node->atime_sec;
+    stat->mtime_sec = node->mtime_sec;
+    stat->ctime_sec = node->ctime_sec;
 }
 
 static bool fat_name_equal(const char *a, const char *b)
@@ -1204,6 +1316,27 @@ static void fat_set_entry_cluster(uint8_t *entry, uint32_t cluster)
     entry[27] = cluster >> 8;
 }
 
+static void fat_stamp_entry(uint8_t *entry, bool created)
+{
+    uint16_t date, time;
+    if (fat_time_encode((int64_t)get_time(), &date, &time) < 0) {
+        date = 0x21; /* 1980-01-01 before the clock has been set. */
+        time = 0;
+    }
+    entry[22] = time;
+    entry[23] = time >> 8;
+    entry[24] = date;
+    entry[25] = date >> 8;
+    entry[18] = date;
+    entry[19] = date >> 8;
+    if (created) {
+        entry[14] = time;
+        entry[15] = time >> 8;
+        entry[16] = date;
+        entry[17] = date >> 8;
+    }
+}
+
 static int fat_init_directory(fat32_info_t *fs, uint32_t cluster,
                                uint32_t parent_cluster, uint8_t *scratch)
 {
@@ -1213,11 +1346,11 @@ static int fat_init_directory(fat32_info_t *fs, uint32_t cluster,
     memset(scratch, 0, fs->sector_size);
     memcpy(scratch, ".          ", 11);
     scratch[11] = FAT32_ATTR_DIR;
-    scratch[24] = 0x21;
+    fat_stamp_entry(scratch, true);
     fat_set_entry_cluster(scratch, cluster);
     memcpy(scratch + 32, "..         ", 11);
     scratch[43] = FAT32_ATTR_DIR;
-    scratch[56] = 0x21;
+    fat_stamp_entry(scratch + 32, true);
     fat_set_entry_cluster(scratch + 32,
                           parent_cluster == fs->root_cluster ?
                           0 : parent_cluster);
@@ -1262,18 +1395,19 @@ static int fat_create_entry(inode_t *dir, dentry_t *dentry, bool directory)
     uint64_t ino = slots[lfn_count].lba * fs->sector_size +
                    slots[lfn_count].offset;
     uint8_t attrs = directory ? FAT32_ATTR_DIR : 0x20;
-    inode_t *child = fat_make_inode(dir->sb, ino, first_cluster, 0, attrs);
+    uint8_t entry[32] = { 0 };
+    memcpy(entry, sfn, 11);
+    entry[11] = attrs;
+    fat_stamp_entry(entry, true);
+    fat_set_entry_cluster(entry, first_cluster);
+    inode_t *child = fat_make_inode(dir->sb, ino, first_cluster, 0, attrs,
+                                    entry);
     if (!child) {
         if (first_cluster && fat_free_chain(fs, first_cluster, scratch) < 0)
             fat_mark_error(fs);
         result = OS_ERR_NO_MEMORY;
         goto done;
     }
-    uint8_t entry[32] = { 0 };
-    memcpy(entry, sfn, 11);
-    entry[11] = attrs;
-    entry[24] = 0x21; /* 1980-01-01 until FAT timestamps are wired. */
-    fat_set_entry_cluster(entry, first_cluster);
     result = fat_publish_name(fs, units, unit_count, sfn, lfn_count,
                               slots, terminator, entry, scratch);
     if (result < 0) {
@@ -1529,7 +1663,7 @@ static int fat_lookup(inode_t *dir, dentry_t *dentry)
         if (!fat_name_equal(found.name, dentry->name)) continue;
         inode_t *child = fat_make_inode(dir->sb, found.ino,
                                         found.first_cluster, found.size,
-                                        found.attrs);
+                                        found.attrs, found.raw_entry);
         if (!child) { result = OS_ERR_NO_MEMORY; break; }
         dentry->inode = child;
         dentry->in_mnt = dir->sb;
@@ -1724,7 +1858,7 @@ static inode_t *fat_root(super_block_t *sb, int *error)
         return NULL;
     }
     sb->private_data = fs;
-    inode_t *inode = fat_make_inode(sb, 1, root, 0, FAT32_ATTR_DIR);
+    inode_t *inode = fat_make_inode(sb, 1, root, 0, FAT32_ATTR_DIR, NULL);
     if (!inode) { *error = OS_ERR_NO_MEMORY; sb->private_data = NULL; kfree(fs); }
     else *error = 0;
     return inode;

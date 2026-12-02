@@ -3119,6 +3119,11 @@ static int sys_stat_start(dentry_t *start, const char *path, bool follow_final,
         snapshot.atime_sec = node->atime_sec;
         snapshot.mtime_sec = node->mtime_sec;
         snapshot.ctime_sec = node->ctime_sec;
+    } else if (inode->sb &&
+               (inode->sb->fs_type == PARTITION_FAT32_CHS ||
+                inode->sb->fs_type == PARTITION_FAT32_LBA ||
+                inode->sb->fs_type == PARTITION_EFI_SYSTEM)) {
+        fat32_fill_stat(inode, &snapshot);
     }
     read_unlock(&inode->i_meta_lock);
 
@@ -4235,6 +4240,12 @@ int kernel_fstat(int fd, stat_t *stat){
             stat->atime_sec = node->atime_sec;
             stat->mtime_sec = node->mtime_sec;
             stat->ctime_sec = node->ctime_sec;
+        } else if (inode->sb &&
+                   (inode->sb->fs_type == PARTITION_FAT32_CHS ||
+                    inode->sb->fs_type == PARTITION_FAT32_LBA ||
+                    inode->sb->fs_type == PARTITION_EFI_SYSTEM)) {
+            fat32_fill_stat(inode, stat);
+            io_block_size = stat->blksize;
         }
         read_unlock(&inode->i_meta_lock);
     }
