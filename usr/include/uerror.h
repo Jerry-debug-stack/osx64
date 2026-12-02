@@ -55,6 +55,8 @@ enum os_error {
     OS_ERR_IN_PROGRESS = -143,
     OS_ERR_ALREADY = -144,
     OS_ERR_AF_UNSUPPORTED = -145,
+    OS_ERR_INVALID_ENCODING = -146,
+    OS_ERR_NAME_TOO_LONG = -147,
 };
 
 #endif

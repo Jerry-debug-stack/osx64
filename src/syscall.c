@@ -148,14 +148,14 @@ static char *user_path_snapshot(const char *path, int *error)
     *error = OS_ERR_BAD_ADDRESS;
     if (!user_cstring_accessible(cr3, path, USER_PATH_MAX_BYTES)) {
         if (user_buffer_accessible(cr3, path, USER_PATH_MAX_BYTES, false))
-            *error = OS_ERR_TOO_LARGE;
+            *error = OS_ERR_NAME_TOO_LONG;
         return NULL;
     }
     size_t length = 0;
     while (length < USER_PATH_MAX_BYTES && path[length])
         length++;
     if (length == USER_PATH_MAX_BYTES) {
-        *error = OS_ERR_TOO_LARGE;
+        *error = OS_ERR_NAME_TOO_LONG;
         return NULL;
     }
     char *snapshot = kmalloc(length + 1);
@@ -632,7 +632,10 @@ static int user_exec_vector_accessible(char *const vector[])
 static int user_execv(const char *path, char *const argv[])
 {
     if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES)) return OS_ERR_BAD_ADDRESS;
+                                 USER_PATH_MAX_BYTES))
+        return user_buffer_accessible(get_current()->cr3, path,
+                USER_PATH_MAX_BYTES, false) ? OS_ERR_NAME_TOO_LONG :
+                OS_ERR_BAD_ADDRESS;
     int argument_error = user_exec_vector_accessible(argv);
     if (argument_error < 0) return argument_error;
     return sys_execv(path, argv);
@@ -642,7 +645,10 @@ static int user_execve(const char *path, char *const argv[],
                        char *const envp[])
 {
     if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES)) return OS_ERR_BAD_ADDRESS;
+                                 USER_PATH_MAX_BYTES))
+        return user_buffer_accessible(get_current()->cr3, path,
+                USER_PATH_MAX_BYTES, false) ? OS_ERR_NAME_TOO_LONG :
+                OS_ERR_BAD_ADDRESS;
     int argument_error = user_exec_vector_accessible(argv);
     if (argument_error < 0) return argument_error;
     if (envp) {

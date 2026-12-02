@@ -7,10 +7,10 @@
 #include "fs/fcntl.h"
 
 #define DENTRY_CACHE_SIZE   1024
-#define MAX_NAME 128
+#define MAX_NAME 255
 /* Current readdir callbacks return one record per call. The largest record
- * is bounded by the devfs scratch buffer; ext2 names need at most 272 bytes. */
-#define VFS_DIRENT_MAX_BYTES 300
+ * includes the flexible name, NUL byte, and backend metadata. */
+#define VFS_DIRENT_MAX_BYTES (sizeof(struct dirent) + MAX_NAME + 1)
 #define __user
 typedef int64_t ssize_t;
 typedef int64_t loff_t; 

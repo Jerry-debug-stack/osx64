@@ -1115,7 +1115,7 @@ static int exec_path_copy(const char *path, char **out)
     while (length < USER_PATH_MAX_BYTES && path[length])
         length++;
     if (length == USER_PATH_MAX_BYTES)
-        return OS_ERR_TOO_LARGE;
+        return OS_ERR_NAME_TOO_LONG;
     char *snapshot = kmalloc(length + 1);
     if (!snapshot)
         return OS_ERR_NO_MEMORY;

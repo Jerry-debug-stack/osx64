@@ -1,5 +1,6 @@
 #include "fs/fs.h"
 #include "fs/ext2.h"
+#include "uutf8.h"
 #include "fs/fsmod.h"
 #include "mm/mm.h"
 #include "const.h"
@@ -2032,6 +2033,14 @@ static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int cou
                 uint64_t entry_start = (uint64_t)block_idx * block_size + offset;
                 if (entry_start >= cursor) {
                     uint16_t name_len = de->name_len;
+                    if (!name_len) {
+                        kfree(buf);
+                        return OS_ERR_BAD_FORMAT;
+                    }
+                    if (!os_utf8_valid(de->name, name_len)) {
+                        kfree(buf);
+                        return OS_ERR_INVALID_ENCODING;
+                    }
                     uint16_t reclen = sizeof(struct dirent) + name_len + 1;
                     if (reclen > count) {
                         kfree(buf);

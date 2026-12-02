@@ -5,6 +5,7 @@
 
 /* Kernel and userland use these syscall argument limits. */
 #define USER_IO_MAX_BYTES   (64UL * 1024 * 1024)
+/* Includes the trailing NUL: at most 4095 path bytes. */
 #define USER_PATH_MAX_BYTES 4096
 
 #define SEEK_SET 0

@@ -4,6 +4,7 @@
 #include "fs/file_cache.h"
 #include "fs/block_cache.h"
 #include "uconst.h"
+#include "uutf8.h"
 #include "fs/block.h"
 #include "fs/fsmod.h"
 #include "lib/string.h"
@@ -180,6 +181,25 @@ static bool dentry_within_root(dentry_t *dentry, dentry_t *root)
     return false;
 }
 
+static int vfs_validate_path(const char *path)
+{
+    if (!path || !path[0]) return OS_ERR_INVALID;
+    size_t len = strlen(path);
+    /* PATH_MAX includes the terminating NUL. */
+    if (len >= USER_PATH_MAX_BYTES) return OS_ERR_NAME_TOO_LONG;
+    if (!os_utf8_valid(path, len)) return OS_ERR_INVALID_ENCODING;
+    size_t component = 0;
+    for (size_t i = 0; i <= len; i++) {
+        if (path[i] == '/' || path[i] == '\0') {
+            if (component > MAX_NAME) return OS_ERR_NAME_TOO_LONG;
+            component = 0;
+        } else {
+            component++;
+        }
+    }
+    return 0;
+}
+
 static dentry_t *vfs_lookup_result_locked_ex(dentry_t *start,
                                              const char *target_path,
                                              bool follow_final,
@@ -187,11 +207,8 @@ static dentry_t *vfs_lookup_result_locked_ex(dentry_t *start,
                                              int *result)
 {
     *result = OS_ERR_INVALID;
-    if (!target_path || target_path[0] == '\0' ||
-        strlen(target_path) > USER_PATH_MAX_BYTES) {
-        *result = OS_ERR_TOO_LARGE;
-        return NULL;
-    }
+    *result = vfs_validate_path(target_path);
+    if (*result < 0) return NULL;
 
     bool trailing_slash = target_path[strlen(target_path) - 1] == '/';
     char *work = kstrdup(target_path);
@@ -1050,8 +1067,8 @@ void dentry_set_parent(dentry_t *parent,dentry_t *child){
 /// @warning 本函数不会检查路径是否存在，只做字符串分割。
 static int split_path(const char *path, char **dir_path, const char **name)
 {
-    if (!path || path[0] == '\0')
-        return OS_ERR_INVALID;
+    int valid = vfs_validate_path(path);
+    if (valid < 0) return valid;
 
     size_t end = strlen(path);
     while (end > 0 && path[end - 1] == '/')
@@ -1122,6 +1139,11 @@ static int vfs_readlink_alloc(inode_t *inode, char **target_out)
         kfree(target);
         return OS_ERR_NOT_FOUND;
     }
+    int valid = vfs_validate_path(target);
+    if (valid < 0) {
+        kfree(target);
+        return valid;
+    }
     *target_out = target;
     return 0;
 }
@@ -1144,8 +1166,8 @@ static int vfs_lookup_create_target_locked(dentry_t *start, const char *path,
     *exists_out = false;
     *result = OS_ERR_INVALID;
 
-    if (!path || !path[0] || strlen(path) > USER_PATH_MAX_BYTES) {
-        *result = OS_ERR_INVALID;
+    *result = vfs_validate_path(path);
+    if (*result < 0) {
         return -1;
     }
     if (symlink_depth > VFS_MAX_SYMLINKS) {
@@ -2731,8 +2753,8 @@ static int sys_symlink_start(dentry_t *start, const char *target,
 
     if (!target || !target[0] || !link_path || !link_path[0])
         return OS_ERR_INVALID;
-    if (strlen(target) > USER_PATH_MAX_BYTES)
-        return OS_ERR_TOO_LARGE;
+    int valid = vfs_validate_path(target);
+    if (valid < 0) return valid;
 
     write_lock(&vfs_mgr.namespace_lock);
     if (link_path[0] == '/') {
@@ -2861,12 +2883,13 @@ static int sys_readlink_start(dentry_t *start, const char *path, char *buf,
         ret = OS_ERR_UNSUPPORTED;
         goto out;
     }
-    char *tmp = kmalloc(size);
-    if (!tmp) {
-        ret = OS_ERR_NO_MEMORY;
+    char *tmp = NULL;
+    ret = vfs_readlink_alloc(dentry->inode, &tmp);
+    if (ret < 0)
         goto out;
-    }
-    ret = (int)dentry->inode->inode_ops->readlink(dentry->inode, tmp, size);
+    size_t length = strlen(tmp);
+    if (length > size) length = size;
+    ret = (int)length;
     if (ret >= 0 && copy_to_user(buf, tmp, (uint32_t)ret) < 0)
         ret = OS_ERR_BAD_ADDRESS;
     kfree(tmp);
@@ -3868,6 +3891,14 @@ int sys_getdents(int fd, void __user *dirp, size_t count)
             entry->d_reclen != ret ||
             entry->d_reclen < sizeof(struct dirent) + 1) {
             error = OS_ERR_BAD_FORMAT;
+            break;
+        }
+        size_t name_room = (size_t)ret - sizeof(struct dirent);
+        size_t name_len = 0;
+        while (name_len < name_room && entry->d_name[name_len]) name_len++;
+        if (!name_len || name_len == name_room ||
+            !os_utf8_valid(entry->d_name, name_len)) {
+            error = OS_ERR_INVALID_ENCODING;
             break;
         }
         filled += (size_t)ret;
