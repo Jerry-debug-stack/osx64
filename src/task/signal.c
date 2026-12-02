@@ -328,8 +328,11 @@ static void signal_deliver(pcb_t *task, int signum, registers_t *regs,
         .interrupted = *regs,
     };
     save_signal_fpu(task, &user_frame);
-    *(uint64_t *)call_rsp = task->sig_restorer;
-    *(user_signal_frame_t *)frame_address = user_frame;
+    if (copy_to_user_nofault((void *)call_rsp, &task->sig_restorer,
+                             sizeof(task->sig_restorer)) < 0 ||
+        copy_to_user_nofault((void *)frame_address, &user_frame,
+                             sizeof(user_frame)) < 0)
+        sys_exit_signal(signum);
     regs->rip = handler;
     regs->rsp = call_rsp;
     regs->rdi = (uint64_t)signum;

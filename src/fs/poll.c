@@ -74,7 +74,8 @@ int sys_poll(os_pollfd_t *user_fds, uint32_t count, int timeout_ms)
         }
         if (ready_count || !timeout_ms ||
             (deadline != UINT64_MAX && hpet_time_ns() >= deadline)) {
-            if (count) memcpy(user_fds, fds, bytes);
+            if (count && copy_to_user(user_fds, fds, bytes) < 0)
+                return OS_ERR_BAD_ADDRESS;
             return ready_count;
         }
         wait_result_t result = irq_event_wait_until(&poll_event, &seen,

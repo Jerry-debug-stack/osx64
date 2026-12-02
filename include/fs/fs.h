@@ -168,7 +168,8 @@ typedef struct inode_operations {
 typedef struct file_operations {
     int     (*open)(struct inode *inode, struct file *file);
     int     (*release)(struct inode *inode, struct file *file);
-    ssize_t (*read)(struct file *file, char __user *buf,
+    /* Backend reads into a kernel buffer; sys_read copies to userspace. */
+    ssize_t (*read)(struct file *file, char *buf,
                     size_t len, int64_t *ppos);
     ssize_t (*write)(struct file *file, const char __user *buf,
                      size_t len, int64_t *ppos);

@@ -111,7 +111,7 @@ static int user_tty_getattr(int fd, termios_t *user)
         return OS_ERR_BAD_ADDRESS;
     termios_t settings;
     int result = sys_tty_getattr(fd, &settings);
-    if (!result) *user = settings;
+    if (!result) result = copy_to_user(user, &settings, sizeof(settings));
     return result;
 }
 
@@ -129,7 +129,7 @@ static int user_tty_getsize(int fd, tty_size_t *user)
         return OS_ERR_BAD_ADDRESS;
     tty_size_t size;
     int result = sys_tty_getsize(fd, &size);
-    if (!result) *user = size;
+    if (!result) result = copy_to_user(user, &size, sizeof(size));
     return result;
 }
 
@@ -225,10 +225,11 @@ static int user_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
     int ret = sys_get_cpu_time(&self_user, &self_sys, &child_user, &child_sys);
     if (ret < 0)
         return ret;
-    *self_user_ns = self_user;
-    *self_sys_ns = self_sys;
-    *child_user_ns = child_user;
-    *child_sys_ns = child_sys;
+    if (copy_to_user(self_user_ns, &self_user, sizeof(self_user)) < 0 ||
+        copy_to_user(self_sys_ns, &self_sys, sizeof(self_sys)) < 0 ||
+        copy_to_user(child_user_ns, &child_user, sizeof(child_user)) < 0 ||
+        copy_to_user(child_sys_ns, &child_sys, sizeof(child_sys)) < 0)
+        return OS_ERR_BAD_ADDRESS;
     return 0;
 }
 

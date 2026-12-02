@@ -727,7 +727,7 @@ static int ramfs_release(UNUSED inode_t *inode,UNUSED file_t *file) {
     return 0;
 }
 
-static ssize_t ramfs_read(file_t *file, char __user *buf, size_t len, loff_t *ppos) {
+static ssize_t ramfs_read(file_t *file, char *buf, size_t len, loff_t *ppos) {
     inode_t *inode = file->inode;
     if (!S_ISREG(inode->mode))
         return S_ISDIR(inode->mode) ? OS_ERR_IS_DIR : OS_ERR_INVALID;

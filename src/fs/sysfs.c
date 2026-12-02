@@ -104,7 +104,7 @@ static int sysfs_open(inode_t *inode, file_t *file)
            !(file->flags & (O_TRUNC | O_APPEND)) ? 0 : OS_ERR_READ_ONLY;
 }
 
-static ssize_t sysfs_read(file_t *file, char __user *buf, size_t count,
+static ssize_t sysfs_read(file_t *file, char *buf, size_t count,
                           int64_t *ppos)
 {
     if (!count)

@@ -1981,7 +1981,30 @@ ssize_t sys_read(int fd, char *buf, size_t count)
         return OS_ERR_TOO_LARGE;
     if (!user_buffer_accessible(current->cr3, buf, count, true))
         return OS_ERR_BAD_ADDRESS;
-    return vfs_read(file, buf, count);
+    if (!count)
+        return 0;
+    size_t window = count < 65536 ? count : 65536;
+    char *staging = kmalloc(window);
+    if (!staging)
+        return OS_ERR_NO_MEMORY;
+    size_t done = 0;
+    int error = 0;
+    while (done < count) {
+        size_t wanted = count - done < window ? count - done : window;
+        ssize_t got = vfs_read(file, staging, wanted);
+        if (got <= 0) {
+            error = (int)got;
+            break;
+        }
+        error = copy_to_user(buf + done, staging, (size_t)got);
+        if (error < 0)
+            break;
+        done += (size_t)got;
+        if ((size_t)got < wanted || vfs_stream_io(file))
+            break;
+    }
+    kfree(staging);
+    return done ? (ssize_t)done : error;
 }
 
 ssize_t kernel_write(int fd, const char *buf, size_t count)
@@ -2851,6 +2874,7 @@ static int sys_readlink_start(dentry_t *start, const char *path, char *buf,
                               size_t size)
 {
     dentry_t *dentry = NULL;
+    char *tmp = NULL;
     pcb_t *current = get_current();
     int lookup_result;
     int ret = OS_ERR_UNCLASSIFIED;
@@ -2883,21 +2907,19 @@ static int sys_readlink_start(dentry_t *start, const char *path, char *buf,
         ret = OS_ERR_UNSUPPORTED;
         goto out;
     }
-    char *tmp = NULL;
     ret = vfs_readlink_alloc(dentry->inode, &tmp);
     if (ret < 0)
         goto out;
     size_t length = strlen(tmp);
     if (length > size) length = size;
     ret = (int)length;
-    if (ret >= 0 && copy_to_user(buf, tmp, (uint32_t)ret) < 0)
-        ret = OS_ERR_BAD_ADDRESS;
-    kfree(tmp);
-
 out:
     if (dentry) dentry_put(dentry);
     if (start) dentry_put(start);
     read_unlock(&vfs_mgr.namespace_lock);
+    if (ret >= 0 && tmp && copy_to_user(buf, tmp, (size_t)ret) < 0)
+        ret = OS_ERR_BAD_ADDRESS;
+    if (tmp) kfree(tmp);
     return ret;
 }
 
@@ -2983,15 +3005,14 @@ static int sys_stat_start(dentry_t *start, const char *path, bool follow_final,
     }
     read_unlock(&inode->i_meta_lock);
 
-    if (copy_to_user(stat, &snapshot, sizeof(snapshot)) < 0)
-        ret = OS_ERR_BAD_ADDRESS;
-    else
-        ret = 0;
+    ret = 0;
 
 out:
     if (dentry) dentry_put(dentry);
     if (start) dentry_put(start);
     read_unlock(&vfs_mgr.namespace_lock);
+    if (ret == 0 && copy_to_user(stat, &snapshot, sizeof(snapshot)) < 0)
+        ret = OS_ERR_BAD_ADDRESS;
     return ret;
 }
 
@@ -4028,7 +4049,10 @@ int sys_fstat(int fd, stat_t *stat){
     pcb_t *current = get_current();
     if (!user_buffer_accessible(current->cr3, stat, sizeof(*stat), true))
         return OS_ERR_BAD_ADDRESS;
-    return kernel_fstat(fd, stat);
+    stat_t snapshot;
+    int ret = kernel_fstat(fd, &snapshot);
+    if (ret < 0) return ret;
+    return copy_to_user(stat, &snapshot, sizeof(snapshot));
 }
 
 static int inode_set_times(inode_t *inode, const k_timespec_t *times)

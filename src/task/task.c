@@ -716,12 +716,13 @@ static int waitpid_impl(int pid, int *status, bool nonblock, bool posix_status)
                     list_del_init(&child->child_list_item);
                     spin_unlock(&now_pcb->childs.lock);
                     io_set_intr(intr);
-                    if (status)
-                        *status = posix_status ?
-                            (termination_signal ? termination_signal :
-                             ((exit_code & 0xff) << 8)) : exit_code;
+                    int user_status = posix_status ?
+                        (termination_signal ? termination_signal :
+                         ((exit_code & 0xff) << 8)) : exit_code;
+                    int copy_error = status ?
+                        copy_to_user(status, &user_status, sizeof(user_status)) : 0;
                     free_task(child);
-                    return child_pid;
+                    return copy_error < 0 ? copy_error : child_pid;
                 }
             }
         }

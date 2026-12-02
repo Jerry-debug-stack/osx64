@@ -54,7 +54,7 @@ static pipe_t *pipe_state(inode_t *inode)
                               (pipe_t *)inode->private_data;
 }
 
-ssize_t pipe_read(struct file *file, char __user *buf, size_t len, UNUSED int64_t *ppos)
+ssize_t pipe_read(struct file *file, char *buf, size_t len, UNUSED int64_t *ppos)
 {
     pipe_t *pipe = pipe_state(file->inode);
     size_t count = 0;
@@ -408,9 +408,12 @@ int sys_pipe(int pipe_buf[2]){
     current->fds[b].file = file2;
     current->fds[b].flags = 0;
 
-    pipe_buf[0] = a;
-    pipe_buf[1] = b;
-    return 0;
+    int pair[2] = {a, b};
+    if (copy_to_user(pipe_buf, pair, sizeof(pair)) == 0)
+        return 0;
+    (void)sys_close(b);
+    (void)sys_close(a);
+    return OS_ERR_BAD_ADDRESS;
 out_file1:
     kfree(file1);
 out_inode:

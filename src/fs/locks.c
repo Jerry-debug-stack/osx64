@@ -1,4 +1,5 @@
 #include "fs/locks.h"
+#include "const.h"
 #include "fs/fcntl.h"
 #include "task.h"
 #include "mm/mm.h"
@@ -408,8 +409,7 @@ int fcntl_lock_do(struct file *file, int command, uintptr_t user,
         }
         fill_user_flock(&request, conflict);
         spin_unlock(&lock_wq.lock);
-        memcpy((void *)user, &request, sizeof(request));
-        return 0;
+        return copy_to_user((void *)user, &request, sizeof(request));
     }
 
     bool unlock = request.l_type == F_UNLCK;

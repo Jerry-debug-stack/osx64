@@ -1,6 +1,7 @@
 #ifndef OS_CONST_H
 #define OS_CONST_H
 #include <stdint.h>
+#include <stddef.h>
 #include "user_layout.h"
 #include "usyscall_nr.h"
 
@@ -17,7 +18,9 @@
 #define easy_phy2linear(addr) (void*)((uint64_t)(addr) + VIRTUAL_ADDR_0)
 #define easy_linear2phy(addr) (void*)((uint64_t)(addr) - VIRTUAL_ADDR_0)
 uint64_t mem_linear2phy_get(uint64_t addr,uint64_t cr3);
-int copy_to_user(void *dest,void *source,uint32_t length);
+int copy_to_user(void *dest, const void *source, size_t length);
+/* Return-to-user paths with interrupts disabled must never sleep. */
+int copy_to_user_nofault(void *dest, const void *source, size_t length);
 int put_user(char num,char *buf);
 
 #define halt()                           \

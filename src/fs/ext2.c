@@ -26,7 +26,7 @@ static int ext2_mknod(struct inode *dir, struct dentry *dentry, int mode,
 static ssize_t ext2_readlink(struct inode *inode, char *buf, size_t size);
 static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct inode *new_dir, const char *new_name);
 
-static ssize_t ext2_read(struct file *file, char __user *buf, size_t len, loff_t *ppos);
+static ssize_t ext2_read(struct file *file, char *buf, size_t len, loff_t *ppos);
 static ssize_t ext2_write(struct file *file, const char __user *buf, size_t len, loff_t *ppos);
 static int ext2_open(UNUSED struct inode *inode,UNUSED struct file *file);
 static int ext2_readdir(struct file *file, struct dirent *dirp, unsigned int count);
@@ -1548,7 +1548,7 @@ static int ext2_rename(struct inode *old_dir, struct dentry *old_dentry,struct i
 }
 
 
-static ssize_t ext2_read_single(struct file *file, char __user *buf,
+static ssize_t ext2_read_single(struct file *file, char *buf,
                                 size_t len, loff_t *ppos)
 {
     inode_t *inode = file->inode;
@@ -1605,15 +1605,9 @@ static ssize_t ext2_read_single(struct file *file, char __user *buf,
             }
         }
 
-        // 将数据复制到用户缓冲区
-        int copied = copy_to_user(buf, block_buf + offset, to_read);
+        memcpy(buf, block_buf + offset, to_read);
 
         kfree(block_buf);
-        if (copied != 0) {
-            if (ret == 0)
-                ret = OS_ERR_BAD_ADDRESS;
-            break;
-        }
 
         buf += to_read;
         pos += to_read;
@@ -1627,7 +1621,7 @@ static ssize_t ext2_read_single(struct file *file, char __user *buf,
 
 /* Map one bounded read window before issuing any data I/O. Within the window,
  * adjacent physical blocks can share a partition read and an AHCI command. */
-static ssize_t ext2_read(struct file *file, char __user *buf, size_t len,
+static ssize_t ext2_read(struct file *file, char *buf, size_t len,
                          loff_t *ppos)
 {
     inode_t *inode = file->inode;
@@ -1712,10 +1706,7 @@ static ssize_t ext2_read(struct file *file, char __user *buf, size_t len,
             if (!ret) ret = OS_ERR_IO;
             break;
         }
-        if (copy_to_user(buf, data + offset, take) != 0) {
-            if (!ret) ret = OS_ERR_BAD_ADDRESS;
-            break;
-        }
+        memcpy(buf, data + offset, take);
         pos += take;
         buf += take;
         remaining -= take;

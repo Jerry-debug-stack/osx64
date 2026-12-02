@@ -6,6 +6,8 @@
 #include "mm/mmap.h"
 #include "mm/page_pool.h"
 #include "task.h"
+#include "lib/string.h"
+#include "uerror.h"
 
 /* 1: mapped user page, 0: absent page, -1: forbidden mapping. */
 static int user_page_state(uint64_t page, uint64_t cr3, bool writable)
@@ -55,6 +57,37 @@ bool user_buffer_accessible(uint64_t cr3, const void *buffer,
         if (page == last)
             return true;
     }
+}
+
+int copy_to_user_nofault(void *dest, const void *source, size_t length)
+{
+    if (!user_buffer_accessible(get_current()->cr3, dest, length, true))
+        return OS_ERR_BAD_ADDRESS;
+    if (length) {
+        uint64_t first = (uint64_t)dest & ~0xfffULL;
+        uint64_t last = ((uint64_t)dest + length - 1) & ~0xfffULL;
+        for (uint64_t page = first; ; page += 4096) {
+            if (user_page_state(page, get_current()->cr3, true) != 1)
+                return OS_ERR_AGAIN;
+            if (page == last) break;
+        }
+    }
+    memcpy(dest, source, length);
+    return 0;
+}
+
+int copy_to_user(void *dest, const void *source, size_t length)
+{
+    /* The shared-file page write gate will be entered here. */
+    if (!user_buffer_accessible(get_current()->cr3, dest, length, true))
+        return OS_ERR_BAD_ADDRESS;
+    memcpy(dest, source, length);
+    return 0;
+}
+
+int put_user(char value, char *buf)
+{
+    return copy_to_user(buf, &value, 1);
 }
 
 bool user_cstring_accessible(uint64_t cr3, const char *string,

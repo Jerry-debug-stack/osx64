@@ -896,8 +896,7 @@ int net_if_get(uint32_t ifindex, net_if_info_t *user_info)
         };
     info.config.dns = iface->primary.dns;
     spin_unlock(&state_lock);
-    *user_info = info;
-    return 0;
+    return copy_to_user(user_info, &info, sizeof(info));
 }
 
 int net_if_replace(uint32_t ifindex, const net_if_config_t *user_config)
@@ -1016,8 +1015,7 @@ int net_route_query(uint32_t destination, uint32_t local_address,
     route_choice_t choice;
     if (route_lookup(destination, local_address, 0, &choice))
         return OS_ERR_NET_UNREACH;
-    *user_result = choice.route;
-    return 0;
+    return copy_to_user(user_result, &choice.route, sizeof(choice.route));
 }
 
 int net_configure(uint32_t ip, uint32_t mask, uint32_t gateway)
@@ -1069,8 +1067,7 @@ int net_get_info(net_interface_info_t *user_info)
     }
     memcpy(info.mac, active_device->mac, sizeof(info.mac));
     info.link_up = active_device->link_up(active_device->context) != 0;
-    *user_info = info;
-    return 0;
+    return copy_to_user(user_info, &info, sizeof(info));
 }
 
 int net_set_config(const net_ipv4_config_t *user_config)
@@ -3484,14 +3481,15 @@ int net_udp_path_mtu(uint32_t destination)
     return mtu;
 }
 
-static int udp_recvfrom_peer(int fd, udp_peer_t *user_peer, void *user_data,
-                             size_t capacity, uint32_t timeout_ms)
+static int udp_recvfrom_peer(int fd, udp_peer_t *peer_out, void *data,
+                             size_t capacity, uint32_t timeout_ms,
+                             bool user_data)
 {
     udp_socket_t *sock = udp_fd_socket(fd);
     pcb_t *task = get_current();
     if (!sock) return OS_ERR_BAD_FD;
     if (capacity > UDP_RECV_MAX) return OS_ERR_TOO_LARGE;
-    if (!user_buffer_accessible(task->cr3, user_data, capacity, true))
+    if (user_data && !user_buffer_accessible(task->cr3, data, capacity, true))
         return OS_ERR_BAD_ADDRESS;
     uint64_t started = hpet_counter_now();
     uint64_t deadline_ns = timeout_ms == NET_TIMEOUT_INFINITE ? UINT64_MAX :
@@ -3526,14 +3524,16 @@ static int udp_recvfrom_peer(int fd, udp_peer_t *user_peer, void *user_data,
             if ((size_t)received > capacity) {
                 /* The data is discarded, but callers still need the peer
                  * to decide whether this was their expected datagram. */
-                *user_peer = packet->source;
+                *peer_out = packet->source;
                 if (atomic_dec_and_test(&packet->refs)) kfree(packet);
                 return NET_UDP_ERR_TRUNCATED;
             }
-            memcpy(user_data, packet->data, received);
-            *user_peer = packet->source;
+            int copied = user_data ?
+                copy_to_user(data, packet->data, received) :
+                (memcpy(data, packet->data, received), 0);
+            *peer_out = packet->source;
             if (atomic_dec_and_test(&packet->refs)) kfree(packet);
-            return received;
+            return copied < 0 ? copied : received;
         }
         if (icmp_error) return NET_ERR_ICMP;
         if (signal_pending_unblocked(get_current()))
@@ -3560,7 +3560,14 @@ int net_udp_recvfrom(int fd, udp_peer_t *user_peer, void *user_data,
     if (!user_buffer_accessible(get_current()->cr3, user_peer,
                                 sizeof(*user_peer), true))
         return OS_ERR_BAD_ADDRESS;
-    return udp_recvfrom_peer(fd, user_peer, user_data, capacity, timeout_ms);
+    udp_peer_t peer;
+    int result = udp_recvfrom_peer(fd, &peer, user_data, capacity,
+                                   timeout_ms, true);
+    if (result >= 0 || result == NET_UDP_ERR_TRUNCATED) {
+        int copied = copy_to_user(user_peer, &peer, sizeof(peer));
+        if (copied < 0) return copied;
+    }
+    return result;
 }
 
 static file_operations_t tcp_file_ops;
@@ -3712,10 +3719,15 @@ static unsigned tcp_poll(struct file *file)
 }
 
 static int socket_file_fd(file_t *file);
+static int socket_recvfrom_buffer(int fd, void *data, size_t size, int flags,
+                                  os_sockaddr_in_t *address, uint32_t *length,
+                                  bool user_data);
+
 static ssize_t tcp_file_read(file_t *file, char *buf, size_t len,
                              UNUSED int64_t *pos)
 {
-    return net_socket_recvfrom(socket_file_fd(file), buf, len, 0, NULL, NULL);
+    return socket_recvfrom_buffer(socket_file_fd(file), buf, len, 0,
+                                  NULL, NULL, false);
 }
 
 static ssize_t tcp_file_write(file_t *file, const char *buf, size_t len,
@@ -3845,7 +3857,7 @@ int net_tcp_listen(uint16_t port)
     return net_tcp_listen_bound(port, 0);
 }
 
-static int tcp_accept_peer(int listen_fd, udp_peer_t *user_peer,
+static int tcp_accept_peer(int listen_fd, udp_peer_t *peer_out,
                            uint32_t timeout_ms)
 {
     pcb_t *task = get_current();
@@ -3944,7 +3956,7 @@ static int tcp_accept_peer(int listen_fd, udp_peer_t *user_peer,
     mutex_init(&file->lock);
     task->fds[fd].file = file;
     task->fds[fd].flags = 0;
-    *user_peer = peer;
+    *peer_out = peer;
     return fd;
 }
 
@@ -3953,7 +3965,15 @@ int net_tcp_accept(int listen_fd, udp_peer_t *user_peer, uint32_t timeout_ms)
     if (!user_buffer_accessible(get_current()->cr3, user_peer,
                                 sizeof(*user_peer), true))
         return OS_ERR_BAD_ADDRESS;
-    return tcp_accept_peer(listen_fd, user_peer, timeout_ms);
+    udp_peer_t peer;
+    int fd = tcp_accept_peer(listen_fd, &peer, timeout_ms);
+    if (fd < 0) return fd;
+    int copied = copy_to_user(user_peer, &peer, sizeof(peer));
+    if (copied < 0) {
+        (void)sys_close(fd);
+        return copied;
+    }
+    return fd;
 }
 
 int net_tcp_set_failure_timeout(int fd, uint32_t timeout_ms)
@@ -4023,8 +4043,7 @@ int net_tcp_get_status(int fd, net_tcp_status_t *user_status)
         status.unsent_bytes = sock->tx.length - sock->tx.sent;
     }
     spin_unlock(&tcp_lock);
-    *user_status = status;
-    return 0;
+    return copy_to_user(user_status, &status, sizeof(status));
 }
 
 static int tcp_connect_peer(udp_peer_t peer, uint32_t local_address,
@@ -4743,15 +4762,16 @@ int net_tcp_send_urgent(int fd, const void *data, size_t length,
     return tcp_send_internal(fd, data, length, timeout_ms, true);
 }
 
-int net_tcp_recv(int fd, void *user_data, size_t capacity,
-                 uint32_t timeout_ms)
+static int tcp_recv_buffer(int fd, void *data_out, size_t capacity,
+                           uint32_t timeout_ms, bool user_data)
 {
     tcp_socket_t *sock = tcp_fd_socket(fd);
     if (!sock) return OS_ERR_BAD_FD;
     if (!capacity) return OS_ERR_INVALID;
     if (capacity > TCP_RECV_MAX) return OS_ERR_TOO_LARGE;
-    if (!user_buffer_accessible(get_current()->cr3, user_data,
-                                capacity, true)) return OS_ERR_BAD_ADDRESS;
+    if (user_data && !user_buffer_accessible(get_current()->cr3, data_out,
+                                              capacity, true))
+        return OS_ERR_BAD_ADDRESS;
     uint64_t started = hpet_counter_now();
     uint64_t seen = tcp_event_ready ? irq_event_sequence(&tcp_event) : 0;
     uint8_t data[TCP_RECV_MAX], ack[14 + 20 + 60];
@@ -4794,7 +4814,15 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         spin_unlock(&tcp_lock);
         if (ack_bytes)
             send_control_frame(ack, ack_bytes, sock->generation);
-        if (count) { memcpy(user_data, data, count); return count; }
+        if (count) {
+            if (user_data) {
+                int copied = copy_to_user(data_out, data, count);
+                if (copied < 0) return copied;
+            } else {
+                memcpy(data_out, data, count);
+            }
+            return count;
+        }
         if (eof) return 0;
         if (dead) return closed_error;
         net_device_t *device = device_from_generation(sock->generation);
@@ -4813,6 +4841,12 @@ int net_tcp_recv(int fd, void *user_data, size_t capacity,
         if (wr == WAIT_INTERRUPTED)
             return NET_ERR_INTERRUPTED;
     }
+}
+
+int net_tcp_recv(int fd, void *user_data, size_t capacity,
+                 uint32_t timeout_ms)
+{
+    return tcp_recv_buffer(fd, user_data, capacity, timeout_ms, true);
 }
 
 static int tcp_shutdown_write_sock(tcp_socket_t *sock,
@@ -5369,8 +5403,8 @@ int net_get_error(int fd, net_icmp_error_t *user_error)
         return OS_ERR_BAD_ADDRESS;
     if (fd == -1) {
         if (!task->last_connect_error_valid) return 0;
-        *user_error = task->last_connect_error;
-        return 1;
+        return copy_to_user(user_error, &task->last_connect_error,
+                            sizeof(*user_error)) < 0 ? OS_ERR_BAD_ADDRESS : 1;
     }
     if (fd < 0 || fd >= NR_OPEN_DEFAULT || !task->fds[fd].file)
         return OS_ERR_BAD_FD;
@@ -5392,8 +5426,8 @@ int net_get_error(int fd, net_icmp_error_t *user_error)
         return OS_ERR_INVALID;
     }
     if (!valid) return 0;
-    *user_error = error;
-    return 1;
+    return copy_to_user(user_error, &error, sizeof(error)) < 0 ?
+           OS_ERR_BAD_ADDRESS : 1;
 }
 
 static posix_socket_t *socket_context(int fd)
@@ -5438,8 +5472,11 @@ static int socket_output_address(os_sockaddr_in_t *user, uint32_t *user_length,
         return OS_ERR_BAD_ADDRESS;
     os_sockaddr_in_t address;
     socket_address(&address, ip, port);
-    if (copy) memcpy(user, &address, copy);
-    *user_length = sizeof(address);
+    if (copy && copy_to_user(user, &address, copy) < 0)
+        return OS_ERR_BAD_ADDRESS;
+    uint32_t actual = sizeof(address);
+    if (copy_to_user(user_length, &actual, sizeof(actual)) < 0)
+        return OS_ERR_BAD_ADDRESS;
     return 0;
 }
 
@@ -5504,7 +5541,7 @@ static ssize_t socket_read(file_t *file, char *buf, size_t len,
 {
     int fd = socket_file_fd(file);
     if (fd < 0) return OS_ERR_BAD_FD;
-    return net_socket_recvfrom(fd, buf, len, 0, NULL, NULL);
+    return socket_recvfrom_buffer(fd, buf, len, 0, NULL, NULL, false);
 }
 
 static ssize_t socket_write(file_t *file, const char *buf, size_t len,
@@ -5727,7 +5764,10 @@ int net_socket_accept(int fd, os_sockaddr_in_t *address, uint32_t *length)
     child->native = accepted_file->private_data;
     accepted_file->private_data = child;
     accepted_file->file_ops = &posix_socket_ops;
-    if (length) (void)socket_output_address(address, length, peer.ip, peer.port);
+    if (length && socket_output_address(address, length, peer.ip, peer.port) < 0) {
+        (void)sys_close(result);
+        return OS_ERR_BAD_ADDRESS;
+    }
     return result;
 }
 
@@ -5767,8 +5807,9 @@ int net_socket_sendto(int fd, const void *data, size_t size, int flags,
     return result == OS_ERR_TIMEOUT ? OS_ERR_AGAIN : result;
 }
 
-int net_socket_recvfrom(int fd, void *data, size_t size, int flags,
-                        os_sockaddr_in_t *address, uint32_t *length)
+static int socket_recvfrom_buffer(int fd, void *data, size_t size, int flags,
+                                  os_sockaddr_in_t *address, uint32_t *length,
+                                  bool user_data)
 {
     if (flags || (address == NULL) != (length == NULL))
         return OS_ERR_INVALID;
@@ -5790,7 +5831,7 @@ int net_socket_recvfrom(int fd, void *data, size_t size, int flags,
         if (!timeout) timeout = NET_TIMEOUT_INFINITE;
         if (file->flags & O_NONBLOCK) timeout = 0;
         if (size > TCP_RECV_MAX) size = TCP_RECV_MAX;
-        int result = net_tcp_recv(fd, data, size, timeout);
+        int result = tcp_recv_buffer(fd, data, size, timeout, user_data);
         if (result == OS_ERR_TIMEOUT) return OS_ERR_AGAIN;
         if (result >= 0 && length)
             (void)net_socket_name(fd, address, length, 1);
@@ -5806,7 +5847,7 @@ int net_socket_recvfrom(int fd, void *data, size_t size, int flags,
     udp_peer_t peer;
     uint64_t started = hpet_counter_now();
     for (;;) {
-        result = udp_recvfrom_peer(fd, &peer, data, size, timeout);
+        result = udp_recvfrom_peer(fd, &peer, data, size, timeout, user_data);
         if (result < 0) break;
         if (!socket->peer.port ||
             (peer.ip == socket->peer.ip && peer.port == socket->peer.port))
@@ -5821,6 +5862,12 @@ int net_socket_recvfrom(int fd, void *data, size_t size, int flags,
     if (result >= 0 && length)
         (void)socket_output_address(address, length, peer.ip, peer.port);
     return result;
+}
+
+int net_socket_recvfrom(int fd, void *data, size_t size, int flags,
+                        os_sockaddr_in_t *address, uint32_t *length)
+{
+    return socket_recvfrom_buffer(fd, data, size, flags, address, length, true);
 }
 
 int net_socket_shutdown(int fd, int how)
@@ -5925,8 +5972,10 @@ int net_socket_option(int fd, int level, int option, void *value,
                                  (os_timeval_t){0, 0} :
                                  (os_timeval_t){ms / 1000U,
                                                  (ms % 1000U) * 1000U};
-            memcpy(value, &out, sizeof(out));
-            *length = sizeof(out);
+            uint32_t actual = sizeof(out);
+            if (copy_to_user(value, &out, sizeof(out)) < 0 ||
+                copy_to_user(length, &actual, sizeof(actual)) < 0)
+                return OS_ERR_BAD_ADDRESS;
         }
         return 0;
     }
@@ -5957,8 +6006,10 @@ int net_socket_option(int fd, int level, int option, void *value,
         } else number = tcp ? tcp->no_delay : socket->nodelay;
     } else return OS_ERR_UNSUPPORTED;
     if (!set) {
-        *(int *)value = number;
-        *length = sizeof(int);
+        uint32_t actual = sizeof(number);
+        if (copy_to_user(value, &number, sizeof(number)) < 0 ||
+            copy_to_user(length, &actual, sizeof(actual)) < 0)
+            return OS_ERR_BAD_ADDRESS;
     }
     return 0;
 }

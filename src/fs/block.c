@@ -36,7 +36,7 @@ static uint64_t block_file_bytes(block_device_t *dev)
     return dev->total_blocks * dev->block_size;
 }
 
-static ssize_t block_file_read(struct file *file, char __user *buf,
+static ssize_t block_file_read(struct file *file, char *buf,
                                size_t len, int64_t *ppos)
 {
     if (!ppos || *ppos < 0 || len > UINT32_MAX ||
