@@ -1030,9 +1030,8 @@ int mbr_scan(block_device_t* disk,bool locked)
     memcpy(entries, mbr->entry, sizeof(entries));
     for (int i = 0; i < MBR_PART_COUNT; i++) {
         if (entries[i].type == GPT_PROTECTIVE_TYPE) {
-            wb_printf("[  MBR  ] GPT detected — not supported\n");
-            failure = OS_ERR_UNSUPPORTED;
-            goto invalid;
+            kfree(buffer);
+            return gpt_scan(disk, locked);
         }
     }
     /* Partition registration publishes devfs nodes as it scans. Keep VFS

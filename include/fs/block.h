@@ -75,6 +75,9 @@ typedef struct partition
     uint64_t sector_count;
     uint8_t bootable;
     uint8_t part_type;
+    uint8_t gpt;
+    uint8_t type_guid[16];
+    uint8_t unique_guid[16];
     char *uuid;
     struct super_block *mounted_sb;
 } partition_t;
@@ -121,6 +124,7 @@ int block_flush_all(void);
  * Old open or mounted nodes keep their objects alive until final inode put. */
 int block_disk_unpublish(block_device_t *disk);
 int mbr_scan(block_device_t* disk,bool locked);
+int gpt_scan(block_device_t *disk, bool locked);
 
 #define MBR_SIGNATURE 0xAA55
 #define MBR_PART_COUNT 4
