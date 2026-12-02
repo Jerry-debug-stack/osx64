@@ -800,6 +800,89 @@ int vfs_mount(partition_t *part, const char *target_path, int fstype){
     return ret;
 }
 
+/* Boot runs before user tasks receive a root/cwd reference.  All mountpoint
+ * lookups and the root swap are serialized with normal namespace operations.
+ * The lookup references to new mountpoints become the mounts' references. */
+int vfs_promote_system_root(void)
+{
+    static const char *old_paths[] = { "/dev", "/sys" };
+    static const char *new_paths[] = { "/persist/dev", "/persist/sys" };
+    dentry_t *old_root = NULL, *system_root = NULL;
+    dentry_t *old_points[2] = { NULL, NULL };
+    dentry_t *new_points[2] = { NULL, NULL };
+    super_block_t *mounted[2] = { NULL, NULL };
+    int status = OS_ERR_BAD_FORMAT;
+
+    write_lock(&vfs_mgr.mount_lock);
+    write_lock(&vfs_mgr.namespace_lock);
+    old_root = vfs_mgr.root;
+    system_root = vfs_lookup_result_locked(NULL, "/persist", &status);
+    if (!system_root || !system_root->in_mnt ||
+        system_root != system_root->in_mnt->root ||
+        !system_root->in_mnt->part ||
+        !system_root->in_mnt->mountpoint ||
+        system_root->in_mnt->mountpoint->in_mnt != old_root->in_mnt) {
+        status = OS_ERR_BAD_FORMAT;
+        goto out;
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        old_points[i] = vfs_lookup_result_locked(NULL, old_paths[i], &status);
+        if (!old_points[i] || !old_points[i]->in_mnt ||
+            old_points[i] != old_points[i]->in_mnt->root ||
+            !old_points[i]->in_mnt->mountpoint ||
+            old_points[i]->in_mnt->mountpoint->in_mnt != old_root->in_mnt) {
+            status = OS_ERR_BAD_FORMAT;
+            goto out;
+        }
+        mounted[i] = old_points[i]->in_mnt;
+        new_points[i] = vfs_lookup_result_locked(NULL, new_paths[i], &status);
+        if (!new_points[i] || !new_points[i]->in_mnt ||
+            new_points[i]->in_mnt != system_root->in_mnt ||
+            !S_ISDIR(new_points[i]->inode->mode) ||
+            (new_points[i]->flags & DENTRY_FLAG_MOUNTPOINT) ||
+            !list_empty(&new_points[i]->child_list)) {
+            status = OS_ERR_BAD_FORMAT;
+            goto out;
+        }
+    }
+
+    /* The SYSTEM root ceases to be a child mount of the temporary RAMFS. */
+    super_block_t *system_sb = system_root->in_mnt;
+    dentry_t *system_mp = system_sb->mountpoint;
+    system_mp->flags &= ~DENTRY_FLAG_MOUNTPOINT;
+    system_mp->mounted_here = NULL;
+    system_sb->mountpoint = NULL;
+    sb_put(system_mp->inode->sb);
+    dentry_put(system_mp);
+
+    for (unsigned i = 0; i < 2; i++) {
+        dentry_t *old_mp = mounted[i]->mountpoint;
+        old_mp->flags &= ~DENTRY_FLAG_MOUNTPOINT;
+        old_mp->mounted_here = NULL;
+        sb_put(old_mp->inode->sb);
+        mounted[i]->mountpoint = new_points[i];
+        new_points[i]->flags |= DENTRY_FLAG_MOUNTPOINT;
+        new_points[i]->mounted_here = mounted[i];
+        sb_get(system_sb);
+        new_points[i] = NULL; /* mount now owns this lookup reference */
+        dentry_put(old_mp);
+    }
+
+    getin_cwd(system_root);
+    vfs_mgr.root = system_root;
+    status = 0;
+out:
+    for (unsigned i = 0; i < 2; i++) {
+        if (old_points[i]) dentry_put(old_points[i]);
+        if (new_points[i]) dentry_put(new_points[i]);
+    }
+    if (system_root) dentry_put(system_root);
+    write_unlock(&vfs_mgr.namespace_lock);
+    write_unlock(&vfs_mgr.mount_lock);
+    if (status == 0) exit_cwd(old_root);
+    return status;
+}
+
 int sys_mount(const char *dev_path,const char *to_path){
     if (!dev_path || !to_path)
         return OS_ERR_INVALID;
@@ -862,6 +945,10 @@ int sys_umount(const char *target_path)
     // 如果得到的 dentry 是被挂载文件系统的根，则通过它找到真正的挂载点
     if (mountpoint->in_mnt && mountpoint == mountpoint->in_mnt->root) {
         dentry_t *real_mountpoint = mountpoint->in_mnt->mountpoint;
+        if (!real_mountpoint) {
+            ret = OS_ERR_BUSY; /* The filesystem mounted as / has no parent. */
+            goto out_put_mountpoint;
+        }
         dentry_get(real_mountpoint);
         dentry_put(mountpoint);
         mountpoint = real_mountpoint;
@@ -2884,8 +2971,8 @@ int sys_symlinkat(const char *target, int newdirfd, const char *link_path)
     return ret;
 }
 
-static int sys_readlink_start(dentry_t *start, const char *path, char *buf,
-                              size_t size)
+static int readlink_start(dentry_t *start, const char *path, char *buf,
+                          size_t size, bool user_buffer)
 {
     dentry_t *dentry = NULL;
     char *tmp = NULL;
@@ -2931,15 +3018,26 @@ out:
     if (dentry) dentry_put(dentry);
     if (start) dentry_put(start);
     read_unlock(&vfs_mgr.namespace_lock);
-    if (ret >= 0 && tmp && copy_to_user(buf, tmp, (size_t)ret) < 0)
-        ret = OS_ERR_BAD_ADDRESS;
+    if (ret >= 0 && tmp) {
+        if (user_buffer) {
+            if (copy_to_user(buf, tmp, (size_t)ret) < 0)
+                ret = OS_ERR_BAD_ADDRESS;
+        } else {
+            memcpy(buf, tmp, (size_t)ret);
+        }
+    }
     if (tmp) kfree(tmp);
     return ret;
 }
 
 int sys_readlink(const char *path, char *buf, size_t size)
 {
-    return sys_readlink_start(NULL, path, buf, size);
+    return readlink_start(NULL, path, buf, size, true);
+}
+
+int kernel_readlink(const char *path, char *buf, size_t size)
+{
+    return readlink_start(NULL, path, buf, size, false);
 }
 
 int sys_readlinkat(int dirfd, const char *path, char *buf, size_t size)
@@ -2948,7 +3046,7 @@ int sys_readlinkat(int dirfd, const char *path, char *buf, size_t size)
     int error;
     if (vfs_start_from_fd(dirfd, path, &start, &error) < 0)
         return error;
-    int ret = sys_readlink_start(start, path, buf, size);
+    int ret = readlink_start(start, path, buf, size, true);
     if (start) dentry_put(start);
     return ret;
 }

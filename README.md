@@ -30,17 +30,16 @@ MBR盘,两个分区
 ### 运行时映射
 | 路径 | 来源与用途 |
 | --- | --- |
-| `/` | RAMFS；启动时建立 |
-| `/persist` | SYSTEM 分区挂载点；内部存放 `/persist/os/<版本>` |
-| `/run/os` | 当前用户程序版本；磁盘启动时链接到 `/persist/os/<版本>`，PXE 用户包启动时是 RAMFS |
+| `/` | SYSTEM 分区；早期 RAMFS 只在切换根前使用 |
+| `/run/os` | 当前用户程序版本；磁盘启动时链接到 `/os/<版本>`，PXE 用户包启动时是 RAMFS |
 | `/bin`、`/usr/bin` | 指向 `/run/os/bin`，用户程序的稳定执行路径 |
-| `/etc`、`/var` | 分别指向 `/persist/etc`、`/persist/var`；本机配置与日志跨版本保留 |
-| `/root` | 指向 `/persist/home/root`；root 的家目录 |
-| `/opt`、`/usr/local` | 分别指向 `/persist/opt`、`/persist/local`；可选工具包与本机安装的入口 |
+| `/etc`、`/var` | SYSTEM 上的持久目录；本机配置与日志跨版本保留 |
+| `/root` | 指向 `/home/root`；root 的家目录 |
+| `/opt`、`/usr/local` | `/opt` 在 SYSTEM 上，`/usr/local` 指向 `/local` |
 | `/usr/include` | 指向可选 SDK 的 `/opt/osx64-sdk/current/sysroot/usr/include` |
 | `/boot` | BOOT 分区挂载点；GRUB 运行文件、`boot.cfg` 和版本内核 |
 
-用户程序按包构建，镜像内的版本目录为 `/persist/os/<版本>/bin`，运行时通过 `/run/os` 选择版本(通过symlink指向)；公开的命令路径是 `/bin` 和 `/usr/bin`。
+用户程序按包构建，镜像内的版本目录为 `/os/<版本>/bin`，运行时通过 `/run/os` 选择版本；公开的命令路径是 `/bin` 和 `/usr/bin`。
 
 ## 构建与运行
 

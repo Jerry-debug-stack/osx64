@@ -60,7 +60,7 @@ def main():
             "--image", str(image), "--accel", "kvm", "--cpu", "host",
             "--timeout", "90", "--char-delay", "0.003",
             "--out-dir", str(work / "qemu"),
-            "--step", "@prompt::unicode_preflight /persist /boot",
+            "--step", "@prompt::unicode_preflight / /boot",
             "--step", "unicode preflight: clean::",
             "--step", "@prompt::unicode_probe create",
             "--step", "UNICODE_CREATE_PASS::",

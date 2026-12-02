@@ -2,8 +2,8 @@
 
 BOOT、SYSTEM 和运行时路径的完整对应关系见 [磁盘布局](../../docs/install/disk-layout.md)。
 
-`osctl` 使用 newlib 构建。SYSTEM 挂载在 `/persist`，磁盘用户程序位于
-`/persist/os/fallback` 或 `/persist/os/vXXXXXXXX`，当前运行版本由 `/run/os` 链接指向。BOOT 挂载在
+`osctl` 使用 newlib 构建。SYSTEM 是根文件系统 `/`，磁盘用户程序位于
+`/os/fallback` 或 `/os/vXXXXXXXX`，当前运行版本由 `/run/os` 链接指向。BOOT 挂载在
 `/boot`，匹配的内核位于 `/boot/kernels/<ID>/kernel.elf`；
 `/boot/boot.cfg` 的 `set os_release=<ID>` 决定下次磁盘启动选择。
 GRUB 菜单另有独立的 fallback 项。`user=module` 时 `/run/os` 是内存用户包。

@@ -32,8 +32,8 @@ static int has_program(const char *root, const char *name)
     return ready;
 }
 
-/* The RAM root holds stable public names.  The selected release and the
- * persistent machine data remain on separate backing filesystems. */
+/* Public names live on SYSTEM.  Reboot must accept links created on an
+ * earlier boot, while refusing a conflicting persistent entry. */
 static void require_dir(const char *path)
 {
     int fd = sys_open(path, O_RDONLY | O_DIRECTORY, 0);
@@ -51,26 +51,30 @@ static void require_link(const char *target, const char *link_path)
 {
     if (sys_symlink(target, link_path) == 0)
         return;
+    char actual[128];
+    size_t length = strlen(target);
+    int n = kernel_readlink(link_path, actual, sizeof(actual));
+    if (n == (int)length && memcmp(actual, target, length) == 0)
+        return;
     wb_printf("[ PANIC ] cannot link %s to %s\n", link_path, target);
     halt();
 }
 
 void boot_public_paths_init(void)
 {
-    require_dir("/persist/etc");
-    require_dir("/persist/var");
-    require_dir("/persist/home");
-    require_dir("/persist/home/root");
-    require_dir("/persist/opt");
-    require_dir("/persist/local");
-    require_dir("/persist/local/bin");
-    require_dir("/persist/local/lib");
+    require_dir("/etc");
+    require_dir("/var");
+    require_dir("/home");
+    require_dir("/home/root");
+    require_dir("/opt");
+    require_dir("/local");
+    require_dir("/local/bin");
+    require_dir("/local/lib");
+    require_dir("/usr");
+    require_dir("/usr/lib");
 
-    require_link("/persist/etc", "/etc");
-    require_link("/persist/var", "/var");
-    require_link("/persist/home/root", "/root");
-    require_link("/persist/opt", "/opt");
-    require_link("/persist/local", "/usr/local");
+    require_link("/home/root", "/root");
+    require_link("/local", "/usr/local");
     require_link("/opt/osx64-sdk/current/sysroot/usr/include", "/usr/include");
     require_link("/run/os/bin", "/usr/bin");
     require_link("/usr/bin", "/bin");

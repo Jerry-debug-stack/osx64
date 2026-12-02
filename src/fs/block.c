@@ -1128,6 +1128,16 @@ invalid:
 
 extern char rootuuid[37];
 
+static int ensure_system_directory(const char *path, int mode)
+{
+    int fd = sys_open(path, O_RDONLY | O_DIRECTORY, 0);
+    if (fd >= 0) {
+        sys_close(fd);
+        return 0;
+    }
+    return sys_mkdir(path, mode);
+}
+
 void mount_root(void){
     block_device_t *dev;
     partition_t *target = NULL; 
@@ -1148,7 +1158,26 @@ void mount_root(void){
             color_printf("[ PANIC ] mount root uuid(%s) failed!!!\n",VIEW_COLOR_RED,VIEW_COLOR_WHITE,rootuuid);
             halt();
         }else{
-            wb_printf("[  VFS  ] root mount successfully (uuid %s)\n",rootuuid);
+            const char *system_dirs[] = {
+                "/persist/dev", "/persist/sys", "/persist/run",
+                "/persist/tmp", "/persist/boot", "/persist/mnt",
+                "/persist/usr", "/persist/usr/lib"
+            };
+            for (unsigned i = 0; i < sizeof(system_dirs) / sizeof(system_dirs[0]); i++) {
+                if (ensure_system_directory(system_dirs[i], 0755) != 0) {
+                    wb_printf("[ PANIC ] cannot prepare SYSTEM directory %s\n",
+                              system_dirs[i]);
+                    halt();
+                }
+            }
+            if (vfs_promote_system_root() != 0 ||
+                vfs_mount(NULL, "/run", FS_TYPE_RAMFS) != 0 ||
+                sys_mkdir("/run/os", 0755) != 0 ||
+                vfs_mount(NULL, "/tmp", FS_TYPE_RAMFS) != 0) {
+                wb_printf("[ PANIC ] cannot make SYSTEM the root filesystem\n");
+                halt();
+            }
+            wb_printf("[  VFS  ] SYSTEM mounted as / (uuid %s)\n",rootuuid);
             /* The bootable partition on the root disk is our BOOT volume.
              * A second bootable candidate is ambiguous, so leave it alone. */
             partition_t *boot = NULL;

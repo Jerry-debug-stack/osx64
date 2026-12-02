@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-#define DISK_USER_ROOT "/persist/os"
+#define DISK_USER_ROOT "/os"
 #define MODULE_USER_ROOT "/run/os"
 
 extern bool boot_user_module;

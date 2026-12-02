@@ -74,13 +74,13 @@ SYSTEM 上的 `/os/fallback` 是可启动用户版本，不是 SDK 安装前缀�
 
 ## 启动后的路径
 
-内核把 SYSTEM 挂到 `/persist`，随后在**同一块物理盘**上寻找唯一
+内核把 SYSTEM 切换为 `/`，随后在**同一块物理盘**上寻找唯一
 标为活动且具有 `osx64-boot.marker` 的 BOOT 分区并挂到 `/boot`。
-磁盘启动时 `/run/os` 指向 `/persist/os/<所选版本>`；`/bin` 和
-`/usr/bin` 通向 `/run/os/bin`。`/etc`、`/var`、`/root`、`/opt`、
-`/usr/local` 分别通向 `/persist/etc`、`/persist/var`、
-`/persist/home/root`、`/persist/opt`、`/persist/local`。这些链接
-在 RAM 根文件系统中创建，安装到 SYSTEM 的是它们的目标目录。
+磁盘启动时 `/run/os` 指向 `/os/<所选版本>`；`/bin` 和
+`/usr/bin` 通向 `/run/os/bin`。`/etc`、`/var`、`/opt` 和
+`/home/root` 是 SYSTEM 上的持久目录；`/root` 指向 `/home/root`，
+`/usr/local` 指向 `/local`。`/dev`、`/sys`、`/run`、`/tmp`
+在切换根后挂接为虚拟或临时文件系统。
 
 ## 构建产物如何进入磁盘
 

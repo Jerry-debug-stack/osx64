@@ -53,7 +53,7 @@ mkdir -p "$SYSTEM_MNT/opt/osx64-sdk" "$SYSTEM_MNT/opt/osx64-grub"
 cp -a "$SDK_DIR" "$SYSTEM_MNT/opt/osx64-sdk/v3"
 ln -s v3 "$SYSTEM_MNT/opt/osx64-sdk/current"
 cp -a "$GRUB_KIT" "$SYSTEM_MNT/opt/osx64-grub/2.16"
-cp -a /persist/local/. "$SYSTEM_MNT/local/"
+cp -a /local/. "$SYSTEM_MNT/local/"
 printf 'set os_release=fallback\n' > "$BOOT_MNT/boot.cfg"
 ```
 
@@ -88,7 +88,7 @@ printf 'search --fs-uuid --set=root %s\nset prefix=($root)/grub\nnormal\n' \
 
 拔掉源码 U 盘，关闭或跳过 PXE，从第二只 U 盘的 Legacy BIOS
 项启动。核对 GRUB 选中的 BOOT UUID、内核挂载的 SYSTEM UUID、
-`/boot`、`/persist`、`/run/os` 和 `/opt/osx64-sdk/current`
+`/boot`、`/`、`/run/os` 和 `/opt/osx64-sdk/current`
 均属于目标盘。编译并运行一个小型用户程序，再关机重启一次。
 
 ## 仍需实现的安装入口

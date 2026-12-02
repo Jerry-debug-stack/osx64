@@ -30,11 +30,12 @@ ext2 `MAP_SHARED` 已在 `3fa8d0f` 接通；当前不是从零开始实现。设
 
 ## 3. SYSTEM 分区直接作为 `/`
 
-目前早期 `/` 为 RAMFS，SYSTEM 挂在 `/persist`，`/run/os` 和 `/etc` 等通过链接建立。此项不依赖 ext3/ext4。启动时序、绝对路径和引用约束见 [SYSTEM 根切换清单](storage/system-root-transition.md)。
+启动早期仍以 RAMFS 承载 `/`；找到 SYSTEM 后，现将 SYSTEM 提升为真正的 `/`，迁移 devfs/sysfs，并分别挂载临时 `/run` 和 `/tmp`。启动时序、路径与引用见 [SYSTEM 根切换说明](storage/system-root-transition.md)。本项不依赖 ext3/ext4。
 
 - [x] 先列出启动时序与绝对路径清单：`/run/os`、字体、服务配置和日志、SSH 密钥、网络配置、SDK、BOOT 挂载点，以及任务的 root/cwd 与现有 mount 引用。
-- [ ] 在扫描出 SYSTEM 后安全切换到磁盘根；将 `/run`、`/dev`、`/sys` 等易失或虚拟目录挂到新根，按依赖顺序建立版本选择与服务环境。
-- [ ] 更新镜像、安装文档和用户包路径；用 QEMU 验证本地/PXE 用户包、图形字体、`svc`、SSH、重启与根盘 I/O 失败时的行为。
+- [x] 在扫描出 SYSTEM 后安全切换到磁盘根；将 `/run`、`/dev`、`/sys` 等易失或虚拟目录挂到新根，按依赖顺序建立版本选择与服务环境。
+- [x] 更新镜像、安装文档和用户包路径；QEMU 验证磁盘用户程序及 GRUB 模块用户包、字体、`svc`/SSH、重启后持久链接和文件、UTF-8 路径回归。`umount /` 返回 busy。
+- [ ] 对根盘 I/O 失败做定点注入验证。两次针对 SYSTEM 超级块扇区的 blkdebug 试验没有命中内核读请求；代码已在根挂载或目录准备失败时停止启动，尚缺运行证据。
 
 完成标准：运行时 `/` 确为 SYSTEM；版本选择和原有公共路径仍可用；早期对象与任务不指向已废弃的 RAMFS 根。
 

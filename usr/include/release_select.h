@@ -1,7 +1,7 @@
 #ifndef OS_RELEASE_SELECT_H
 #define OS_RELEASE_SELECT_H
 
-#define RELEASE_STORE "/persist/os"
+#define RELEASE_STORE "/os"
 #define RELEASE_ID_LENGTH 9
 
 static inline int release_id_valid(const char *id)

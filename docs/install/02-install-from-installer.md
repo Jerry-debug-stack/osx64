@@ -31,7 +31,7 @@ ls /opt/osx64-grub/2.16/boot.img
 ```
 
 `lsblk` 给出逻辑扇区字节数与扇区数；`lsblk -i` 给出总线、型号和
-序列号。对照这些信息，辨认正在提供 `/boot`、`/persist` 的安装
+序列号。对照这些信息，辨认正在提供 `/boot`、`/` 的安装
 U 盘和要清空的 AHCI 整盘。下例中的 `sda`、`sdb` **只是示意**，
 必须按实际输出改写；后续全部通过变量引用它们。目标盘的分区
 不能被挂载或被其他程序打开。
@@ -130,7 +130,7 @@ test "$BOOT_UUID" != "$(uuid_read "$INSTALLER_BOOT")"
 ## 4. 建目录、复制文件并生成菜单
 
 目标分区必须挂在新的暂存目录，不能覆盖正在使用的 `/boot` 或
-`/persist`。先建挂载点，再分别挂载：
+根目录 `/`。先建挂载点，再分别挂载：
 
 ```sh
 BOOT_MNT=/mnt/install-boot
@@ -148,17 +148,17 @@ BOOT 分区需要三个启动文件位置：根目录的标识和 `boot.cfg`、
 `grub/grub.cfg`、`kernels/fallback/kernel.elf`。SYSTEM 分区的
 `os/fallback/` 是用户程序版本，`opt/` 保存 SDK 和以后再制盘用的
 GRUB 工具。`etc/`、`var/`、`home/root/`、`local/` 是持久目录。
-运行时 `/run/os`、`/bin`、`/etc` 等链接由系统启动时建立，**不要**
-在目标 SYSTEM 根目录手工造这些链接。
+运行时 `/run/os`、`/bin` 等链接由系统启动时建立；`/etc` 则是
+SYSTEM 上的持久目录。**不要**在目标 SYSTEM 根目录手工造这些链接。
 
 ```sh
 cp /boot/osx64-boot.marker "$BOOT_MNT/osx64-boot.marker"
 cp /boot/kernels/fallback/kernel.elf "$BOOT_MNT/kernels/fallback/kernel.elf"
 printf 'set os_release=fallback\n' > "$BOOT_MNT/boot.cfg"
-cp -a /persist/os/fallback/. "$SYSTEM_MNT/os/fallback/"
+cp -a /os/fallback/. "$SYSTEM_MNT/os/fallback/"
 cp -a /opt/osx64-sdk "$SYSTEM_MNT/opt/"
 cp -a /opt/osx64-grub "$SYSTEM_MNT/opt/"
-cp -a /persist/local/. "$SYSTEM_MNT/local/"
+cp -a /local/. "$SYSTEM_MNT/local/"
 ```
 
 持久 `/etc`、`/var` 和 `/home/root` 从空目录开始，以免把安装盘的
@@ -251,7 +251,7 @@ core 顶替，因为它搜索的是安装盘 BOOT UUID。
 ## 6. 同步、卸载并写整盘引导区
 
 先确认 BOOT/SYSTEM 文件已到位，再同步并卸载**目标挂载点**。
-不要卸载安装盘自身的 `/boot` 或 `/persist`。
+不要卸载安装盘自身的 `/boot` 或根目录 `/`。
 
 ```sh
 ls "$BOOT_MNT/grub/grub.cfg" "$BOOT_MNT/kernels/fallback/kernel.elf"

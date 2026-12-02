@@ -302,6 +302,8 @@ int sys_unlink(const char *path);
 int sys_link(const char *old_path, const char *new_path);
 int sys_symlink(const char *target, const char *link_path);
 int sys_readlink(const char *path, char *buf, size_t size);
+/* Same readlink semantics, with a kernel destination buffer. */
+int kernel_readlink(const char *path, char *buf, size_t size);
 int sys_lstat(const char *path, stat_t *stat);
 int sys_chdir(const char *path);
 int sys_ftruncate(int fd, off_t length);
@@ -319,6 +321,7 @@ int sys_getdents(int fd, void __user *dirp, size_t count);
 #include "fs/block.h"
 
 int vfs_mount(partition_t *part, const char *target_path, int fstype);
+int vfs_promote_system_root(void);
 int sys_umount(const char *target_path);
 /*
  * vfs_lookup*() takes namespace_lock internally for the walk and returns a
