@@ -70,6 +70,8 @@ global __os_sys_socket_name
 global __os_sys_socket_option
 global __os_sys_fstat
 global __os_sys_brk
+global __os_sys_mmap
+global __os_sys_munmap
 global __os_sys_fcntl
 global __os_sys_flock
 global __os_sys_sigprocmask
@@ -536,6 +538,16 @@ section .text
 
     __os_sys_brk:
         mov rax,OS_SYS_BRK
+        int 0x80
+        ret
+
+    __os_sys_mmap:
+        mov rax,OS_SYS_MMAP
+        int 0x80
+        ret
+
+    __os_sys_munmap:
+        mov rax,OS_SYS_MUNMAP
         int 0x80
         ret
 

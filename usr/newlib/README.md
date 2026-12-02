@@ -53,11 +53,11 @@ It must not link the native `usr/pub` objects; those symbols come from newlib.
 exercise `printf`, `malloc/realloc/free`, `open/read/write/
 lseek/close`, `select` over `poll`, `O_APPEND`, `fopen/fgets`, `isatty`, `stat`, `time`,
 `argc/argv`, `errno`, and `getpid` in QEMU. The adapter also provides the
-basic POSIX names used by newlib's reentrant layer. Full POSIX
-(permissions, timestamps, symlinks, full signals, `mmap`, and threads)
-remains out of scope.  Current gaps are tracked in
-[`newlib-gaps.md`](../../../osx64-docs/newlib-gaps.md); `select`/`poll` are
-available.
+basic POSIX names used by newlib's reentrant layer. `select`/`poll` are
+available. Anonymous `mmap` supports private mappings with read, write, and
+no-access protection; `munmap` accepts partial ranges. File-backed, shared,
+fixed-address, and executable mappings are not implemented. Other POSIX
+interfaces such as full permission handling and threads remain incomplete.
 
 `osctl` also uses newlib. Its release publication needs to detect a failed
 device flush, so the adapter exposes `os_sync()` in `<osx64.h>` as an osx64

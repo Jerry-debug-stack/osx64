@@ -2,6 +2,7 @@
 #include "const.h"
 #include "machine/apic.h"
 #include "mm/mm.h"
+#include "mm/mmap.h"
 #include "lib/string.h"
 #include "view/view.h"
 #include "machine/cpu.h"
@@ -204,7 +205,10 @@ static bool lazy_user_page_allowed(pcb_t *current, uint64_t address,
         return false;
     if (address >= USER_HEAP_START && address < USER_HEAP_END)
         return address < current->user_brk;
-    return address >= USER_HEAP_END && address < USER_STACK_TOP;
+    if (address >= USER_MMAP_START && address < USER_MMAP_END)
+        return vm_address_allowed(current, address,
+                                  (error_no & PAGEFAULT_WRITE) != 0);
+    return address >= USER_STACK_START && address < USER_STACK_TOP;
 }
 
 static int map_lazy_user_page(pcb_t *current, uint64_t address,
@@ -216,8 +220,10 @@ static int map_lazy_user_page(pcb_t *current, uint64_t address,
     if (!memory)
         return -1;
     memset(memory, 0, 4096);
+    bool writable = address < USER_MMAP_START || address >= USER_STACK_START ||
+                    vm_address_allowed(current, address, true);
     put_page_4k((uint64_t)easy_linear2phy(memory), address & ~0xfffULL,
-                current->cr3, 1);
+                current->cr3, writable ? 1 : 2);
     return 0;
 }
 

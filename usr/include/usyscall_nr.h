@@ -134,6 +134,8 @@
 #define OS_SYS_TIMER_GETOVERRUN       129
 #define OS_SYS_SETITIMER              130
 #define OS_SYS_GETITIMER              131
+#define OS_SYS_MMAP                   132
+#define OS_SYS_MUNMAP                 133
 
 #define OS_SYS_LIMIT                 136
 

@@ -3,6 +3,7 @@
 #include "exec_args.h"
 #include "uconst.h"
 #include "mm/mm.h"
+#include "mm/mmap.h"
 #include "lib/string.h"
 #include "machine/cpu.h"
 #include "machine/msr.h"
@@ -111,6 +112,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     posix_timers_init(new_task);
     new_task->cr3 = (uint64_t)vir_ptable4;
     new_task->user_brk = USER_HEAP_START;
+    new_task->vm_regions = NULL;
     new_task->cpuid = 0;
     new_task->preempt_num = 0;
     new_task->io_wakeup_sampled = 0;
@@ -937,6 +939,7 @@ static void free_task(pcb_t *task){
     if (task->cr3 != (uint64_t)vir_ptable4){
         free_ptable_and_mem(task->cr3);
     }
+    vm_free_regions(task->vm_regions);
     /* Defensive cleanup for any descriptor left by an incomplete exit. */
     for (int i = 0; i < NR_OPEN_DEFAULT; i++)
     {
@@ -967,8 +970,7 @@ int sys_brk(uint64_t new_break)
     if (new_break < old_break) {
         uint64_t first = (new_break + 4095) & ~UINT64_C(4095);
         uint64_t end = (old_break + 4095) & ~UINT64_C(4095);
-        for (uint64_t page = first; page < end; page += 4096)
-            (void)unmap_page_4k(page, task->cr3);
+        unmap_user_range(first, end, task->cr3);
     }
     task->user_brk = new_break;
     return 0;
@@ -1366,6 +1368,8 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     intr = io_cli();
     current->cr3 = cr3;
     current->user_brk = USER_HEAP_START;
+    vm_free_regions(current->vm_regions);
+    current->vm_regions = NULL;
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(phy_cr3) : "memory");
     for (size_t i = 0; i < EXEC_ARG_AREA_SIZE / 4096; i++)
         put_page_4k((uint64_t)easy_linear2phy(arg_pages[i]),
@@ -1431,13 +1435,21 @@ int fork_enter(unsigned long rsp)
         return OS_ERR_NO_MEMORY;
     }
 
+    vm_region_t *regions = vm_clone_regions(current->vm_regions);
+    if (current->vm_regions && !regions) {
+        free_ptable_and_mem((uint64_t)cr3);
+        return OS_ERR_NO_MEMORY;
+    }
+
     pcb_t *child = put_thread(current->name,NULL,current,false,NULL);
     if (!child) {
+        vm_free_regions(regions);
         free_ptable_and_mem((uint64_t)cr3);
         return OS_ERR_NO_MEMORY;
     }
     child->cr3 = (uint64_t)cr3;
     child->user_brk = current->user_brk;
+    child->vm_regions = regions;
     child->pgid = current->pgid;
     memcpy(child->sig_handlers, current->sig_handlers,
            sizeof(child->sig_handlers));

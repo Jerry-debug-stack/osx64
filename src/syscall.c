@@ -6,6 +6,7 @@
 #include "fs/fs.h"
 #include "lib/string.h"
 #include "mm/mm.h"
+#include "mm/mmap.h"
 #include "task.h"
 #include "machine/usb/scan.h"
 #include "uterminal.h"
@@ -781,6 +782,8 @@ void *syscall_table[MAX_SYSCALL_NUM] = {
     [OS_SYS_GETPPID] = sys_getppid,
     [OS_SYS_WAITPID_POSIX] = sys_waitpid_posix,
     [OS_SYS_BRK] = sys_brk,
+    [OS_SYS_MMAP] = sys_mmap,
+    [OS_SYS_MUNMAP] = sys_munmap,
     [OS_SYS_FCNTL] = sys_fcntl,
     [OS_SYS_FLOCK] = sys_flock,
     [OS_SYS_SIGPROCMASK] = sys_sigprocmask,

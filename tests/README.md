@@ -9,6 +9,13 @@
 停止 QEMU 后从临时磁盘提取分区，运行 `e2fsck -fn` 检查位图与 inode 计数。
 这些测试已覆盖正常路径；磁盘 I/O 故障注入尚未做。
 
+## 匿名 `mmap`
+
+`mmap_probe.c` 是独立的 newlib 程序，在 QEMU 的临时 ext2 分区上运行。
+它检查零填充、跨页访问、局部 `munmap` 后的地址失效、原地址重新映射、
+fork 后的数据隔离、子进程退出、exec 后映射记录清除，以及只读和
+`PROT_NONE` 的访问限制。未接入主 Makefile。
+
 ## 串口交互验证
 
 先运行 `make`，再把生成的 `target/images/<配置>/default/hdd.img` 传给脚本。脚本使用临时 qcow2 覆盖层，不改动原始镜像。

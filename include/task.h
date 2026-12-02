@@ -14,6 +14,7 @@
 #include "os_timer.h"
 
 struct pty_pair;
+struct vm_region;
 
 #define TASK_MAGIC 0x13973264       // for PCB safety
 #define NR_OPEN_DEFAULT 64
@@ -69,6 +70,7 @@ typedef struct pcb
     bool is_ker;
     uint64_t cr3;
     uint64_t user_brk;
+    struct vm_region *vm_regions;
     timer_t sched_timer;
     uint64_t slice_remaining_ns;
     bool sched_timer_queued;

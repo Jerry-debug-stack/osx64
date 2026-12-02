@@ -3,7 +3,9 @@
 #include <stdint.h>
 #include "const.h"
 #include "mm/mm.h"
+#include "mm/mmap.h"
 #include "mm/page_pool.h"
+#include "task.h"
 
 /* 1: mapped user page, 0: absent page, -1: forbidden mapping. */
 static int user_page_state(uint64_t page, uint64_t cr3, bool writable)
@@ -39,10 +41,16 @@ bool user_buffer_accessible(uint64_t cr3, const void *buffer,
     if (start >= USER_STACK_TOP || length > USER_STACK_TOP - start)
         return false;
 
+    pcb_t *task = get_current();
     uint64_t last = (start + length - 1) & ~0xfffULL;
     for (uint64_t page = start & ~0xfffULL; ; page += 4096) {
         int state = user_page_state(page, cr3, writable);
-        if (state < 0 || (state == 0 && page < USER_HEAP_START))
+        bool lazy = cr3 == task->cr3 &&
+                    ((page >= USER_HEAP_START && page < task->user_brk) ||
+                     (page >= USER_MMAP_START && page < USER_MMAP_END &&
+                      vm_address_allowed(task, page, writable)) ||
+                     (page >= USER_STACK_START && page < USER_STACK_TOP));
+        if (state < 0 || (state == 0 && !lazy))
             return false;
         if (page == last)
             return true;

@@ -7,6 +7,8 @@
 
 void put_page_4k(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint8_t type);
 int unmap_page_4k(uint64_t vir_addr, uint64_t ptable_vir);
+/* Sparse range unmap: skip absent page-table branches. End is exclusive. */
+void unmap_user_range(uint64_t start, uint64_t end, uint64_t ptable_vir);
 void __put_page_4k_locked(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint8_t type, uint64_t usr_define);
 int exist_page_4k(uint64_t vir_addr, uint64_t ptable_vir);
 void rm_page_4k(uint64_t vir_addr, uint64_t ptable_vir);

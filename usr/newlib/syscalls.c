@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -91,6 +92,8 @@ extern int __os_sys_getrandom(void *, size_t);
 extern int __os_sys_fcntl(int, int, uintptr_t);
 extern int __os_sys_flock(int, int);
 extern int __os_sys_brk(uint64_t);
+extern intptr_t __os_sys_mmap(void *, size_t, int, int, int, off_t);
+extern int __os_sys_munmap(void *, size_t);
 extern int __os_sys_fork(void);
 extern int __os_sys_execve(const char *, char *const[], char *const[]);
 extern int __os_sys_waitpid_posix(int, int *, int);
@@ -1352,6 +1355,23 @@ int tcsetattr(int fd, int actions, const struct termios *settings)
 }
 
 static char *heap_end = (char *)USER_HEAP_START;
+
+void *mmap(void *address, size_t length, int prot, int flags, int fd,
+           off_t offset)
+{
+    intptr_t result = __os_sys_mmap(address, length, prot, flags, fd, offset);
+    if (result < 0) {
+        failed((int)result);
+        return MAP_FAILED;
+    }
+    return (void *)result;
+}
+
+int munmap(void *address, size_t length)
+{
+    int result = __os_sys_munmap(address, length);
+    return result < 0 ? failed(result) : 0;
+}
 
 int brk(void *addr)
 {

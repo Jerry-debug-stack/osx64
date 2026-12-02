@@ -499,6 +499,41 @@ int unmap_page_4k(uint64_t vir_addr, uint64_t ptable_vir)
     return 1;
 }
 
+void unmap_user_range(uint64_t start, uint64_t end, uint64_t ptable_vir)
+{
+    uint64_t *pml4 = (uint64_t *)ptable_vir;
+    for (uint64_t page = start; page < end;) {
+        uint64_t pml4e = pml4[page >> TABLE_LEVEL_1_BITS];
+        if (!(pml4e & PAGE_PRESENT)) {
+            page = ((page >> TABLE_LEVEL_1_BITS) + 1) << TABLE_LEVEL_1_BITS;
+            continue;
+        }
+        if (pml4e & PAGE_BIG_ENTRY) halt();
+        uint64_t *pdpt = easy_phy2linear(pml4e & 0xfffffffffffff000ULL);
+        uint64_t pdpte = pdpt[(page >> TABLE_LEVEL_2_BITS) & 0x1ff];
+        if (!(pdpte & PAGE_PRESENT)) {
+            page = ((page >> TABLE_LEVEL_2_BITS) + 1) << TABLE_LEVEL_2_BITS;
+            continue;
+        }
+        if (pdpte & PAGE_BIG_ENTRY) halt();
+        uint64_t *pd = easy_phy2linear(pdpte & 0xfffffffffffff000ULL);
+        uint64_t pde = pd[(page >> TABLE_LEVEL_3_BITS) & 0x1ff];
+        if (!(pde & PAGE_PRESENT)) {
+            page = ((page >> TABLE_LEVEL_3_BITS) + 1) << TABLE_LEVEL_3_BITS;
+            continue;
+        }
+        if (pde & PAGE_BIG_ENTRY) halt();
+        uint64_t *pt = easy_phy2linear(pde & 0xfffffffffffff000ULL);
+        uint64_t table_end = ((page >> TABLE_LEVEL_3_BITS) + 1)
+                             << TABLE_LEVEL_3_BITS;
+        if (table_end > end) table_end = end;
+        for (; page < table_end; page += 4096) {
+            if (pt[(page >> TABLE_LEVEL_4_BITS) & 0x1ff] & PAGE_PRESENT)
+                (void)unmap_page_4k(page, ptable_vir);
+        }
+    }
+}
+
 void put_page_2M(uint64_t phy_addr, uint64_t vir_addr, uint64_t ptable_vir, uint64_t flags)
 {
     if ((vir_addr & 0x1fffff) || (phy_addr & 0x1fffff)) {
