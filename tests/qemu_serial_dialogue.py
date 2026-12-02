@@ -262,6 +262,15 @@ def main():
                     output.extend(chunk)
                     log.write(chunk)
                     log.flush()
+                    for rejected in args.reject:
+                        match_at = output.find(rejected.encode())
+                        if (match_at >= 0 and
+                                (b"\n" in output[match_at:] or
+                                 b"\r" in output[match_at:])):
+                            status = f"rejected output: {rejected}"
+                            break
+                    if status != "passed":
+                        break
                     if (args.usb_remove_on and not usb_removed and
                             has_complete_line(output, args.usb_remove_on)):
                         response = hmp_command(monitor_path, "device_del usbdev")

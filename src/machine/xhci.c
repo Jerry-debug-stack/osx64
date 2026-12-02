@@ -1657,6 +1657,8 @@ static int xhci_disk_rw(block_device_t *disk, uint64_t lba,
                                     &attached->bot) == 0)
             break;
         if (result != 0) {
+            wb_printf("[ xHCI ] %s LBA %lu transport error %d; slot offline\n",
+                      disk->name, (unsigned long)(lba + done), result);
             __atomic_store_n(&attached->failed, 1, __ATOMIC_RELEASE);
             block_disk_quiesce(disk);
             /* Keep the shared event ring safe for another Slot before this
