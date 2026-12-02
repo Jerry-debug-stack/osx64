@@ -575,15 +575,30 @@ int vm_shared_fault(pcb_t *task, uint64_t address, uint64_t error)
     }
     if (!(error & PAGEFAULT_WRITE) || !(area->prot & VM_PROT_WRITE))
         return -1;
-    uint64_t *pte = user_page_pte(task->cr3, aligned);
-    if (!pte) return -1;
     for (;;) {
-        if (m->file_offset + i * VM_PAGE_SIZE >= shared_size(m)) return -2;
-        if (file_cache_page_fault_write(m->pages[i], pte) == 0) {
+        /* The EOF check and PTE.W update must be serialized with truncate.
+         * Otherwise truncate can revoke the page between them and a late
+         * fault can make the retired mapping writable again. */
+        uint8_t prior = io_sti();
+        mutex_lock(&mapping_lock);
+        if (m->file_offset + i * VM_PAGE_SIZE >= shared_size(m)) {
+            mutex_unlock(&mapping_lock);
+            io_set_intr(prior);
+            return -2;
+        }
+        uint64_t *pte = user_page_pte(task->cr3, aligned);
+        if (!pte) {
+            mutex_unlock(&mapping_lock);
+            io_set_intr(prior);
+            return -1;
+        }
+        int result = file_cache_page_fault_write(m->pages[i], pte);
+        mutex_unlock(&mapping_lock);
+        if (result == 0) {
             __asm__ __volatile__("invlpg (%0)" : : "r"(aligned) : "memory");
+            io_set_intr(prior);
             return 0;
         }
-        uint8_t prior = io_sti();
         file_cache_page_wait_thaw(m->pages[i]);
         io_set_intr(prior);
     }

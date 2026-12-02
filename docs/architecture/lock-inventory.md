@@ -93,7 +93,7 @@ cmos_lock
 | `inode_t.i_data_lock` | `include/fs/fs.h`；同一 inode 的写入、截断串行化 | `src/fs/fs.c:vfs_write/vfs_open(O_TRUNC)/sys_ftruncate/sys_truncate` | sleeping mutex |
 | `inode_t.i_meta_lock` | `include/fs/fs.h`；大小、映射及目录元数据的读写交接，也排斥截断与普通写 | `src/fs/fs.c:vfs_read/write/lookup/getdent/sys_ftruncate/sys_truncate`；`src/fs/ext2.c` 的目录项、unlink 和改名 helper | sleeping rwlock |
 | `cache_lock`、`flush_lock` | `src/fs/file_cache.c`；分别保护文件页索引、pin/dirty/冻结状态，以及串行化全局写回遍历 | `get_page/file_cache_page_*`、`flush_pages` | IRQ-safe spinlock、sleeping mutex |
-| `mapping_lock` | `src/mm/mmap.c`；共享映射登记和 PTE 撤销、文件页冻结期间固定映射集合 | `sys_mmap/munmap`、`fork/exit/exec`、`vm_shared_snapshot_batch/vm_shared_set_size`；末次 inode 释放前先放锁 | sleeping mutex |
+| `mapping_lock` | `src/mm/mmap.c`；共享映射登记和 PTE 撤销、文件页冻结期间固定映射集合；将共享页写缺页的 EOF 检查与 PTE.W 授权和截断串行化 | `sys_mmap/munmap`、`fork/exit/exec`、`vm_shared_fault`、`vm_shared_snapshot_batch/vm_shared_set_size`；末次 inode 释放前先放锁 | sleeping mutex |
 | `transaction_lock` | `src/mm/tlb_transaction.c`；一次全 CPU TLB 代数事务及其失效地址数组 | 文件页快照和截断；各 CPU 的 `tlb_safe_point` 不取锁，只确认代数 | sleeping mutex |
 | `ext2_inode_cache_lock` | `src/fs/ext2.c`；全局 inode 缓存查找、发布和摘除 | `ext2_inode_cached_get/ext2_inode_cache_publish/ext2_inode_cache_remove` | sleeping mutex |
 | `ext2_fs_info_t.sync_gate` | `include/fs/ext2.h`；普通分配/释放用读侧，元数据同步用写侧 | `src/fs/ext2.c:ext2_alloc/free_block/inode/ext2_sync_fs` | sleeping rwlock |
@@ -143,7 +143,7 @@ cmos_lock
 | `inode_t.i_meta_lock -> vfs_mgr.dentry_cache_list.lock` | 持目录 inode 锁的 `dentry_get/put`；当前未见持 cache 锁反取 inode 锁。 |
 | `vfs_mgr.namespace_lock -> file_t.lock -> inode_t.i_meta_lock` | `sys_getdent`；回调写内核暂存记录，解锁后复制给用户。 |
 | `file_t.lock -> inode_t.i_data_lock -> inode_t.i_meta_lock` | 普通写入；读是 `file_t.lock -> inode_t.i_meta_lock`。pipe/设备写只取 meta 读侧，以允许对端推进。 |
-| `flush_lock -> inode_t.i_data_lock -> inode_t.i_meta_lock -> mapping_lock -> transaction_lock` | 文件页写回以 16 页为批量冻结。IPI 确认和内核写凭证结束前会等待；不持全局 `mount_lock/namespace_lock`。`copy_to_user` 短暂持 `mapping_lock -> cache_lock` 检查 EOF 并领取凭证，实际拷贝和归还凭证在锁外；无睡眠信号路径只尝试取锁。IPI 确认不反取 `mapping_lock`。 |
+| `flush_lock -> inode_t.i_data_lock -> inode_t.i_meta_lock -> mapping_lock -> transaction_lock` | 文件页写回以 16 页为批量冻结。IPI 确认和内核写凭证结束前会等待；不持全局 `mount_lock/namespace_lock`。`copy_to_user` 短暂持 `mapping_lock -> cache_lock` 检查 EOF 并领取凭证，实际拷贝和归还凭证在锁外；无睡眠信号路径只尝试取锁。共享页写缺页亦短暂持 `mapping_lock -> cache_lock`，冻结时放锁等待。IPI 确认不反取 `mapping_lock`。 |
 | `inode_t.i_data_lock -> inode_t.i_meta_lock -> mapping_lock` | 截断冻结共享页并确认 TLB 后更新 size；`sys_truncate` 已先固定 inode 与挂载并释放 `mount_lock`，`O_TRUNC` 在 open 放掉 mount 锁后执行。 |
 | `inode_t.i_meta_lock -> ext2_fs_info_t.sync_gate`；`ext2_fs_info_t.sync_gate -> ext2_group_desc_cache_t.block_lock/inode_lock -> ext2_fs_info_t.free_count_lock` | ext2 写入/目录项修改触发分配或释放；同步持 `mount -> namespace -> sync_gate` 写侧，当前不反取 inode 锁。 |
 | `inode_t.i_meta_lock -> ext2_group_desc_cache_t.inode_table_lock` | ext2 inode 写盘；`ext2_inode_cache_lock` 与表块锁的已核对路径不同时持有。 |
