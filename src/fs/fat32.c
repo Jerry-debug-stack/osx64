@@ -626,6 +626,8 @@ static int fat_create(inode_t *dir, dentry_t *dentry, int mode);
 static int fat_mkdir(inode_t *dir, dentry_t *dentry, int mode);
 static int fat_unlink(inode_t *dir, dentry_t *dentry);
 static int fat_rmdir(inode_t *dir, dentry_t *dentry);
+static int fat_rename(inode_t *old_dir, dentry_t *old_dentry,
+                      inode_t *new_dir, const char *new_name);
 static ssize_t fat_read(file_t *file, char *buf, size_t len, int64_t *pos);
 static int fat_readdir(file_t *file, struct dirent *out, unsigned count);
 static int fat_cluster_at(const fat32_info_t *fs, uint32_t start,
@@ -915,6 +917,7 @@ static inode_operations_t fat_iops = {
     .mkdir = fat_mkdir,
     .unlink = fat_unlink,
     .rmdir = fat_rmdir,
+    .rename = fat_rename,
     .delete = fat_node_delete,
     .setattr = fat_setattr,
 };
@@ -1119,6 +1122,73 @@ static void fat_lfn_entry(uint8_t entry[32], const uint16_t *units,
     }
 }
 
+/* Caller holds io_lock. The name check includes aliases that are hidden by
+ * VFAT long entries, so a new name cannot shadow an existing short alias. */
+static int fat_prepare_name(fat32_info_t *fs, fat32_node_t *parent,
+                             const char *name, uint16_t units[256],
+                             unsigned *unit_count, uint8_t sfn[11],
+                             unsigned *lfn_count,
+                             fat_dir_slot_t slots[FAT32_LFN_SLOTS + 2],
+                             bool *terminator, uint8_t *scratch)
+{
+    int result = fat_encode_name(name, units, unit_count, sfn);
+    if (result < 0) return result;
+    bool long_name = !sfn[0];
+    *lfn_count = long_name ? (*unit_count + 12) / 13 : 0;
+    for (uint32_t serial = 1; serial <= 0xffffff; serial++) {
+        if (long_name) fat_alias(serial, name, sfn);
+        uint8_t alias_entry[32] = { 0 };
+        memcpy(alias_entry, sfn, 11);
+        char alias_name[13];
+        result = fat_sfn_name(alias_entry, alias_name);
+        if (result < 0) return result;
+        fat32_iter_t it;
+        result = fat_iter_init(fs, &it, parent->first_cluster);
+        if (result < 0) return result;
+        fat32_entry_t found;
+        bool used = false;
+        while ((result = fat_iter_next(fs, &it, &found)) > 0) {
+            if (fat_name_equal(found.name, name)) {
+                result = OS_ERR_EXISTS;
+                break;
+            }
+            if (!memcmp(found.short_name, sfn, 11) ||
+                fat_name_equal(found.name, alias_name)) used = true;
+        }
+        kfree(it.sector);
+        if (result < 0) return result;
+        if (!used) break;
+        if (!long_name) return OS_ERR_EXISTS;
+        if (serial == 0xffffff) return OS_ERR_NO_SPACE;
+    }
+    return fat_find_slots(fs, parent->first_cluster, *lfn_count + 1,
+                          slots, terminator, scratch);
+}
+
+static int fat_publish_name(fat32_info_t *fs, const uint16_t *units,
+                             unsigned unit_count, const uint8_t sfn[11],
+                             unsigned lfn_count,
+                             const fat_dir_slot_t slots[FAT32_LFN_SLOTS + 2],
+                             bool terminator, const uint8_t short_entry[32],
+                             uint8_t *scratch)
+{
+    uint8_t entry[32];
+    int result = 0;
+    if (terminator) {
+        memset(entry, 0, sizeof(entry));
+        result = fat_write_slot(fs, slots[lfn_count + 1], entry, scratch);
+    }
+    uint8_t checksum = fat_sfn_checksum(sfn);
+    for (unsigned i = 0; result >= 0 && i < lfn_count; i++) {
+        fat_lfn_entry(entry, units, unit_count, lfn_count - i,
+                      lfn_count, checksum);
+        result = fat_write_slot(fs, slots[i], entry, scratch);
+    }
+    if (result >= 0)
+        result = fat_write_slot(fs, slots[lfn_count], short_entry, scratch);
+    return result;
+}
+
 static void fat_set_entry_cluster(uint8_t *entry, uint32_t cluster)
 {
     entry[20] = cluster >> 16;
@@ -1157,47 +1227,17 @@ static int fat_create_entry(inode_t *dir, dentry_t *dentry, bool directory)
     if (parent->attrs & FAT32_ATTR_READ_ONLY) return OS_ERR_READ_ONLY;
     uint16_t units[256];
     uint8_t sfn[11];
-    unsigned unit_count;
-    int result = fat_encode_name(dentry->name, units, &unit_count, sfn);
-    if (result < 0) return result;
-    bool long_name = !sfn[0];
-    unsigned lfn_count = long_name ? (unit_count + 12) / 13 : 0;
+    unsigned unit_count, lfn_count;
     uint8_t *scratch = kmalloc(fs->sector_size);
     if (!scratch) return OS_ERR_NO_MEMORY;
     mutex_lock(&fs->io_lock);
+    int result = 0;
     if (fat_has_error(fs)) { result = OS_ERR_IO; goto done; }
-    /* Recheck both the visible name and the hidden short alias. VFS caches
-     * exact dentry spellings, while FAT names are case-insensitive. */
-    for (uint32_t serial = 1; serial <= 0xffffff; serial++) {
-        if (long_name) fat_alias(serial, dentry->name, sfn);
-        uint8_t alias_entry[32] = { 0 };
-        memcpy(alias_entry, sfn, 11);
-        char alias_name[13];
-        result = fat_sfn_name(alias_entry, alias_name);
-        if (result < 0) goto done;
-        fat32_iter_t it;
-        result = fat_iter_init(fs, &it, parent->first_cluster);
-        if (result < 0) goto done;
-        fat32_entry_t found;
-        bool used = false;
-        while ((result = fat_iter_next(fs, &it, &found)) > 0) {
-            if (fat_name_equal(found.name, dentry->name)) {
-                result = OS_ERR_EXISTS;
-                break;
-            }
-            if (!memcmp(found.short_name, sfn, 11) ||
-                fat_name_equal(found.name, alias_name)) used = true;
-        }
-        kfree(it.sector);
-        if (result < 0) goto done;
-        if (!used) break;
-        if (!long_name) { result = OS_ERR_EXISTS; goto done; }
-        if (serial == 0xffffff) { result = OS_ERR_NO_SPACE; goto done; }
-    }
     fat_dir_slot_t slots[FAT32_LFN_SLOTS + 2];
     bool terminator;
-    result = fat_find_slots(fs, parent->first_cluster, lfn_count + 1,
-                            slots, &terminator, scratch);
+    result = fat_prepare_name(fs, parent, dentry->name, units,
+                              &unit_count, sfn, &lfn_count, slots,
+                              &terminator, scratch);
     if (result < 0) goto done;
     uint32_t first_cluster = 0;
     if (directory) {
@@ -1222,25 +1262,13 @@ static int fat_create_entry(inode_t *dir, dentry_t *dentry, bool directory)
         result = OS_ERR_NO_MEMORY;
         goto done;
     }
-    uint8_t entry[32];
-    if (terminator) {
-        memset(entry, 0, sizeof(entry));
-        result = fat_write_slot(fs, slots[lfn_count + 1], entry, scratch);
-    }
-    uint8_t checksum = fat_sfn_checksum(sfn);
-    for (unsigned i = 0; result >= 0 && i < lfn_count; i++) {
-        fat_lfn_entry(entry, units, unit_count, lfn_count - i,
-                      lfn_count, checksum);
-        result = fat_write_slot(fs, slots[i], entry, scratch);
-    }
-    if (result >= 0) {
-        memset(entry, 0, sizeof(entry));
-        memcpy(entry, sfn, 11);
-        entry[11] = attrs;
-        entry[24] = 0x21; /* 1980-01-01 until FAT timestamps are wired. */
-        fat_set_entry_cluster(entry, first_cluster);
-        result = fat_write_slot(fs, slots[lfn_count], entry, scratch);
-    }
+    uint8_t entry[32] = { 0 };
+    memcpy(entry, sfn, 11);
+    entry[11] = attrs;
+    entry[24] = 0x21; /* 1980-01-01 until FAT timestamps are wired. */
+    fat_set_entry_cluster(entry, first_cluster);
+    result = fat_publish_name(fs, units, unit_count, sfn, lfn_count,
+                              slots, terminator, entry, scratch);
     if (result < 0) {
         /* A failed metadata write may have reached the device; require an
          * offline check instead of trying an unsafe in-place rollback. */
@@ -1348,6 +1376,137 @@ static int fat_unlink(inode_t *dir, dentry_t *dentry)
 static int fat_rmdir(inode_t *dir, dentry_t *dentry)
 {
     return fat_remove_entry(dir, dentry, true);
+}
+
+static int fat_update_dotdot(fat32_info_t *fs, uint32_t cluster,
+                              uint32_t parent_cluster, uint8_t *scratch)
+{
+    uint64_t lba;
+    int result = fat_cluster_sector(fs, cluster, 0, &lba);
+    if (result < 0) return result;
+    result = fat_read_sector(fs, lba, scratch);
+    if (result < 0) return result;
+    if (memcmp(scratch, ".          ", 11) ||
+        memcmp(scratch + 32, "..         ", 11) ||
+        scratch[11] != FAT32_ATTR_DIR ||
+        scratch[43] != FAT32_ATTR_DIR)
+        return OS_ERR_BAD_FORMAT;
+    fat_set_entry_cluster(scratch + 32,
+                          parent_cluster == fs->root_cluster ?
+                          0 : parent_cluster);
+    result = partition_write_fs(fs->device, lba, 1, scratch);
+    if (result < 0) fat_mark_error(fs);
+    return result;
+}
+
+static int fat_remove_new_name(fat32_info_t *fs,
+                                const fat_dir_slot_t slots[FAT32_LFN_SLOTS + 2],
+                                unsigned lfn_count, uint8_t *scratch)
+{
+    uint64_t ino = slots[lfn_count].lba * fs->sector_size +
+                   slots[lfn_count].offset;
+    int result = fat_delete_slot(fs, ino, false, scratch);
+    for (unsigned i = 0; i < lfn_count; i++) {
+        uint64_t lfn_ino = slots[i].lba * fs->sector_size + slots[i].offset;
+        int removed = fat_delete_slot(fs, lfn_ino, true, scratch);
+        if (removed < 0 && result >= 0) result = removed;
+    }
+    if (result < 0) fat_mark_error(fs);
+    return result;
+}
+
+static int fat_rename(inode_t *old_dir, dentry_t *old_dentry,
+                       inode_t *new_dir, const char *new_name)
+{
+    if (!old_dentry->inode || old_dir->sb != new_dir->sb)
+        return OS_ERR_CROSS_DEVICE;
+    fat32_info_t *fs = old_dir->sb->private_data;
+    fat32_node_t *old_parent = old_dir->private_data;
+    fat32_node_t *new_parent = new_dir->private_data;
+    fat32_node_t *node = old_dentry->inode->private_data;
+    if ((old_parent->attrs | new_parent->attrs) & FAT32_ATTR_READ_ONLY)
+        return OS_ERR_READ_ONLY;
+    uint8_t *scratch = kmalloc(fs->sector_size);
+    if (!scratch) return OS_ERR_NO_MEMORY;
+    mutex_lock(&fs->io_lock);
+    int result = fat_has_error(fs) ? OS_ERR_IO : 0;
+    if (result < 0) goto rename_done;
+    fat32_iter_t it;
+    result = fat_iter_init(fs, &it, old_parent->first_cluster);
+    if (result < 0) goto rename_done;
+    fat32_entry_t source;
+    while ((result = fat_iter_next(fs, &it, &source)) > 0) {
+        if (source.ino == old_dentry->inode->ino) break;
+    }
+    kfree(it.sector);
+    if (result == 0) result = OS_ERR_NOT_FOUND;
+    if (result < 0) goto rename_done;
+
+    uint16_t units[256];
+    uint8_t sfn[11];
+    unsigned unit_count, lfn_count;
+    fat_dir_slot_t slots[FAT32_LFN_SLOTS + 2];
+    bool terminator;
+    result = fat_prepare_name(fs, new_parent, new_name, units,
+                              &unit_count, sfn, &lfn_count, slots,
+                              &terminator, scratch);
+    if (result < 0) goto rename_done;
+
+    uint8_t entry[32];
+    result = fat_read_sector(fs, source.ino / fs->sector_size, scratch);
+    if (result < 0) goto rename_done;
+    memcpy(entry, scratch + source.ino % fs->sector_size, 32);
+    if (entry[0] == 0 || entry[0] == 0xe5 ||
+        entry[11] == FAT32_ATTR_LFN) {
+        result = OS_ERR_BAD_FORMAT;
+        goto rename_done;
+    }
+    memcpy(entry, sfn, 11);
+    result = fat_publish_name(fs, units, unit_count, sfn, lfn_count,
+                              slots, terminator, entry, scratch);
+    if (result < 0) {
+        fat_mark_error(fs);
+        goto rename_done;
+    }
+    bool moved_directory = S_ISDIR(old_dentry->inode->mode) &&
+                           old_dir != new_dir;
+    if (moved_directory) {
+        result = fat_update_dotdot(fs, node->first_cluster,
+                                    new_parent->first_cluster, scratch);
+        if (result < 0) {
+            (void)fat_remove_new_name(fs, slots, lfn_count, scratch);
+            goto rename_done;
+        }
+    }
+    result = fat_delete_slot(fs, source.ino, false, scratch);
+    if (result < 0) {
+        if (moved_directory &&
+            fat_update_dotdot(fs, node->first_cluster,
+                               old_parent->first_cluster, scratch) < 0)
+            fat_mark_error(fs);
+        (void)fat_remove_new_name(fs, slots, lfn_count, scratch);
+        goto rename_done;
+    }
+    for (unsigned i = 0; i < source.lfn_count; i++) {
+        if (fat_delete_slot(fs, source.lfn_slots[i], true, scratch) < 0) {
+            fat_mark_error(fs);
+            break;
+        }
+    }
+    /* The directory entry offset is the FAT inode identity. Move its cache
+     * key while io_lock still excludes reads, writes and other lookups. */
+    mutex_lock(&fat_inode_cache_lock);
+    list_del_init(&old_dentry->inode->lru_node);
+    old_dentry->inode->ino = slots[lfn_count].lba * fs->sector_size +
+                             slots[lfn_count].offset;
+    list_add_tail(&old_dentry->inode->lru_node,
+                  fat_inode_bucket(old_dir->sb, old_dentry->inode->ino));
+    mutex_unlock(&fat_inode_cache_lock);
+    result = 0;
+rename_done:
+    mutex_unlock(&fs->io_lock);
+    kfree(scratch);
+    return result;
 }
 
 static int fat_lookup(inode_t *dir, dentry_t *dentry)
