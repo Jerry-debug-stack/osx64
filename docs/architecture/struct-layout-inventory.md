@@ -65,21 +65,21 @@
 | `include/machine/apic.h:225` | `IoAPIC` | 设备相关 | 待审 |
 | `include/machine/cpu.h:14` | `CPU_ITEM` | GS 偏移约束 | 已整理 |
 | `include/machine/cpu.h:72` | `GLOBAL_CPU` | 每 CPU 内部结构 | 已审：保留布局 |
-| `include/machine/disk/ahci.h:17` | `fis_reg_h2d_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:44` | `fis_reg_d2h_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:71` | `fis_data_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:81` | `fis_pio_setup_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:111` | `fis_dma_setup_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:133` | `hba_port_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:155` | `hba_mem_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:176` | `hba_fis_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:195` | `hba_cmd_header_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:216` | `hba_prdt_entry_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:226` | `hba_cmd_tbl_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:237` | `ahci_identify_t` | 固定布局 | 待审 |
-| `include/machine/disk/ahci.h:377` | `ahci_request` | 设备相关 | 待审 |
-| `include/machine/disk/ahci.h:395` | `ahci_device_t` | 设备相关 | 待审 |
-| `include/machine/disk/ahci.h:413` | `ahci_manager_t` | 设备相关 | 待审 |
+| `include/machine/disk/ahci.h:17` | `fis_reg_h2d_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:44` | `fis_reg_d2h_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:71` | `fis_data_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:81` | `fis_pio_setup_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:111` | `fis_dma_setup_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:133` | `hba_port_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:155` | `hba_mem_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:176` | `hba_fis_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:195` | `hba_cmd_header_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:216` | `hba_prdt_entry_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:226` | `hba_cmd_tbl_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:237` | `ahci_identify_t` | 固定布局 | 已审：保留布局 |
+| `include/machine/disk/ahci.h:377` | `ahci_request` | 设备相关 | 已整理 |
+| `include/machine/disk/ahci.h:395` | `ahci_device_t` | 设备相关 | 已整理 |
+| `include/machine/disk/ahci.h:413` | `ahci_manager_t` | 设备相关 | 已整理 |
 | `include/machine/disk/diskoperation.h:4` | `DiskOperation` | 设备相关 | 待审 |
 | `include/machine/keyboard.h:45` | `kbd_status_t` | 设备相关 | 待审 |
 | `include/machine/usb/config.h:12` | `usb_bot_interface` | 设备相关 | 待审 |
