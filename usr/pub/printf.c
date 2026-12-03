@@ -12,10 +12,10 @@
 const char numString[] = "0123456789abcdefghijklmnopqrstuvwxyz";
 const char numStringUpper[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-static uint32_t u_vformat(char *buf, uint32_t size,
-                          const char *fmt, va_list args);
+static uint32_t u_vformat(char *buf, uint32_t size, const char *fmt, va_list args);
 
-uint32_t u_format(char *buf, uint32_t capacity, const char *fmt, ...){
+uint32_t u_format(char *buf, uint32_t capacity, const char *fmt, ...)
+{
     va_list args;
     va_start(args, fmt);
     uint32_t written = u_vformat(buf, capacity, fmt, args);
@@ -25,8 +25,7 @@ uint32_t u_format(char *buf, uint32_t capacity, const char *fmt, ...){
 
 static const char int64_min[] = "-9223372036854775808";
 
-static uint32_t u_vformat(char *buf, uint32_t size,
-                          const char *fmt, va_list args)
+static uint32_t u_vformat(char *buf, uint32_t size, const char *fmt, va_list args)
 {
     if (!size || !buf || !fmt)
         return 0;
@@ -50,9 +49,9 @@ static uint32_t u_vformat(char *buf, uint32_t size,
                 i++;
                 continue;
             } else if (fmt[i] == 's') {
-                char* str = va_arg(args, char*);
+                char *str = va_arg(args, char *);
                 uint32_t j = 0;
-                if (str == (void*)0) {
+                if (str == (void *)0) {
                     str = "(null)";
                 }
                 while (str[j] != '\0' && pos < size - 1) {
@@ -71,7 +70,7 @@ static uint32_t u_vformat(char *buf, uint32_t size,
                 goto parse_hex;
             } else if (fmt[i] == 'f') {
                 double d = va_arg(args, double);
-                int precision = 6;  // 默认精度，以后可从格式中解析
+                int precision = 6; // 默认精度，以后可从格式中解析
                 char buf_int[32], buf_frac[32];
                 uint64_t int_part, frac_part;
                 int negative = 0;
@@ -105,8 +104,9 @@ static uint32_t u_vformat(char *buf, uint32_t size,
 
                 // 计算小数部分并四舍五入
                 double multiplier = 1.0;
-                for (int j = 0; j < precision; j++) multiplier *= 10.0;
-                frac_part = (uint64_t)(frac_d * multiplier + 0.5);  // 简单的四舍五入
+                for (int j = 0; j < precision; j++)
+                    multiplier *= 10.0;
+                frac_part = (uint64_t)(frac_d * multiplier + 0.5); // 简单的四舍五入
 
                 // 处理进位
                 if (frac_part >= (uint64_t)multiplier) {
@@ -133,10 +133,14 @@ static uint32_t u_vformat(char *buf, uint32_t size,
                 // 如果小数部分不足精度，前面补零已经在循环中实现（因为循环固定次数）
 
                 // 输出
-                if (negative && pos < size-1) buf[pos++] = '-';
-                while (*p_int && pos < size-1) buf[pos++] = *p_int++;
-                if (precision > 0 && pos < size-1) buf[pos++] = '.';
-                while (*p_frac && pos < size-1) buf[pos++] = *p_frac++;
+                if (negative && pos < size - 1)
+                    buf[pos++] = '-';
+                while (*p_int && pos < size - 1)
+                    buf[pos++] = *p_int++;
+                if (precision > 0 && pos < size - 1)
+                    buf[pos++] = '.';
+                while (*p_frac && pos < size - 1)
+                    buf[pos++] = *p_frac++;
 
                 i++;
                 continue;
@@ -293,14 +297,16 @@ static uint32_t u_vformat(char *buf, uint32_t size,
     return pos;
 }
 
-
 // 跳过空白字符
-static void skip_whitespace(const char **s) {
-    while (isspace(**s)) (*s)++;
+static void skip_whitespace(const char **s)
+{
+    while (isspace(**s))
+        (*s)++;
 }
 
 // 将字符串转换为整数
-static uint64_t str2uint(const char **s, int base, int *chars_used) {
+static uint64_t str2uint(const char **s, int base, int *chars_used)
+{
     const char *p = *s;
     uint64_t val = 0;
     int count = 0;
@@ -316,7 +322,8 @@ static uint64_t str2uint(const char **s, int base, int *chars_used) {
                 break;
         } else
             break;
-        if (digit >= base) break;
+        if (digit >= base)
+            break;
         val = val * base + digit;
         p++;
         count++;
@@ -326,7 +333,8 @@ static uint64_t str2uint(const char **s, int base, int *chars_used) {
     return val;
 }
 
-static int vsscanf(const char *str, const char *fmt, va_list ap) {
+static int vsscanf(const char *str, const char *fmt, va_list ap)
+{
     int matched = 0;
     const char *s = str;
     const char *f = fmt;
@@ -340,7 +348,8 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
         if (*f == '%') {
             f++;
             if (*f == '%') {
-                if (*s != '%') break;
+                if (*s != '%')
+                    break;
                 s++;
                 f++;
                 continue;
@@ -358,10 +367,13 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 }
             }
             int skip_ws = 1;
-            if (*f == 'c') skip_ws = 0;
+            if (*f == 'c')
+                skip_ws = 0;
 
-            if (skip_ws) skip_whitespace(&s);
-            if (*s == '\0') break;
+            if (skip_ws)
+                skip_whitespace(&s);
+            if (*s == '\0')
+                break;
 
             if (*f == 'd') {
                 int negative = 0;
@@ -373,16 +385,17 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 }
                 int used;
                 uint64_t uval = str2uint(&s, 10, &used);
-                if (used == 0) break;
+                if (used == 0)
+                    break;
                 int64_t val = negative ? -(int64_t)uval : (int64_t)uval;
                 if (longmod == 2) {
-                    long long *p = va_arg(ap, long long*);
+                    long long *p = va_arg(ap, long long *);
                     *p = (long long)val;
                 } else if (longmod == 1) {
-                    long *p = va_arg(ap, long*);
+                    long *p = va_arg(ap, long *);
                     *p = (long)val;
                 } else {
-                    int *p = va_arg(ap, int*);
+                    int *p = va_arg(ap, int *);
                     *p = (int)val;
                 }
                 matched++;
@@ -410,16 +423,17 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 }
                 int used;
                 uint64_t uval = str2uint(&s, base, &used);
-                if (used == 0) break;
+                if (used == 0)
+                    break;
                 int64_t val = negative ? -(int64_t)uval : (int64_t)uval;
                 if (longmod == 2) {
-                    long long *p = va_arg(ap, long long*);
+                    long long *p = va_arg(ap, long long *);
                     *p = (long long)val;
                 } else if (longmod == 1) {
-                    long *p = va_arg(ap, long*);
+                    long *p = va_arg(ap, long *);
                     *p = (long)val;
                 } else {
-                    int *p = va_arg(ap, int*);
+                    int *p = va_arg(ap, int *);
                     *p = (int)val;
                 }
                 matched++;
@@ -429,15 +443,16 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 // 无符号十进制
                 int used;
                 uint64_t val = str2uint(&s, 10, &used);
-                if (used == 0) break;
+                if (used == 0)
+                    break;
                 if (longmod == 2) {
-                    unsigned long long *p = va_arg(ap, unsigned long long*);
+                    unsigned long long *p = va_arg(ap, unsigned long long *);
                     *p = (unsigned long long)val;
                 } else if (longmod == 1) {
-                    unsigned long *p = va_arg(ap, unsigned long*);
+                    unsigned long *p = va_arg(ap, unsigned long *);
                     *p = (unsigned long)val;
                 } else {
-                    unsigned int *p = va_arg(ap, unsigned int*);
+                    unsigned int *p = va_arg(ap, unsigned int *);
                     *p = (unsigned int)val;
                 }
                 matched++;
@@ -447,15 +462,16 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 // 十六进制
                 int used;
                 uint64_t val = str2uint(&s, 16, &used);
-                if (used == 0) break;
+                if (used == 0)
+                    break;
                 if (longmod == 2) {
-                    unsigned long long *p = va_arg(ap, unsigned long long*);
+                    unsigned long long *p = va_arg(ap, unsigned long long *);
                     *p = val;
                 } else if (longmod == 1) {
-                    unsigned long *p = va_arg(ap, unsigned long*);
+                    unsigned long *p = va_arg(ap, unsigned long *);
                     *p = (unsigned long)val;
                 } else {
-                    unsigned int *p = va_arg(ap, unsigned int*);
+                    unsigned int *p = va_arg(ap, unsigned int *);
                     *p = (unsigned int)val;
                 }
                 matched++;
@@ -465,15 +481,16 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 // 八进制
                 int used;
                 uint64_t val = str2uint(&s, 8, &used);
-                if (used == 0) break;
+                if (used == 0)
+                    break;
                 if (longmod == 2) {
-                    unsigned long long *p = va_arg(ap, unsigned long long*);
+                    unsigned long long *p = va_arg(ap, unsigned long long *);
                     *p = val;
                 } else if (longmod == 1) {
-                    unsigned long *p = va_arg(ap, unsigned long*);
+                    unsigned long *p = va_arg(ap, unsigned long *);
                     *p = (unsigned long)val;
                 } else {
-                    unsigned int *p = va_arg(ap, unsigned int*);
+                    unsigned int *p = va_arg(ap, unsigned int *);
                     *p = (unsigned int)val;
                 }
                 matched++;
@@ -482,8 +499,9 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
             } else if (*f == 's') {
                 // 字符串（跳过前导空白，然后读取非空白字符）
                 skip_whitespace(&s);
-                if (*s == '\0') break;
-                char *out = va_arg(ap, char*);
+                if (*s == '\0')
+                    break;
+                char *out = va_arg(ap, char *);
                 while (*s && !isspace(*s)) {
                     *out++ = *s++;
                 }
@@ -493,7 +511,7 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 continue;
             } else if (*f == 'c') {
                 // 字符（不跳过空白）
-                char *out = va_arg(ap, char*);
+                char *out = va_arg(ap, char *);
                 *out = *s++;
                 matched++;
                 f++;
@@ -502,9 +520,10 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 // 指针（十六进制地址）
                 int used;
                 uint64_t val = str2uint(&s, 16, &used);
-                if (used == 0) break;
-                void **p = va_arg(ap, void**);
-                *p = (void*)(uintptr_t)val;
+                if (used == 0)
+                    break;
+                void **p = va_arg(ap, void **);
+                *p = (void *)(uintptr_t)val;
                 matched++;
                 f++;
                 continue;
@@ -513,7 +532,8 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
                 f++;
             }
         } else {
-            if (*f != *s) break;
+            if (*f != *s)
+                break;
             f++;
             s++;
         }
@@ -521,7 +541,8 @@ static int vsscanf(const char *str, const char *fmt, va_list ap) {
     return matched;
 }
 
-int sscanf(const char *str, const char *fmt, ...) {
+int sscanf(const char *str, const char *fmt, ...)
+{
     va_list ap;
     va_start(ap, fmt);
     int ret = vsscanf(str, fmt, ap);
@@ -545,21 +566,25 @@ static int u_vprintf_fd(int fd, const char *fmt, va_list args)
         if (written < capacity - 1)
             break;
         if (capacity > INT32_MAX / 2) {
-            if (buf != local) free(buf);
+            if (buf != local)
+                free(buf);
             return OS_ERR_TOO_LARGE;
         }
         uint32_t next_capacity = capacity * 2;
         char *larger = malloc(next_capacity);
         if (!larger) {
-            if (buf != local) free(buf);
+            if (buf != local)
+                free(buf);
             return OS_ERR_NO_MEMORY;
         }
-        if (buf != local) free(buf);
+        if (buf != local)
+            free(buf);
         buf = larger;
         capacity = next_capacity;
     }
     ssize_t result = u_write_all(fd, buf, written);
-    if (buf != local) free(buf);
+    if (buf != local)
+        free(buf);
     if (result < 0)
         return (int)result;
     return result == (ssize_t)written ? (int)written : OS_ERR_IO;

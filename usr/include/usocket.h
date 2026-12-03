@@ -25,8 +25,8 @@
 
 typedef struct os_sockaddr_in {
     uint16_t family;
-    uint16_t port;       /* Network byte order in memory. */
-    uint32_t address;    /* Network byte order in memory. */
+    uint16_t port;    /* Network byte order in memory. */
+    uint32_t address; /* Network byte order in memory. */
     uint8_t zero[8];
 } os_sockaddr_in_t;
 
@@ -34,5 +34,11 @@ typedef struct os_timeval {
     int64_t sec;
     int64_t usec;
 } os_timeval_t;
+
+_Static_assert(sizeof(os_sockaddr_in_t) == 16, "IPv4 address ABI layout");
+_Static_assert(sizeof(os_timeval_t) == 16, "socket timeval ABI layout");
+
+_Static_assert(sizeof(os_sockaddr_in_t) == 16, "IPv4 address ABI layout");
+_Static_assert(sizeof(os_timeval_t) == 16, "socket timeval ABI layout");
 
 #endif

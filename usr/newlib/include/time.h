@@ -25,13 +25,11 @@
 #endif
 
 int clock_gettime(clockid_t clock_id, struct timespec *tp);
-int clock_nanosleep(clockid_t clock_id, int flags,
-                    const struct timespec *request,
+int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *request,
                     struct timespec *remaining);
 int clock_getres(clockid_t clock_id, struct timespec *res);
 int clock_settime(clockid_t clock_id, const struct timespec *tp);
 int nanosleep(const struct timespec *request, struct timespec *remaining);
-char *strptime(const char *__restrict s, const char *__restrict format,
-               struct tm *__restrict tm);
+char *strptime(const char *__restrict s, const char *__restrict format, struct tm *__restrict tm);
 
 #endif

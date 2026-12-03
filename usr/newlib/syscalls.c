@@ -69,10 +69,9 @@ extern int __os_sys_socket_bind(int, const struct sockaddr *, socklen_t);
 extern int __os_sys_socket_listen(int, int);
 extern int __os_sys_socket_connect(int, const struct sockaddr *, socklen_t);
 extern int __os_sys_socket_accept(int, struct sockaddr *, socklen_t *);
-extern int __os_sys_socket_sendto(int, const void *, size_t, int,
-                                   const struct sockaddr *, socklen_t);
-extern int __os_sys_socket_recvfrom(int, void *, size_t, int,
-                                     struct sockaddr *, socklen_t *);
+extern int __os_sys_socket_sendto(int, const void *, size_t, int, const struct sockaddr *,
+                                  socklen_t);
+extern int __os_sys_socket_recvfrom(int, void *, size_t, int, struct sockaddr *, socklen_t *);
 extern int __os_sys_socket_shutdown(int, int);
 extern int __os_sys_socket_name(int, struct sockaddr *, socklen_t *, int);
 extern int __os_sys_socket_option(int, int, int, void *, socklen_t *, int);
@@ -192,17 +191,17 @@ typedef struct {
 } raw_termios_t;
 
 /* osx64 open(2) values; newlib has a different set in fcntl.h. */
-#define OS_O_ACCMODE    00000003
-#define OS_O_CREAT      00000100
-#define OS_O_EXCL       00000200
-#define OS_O_NOCTTY     00000400
-#define OS_O_TRUNC      00001000
-#define OS_O_APPEND     00002000
-#define OS_O_NONBLOCK   00004000
-#define OS_O_SYNC       00010000
-#define OS_O_DIRECTORY  00200000
-#define OS_O_NOFOLLOW   00400000
-#define OS_O_CLOEXEC    02000000
+#define OS_O_ACCMODE 00000003
+#define OS_O_CREAT 00000100
+#define OS_O_EXCL 00000200
+#define OS_O_NOCTTY 00000400
+#define OS_O_TRUNC 00001000
+#define OS_O_APPEND 00002000
+#define OS_O_NONBLOCK 00004000
+#define OS_O_SYNC 00010000
+#define OS_O_DIRECTORY 00200000
+#define OS_O_NOFOLLOW 00400000
+#define OS_O_CLOEXEC 02000000
 
 /* crt0 calls this after publishing environ and before application ctors. */
 void __os_locale_init(void)
@@ -213,47 +212,88 @@ void __os_locale_init(void)
 static int os_errno(int result)
 {
     switch (result) {
-    case OS_ERR_INVALID: return EINVAL;
-    case OS_ERR_BAD_ADDRESS: return EFAULT;
-    case OS_ERR_NO_MEMORY: return ENOMEM;
-    case OS_ERR_NOT_FOUND: return ENOENT;
-    case OS_ERR_EXISTS: return EEXIST;
-    case OS_ERR_BAD_FD: return EBADF;
-    case OS_ERR_NOT_DIR: return ENOTDIR;
-    case OS_ERR_IS_DIR: return EISDIR;
-    case OS_ERR_BUSY: return EBUSY;
-    case OS_ERR_READ_ONLY: return EROFS;
-    case OS_ERR_NO_SPACE: return ENOSPC;
-    case OS_ERR_TIMEOUT: return ETIMEDOUT;
-    case OS_ERR_INTERRUPTED: return EINTR;
-    case OS_ERR_AGAIN: return EAGAIN;
-    case OS_ERR_UNAVAILABLE: return ENODEV;
-    case OS_ERR_BAD_FORMAT: return ENOEXEC;
-    case OS_ERR_TRUNCATED: return EOVERFLOW;
-    case OS_ERR_NET_UNREACH: return ENETUNREACH;
-    case OS_ERR_CONN_RESET: return ECONNRESET;
-    case OS_ERR_ICMP: return EHOSTUNREACH;
-    case OS_ERR_TOO_LARGE: return EOVERFLOW;
-    case OS_ERR_ADDR_IN_USE: return EADDRINUSE;
-    case OS_ERR_NO_CHILD: return ECHILD;
-    case OS_ERR_UNSUPPORTED: return ENOTSUP;
-    case OS_ERR_AF_UNSUPPORTED: return EAFNOSUPPORT;
-    case OS_ERR_INVALID_ENCODING: return EILSEQ;
-    case OS_ERR_NAME_TOO_LONG: return ENAMETOOLONG;
-    case OS_ERR_TOO_MANY_FILES: return EMFILE;
-    case OS_ERR_NOT_EMPTY: return ENOTEMPTY;
-    case OS_ERR_CROSS_DEVICE: return EXDEV;
-    case OS_ERR_TOO_MANY_LINKS: return EMLINK;
-    case OS_ERR_NOT_PERMITTED: return EPERM;
-    case OS_ERR_ACCESS: return EACCES;
-    case OS_ERR_NO_DEVICE: return ENXIO;
-    case OS_ERR_SPIPE: return ESPIPE;
-    case OS_ERR_NO_PROCESS: return ESRCH;
-    case OS_ERR_SYMLINK_LOOP: return ELOOP;
-    case OS_ERR_IN_PROGRESS: return EINPROGRESS;
-    case OS_ERR_ALREADY: return EALREADY;
-    case OS_ERR_BROKEN_PIPE: return EPIPE;
-    default: return EIO;
+        case OS_ERR_INVALID:
+            return EINVAL;
+        case OS_ERR_BAD_ADDRESS:
+            return EFAULT;
+        case OS_ERR_NO_MEMORY:
+            return ENOMEM;
+        case OS_ERR_NOT_FOUND:
+            return ENOENT;
+        case OS_ERR_EXISTS:
+            return EEXIST;
+        case OS_ERR_BAD_FD:
+            return EBADF;
+        case OS_ERR_NOT_DIR:
+            return ENOTDIR;
+        case OS_ERR_IS_DIR:
+            return EISDIR;
+        case OS_ERR_BUSY:
+            return EBUSY;
+        case OS_ERR_READ_ONLY:
+            return EROFS;
+        case OS_ERR_NO_SPACE:
+            return ENOSPC;
+        case OS_ERR_TIMEOUT:
+            return ETIMEDOUT;
+        case OS_ERR_INTERRUPTED:
+            return EINTR;
+        case OS_ERR_AGAIN:
+            return EAGAIN;
+        case OS_ERR_UNAVAILABLE:
+            return ENODEV;
+        case OS_ERR_BAD_FORMAT:
+            return ENOEXEC;
+        case OS_ERR_TRUNCATED:
+            return EOVERFLOW;
+        case OS_ERR_NET_UNREACH:
+            return ENETUNREACH;
+        case OS_ERR_CONN_RESET:
+            return ECONNRESET;
+        case OS_ERR_ICMP:
+            return EHOSTUNREACH;
+        case OS_ERR_TOO_LARGE:
+            return EOVERFLOW;
+        case OS_ERR_ADDR_IN_USE:
+            return EADDRINUSE;
+        case OS_ERR_NO_CHILD:
+            return ECHILD;
+        case OS_ERR_UNSUPPORTED:
+            return ENOTSUP;
+        case OS_ERR_AF_UNSUPPORTED:
+            return EAFNOSUPPORT;
+        case OS_ERR_INVALID_ENCODING:
+            return EILSEQ;
+        case OS_ERR_NAME_TOO_LONG:
+            return ENAMETOOLONG;
+        case OS_ERR_TOO_MANY_FILES:
+            return EMFILE;
+        case OS_ERR_NOT_EMPTY:
+            return ENOTEMPTY;
+        case OS_ERR_CROSS_DEVICE:
+            return EXDEV;
+        case OS_ERR_TOO_MANY_LINKS:
+            return EMLINK;
+        case OS_ERR_NOT_PERMITTED:
+            return EPERM;
+        case OS_ERR_ACCESS:
+            return EACCES;
+        case OS_ERR_NO_DEVICE:
+            return ENXIO;
+        case OS_ERR_SPIPE:
+            return ESPIPE;
+        case OS_ERR_NO_PROCESS:
+            return ESRCH;
+        case OS_ERR_SYMLINK_LOOP:
+            return ELOOP;
+        case OS_ERR_IN_PROGRESS:
+            return EINPROGRESS;
+        case OS_ERR_ALREADY:
+            return EALREADY;
+        case OS_ERR_BROKEN_PIPE:
+            return EPIPE;
+        default:
+            return EIO;
     }
 }
 
@@ -271,7 +311,10 @@ static int failed(int result)
 
 int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
 {
-    if (count > 64) { set_errno(EINVAL); return -1; }
+    if (count > 64) {
+        set_errno(EINVAL);
+        return -1;
+    }
     int result = __os_sys_poll(fds, (unsigned int)count, timeout_ms);
     return result < 0 ? failed(result) : result;
 }
@@ -279,8 +322,7 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
 /* select(2) is a compatibility view over the kernel poll primitive.  The
  * kernel has no separate select entry and should not grow one: all of its
  * pollable objects already report readiness through poll. */
-int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
-           struct timeval *timeout)
+int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout)
 {
     if (nfds < 0 || nfds > 64 || nfds > FD_SETSIZE) {
         set_errno(EINVAL);
@@ -291,16 +333,14 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
     if (!timeout) {
         timeout_ms = -1;
     } else {
-        if (timeout->tv_sec < 0 || timeout->tv_usec < 0 ||
-            timeout->tv_usec >= 1000000) {
+        if (timeout->tv_sec < 0 || timeout->tv_usec < 0 || timeout->tv_usec >= 1000000) {
             set_errno(EINVAL);
             return -1;
         }
         if (timeout->tv_sec > INT_MAX / 1000)
             timeout_ms = INT_MAX;
         else {
-            long long ms = (long long)timeout->tv_sec * 1000 +
-                           (timeout->tv_usec + 999) / 1000;
+            long long ms = (long long)timeout->tv_sec * 1000 + (timeout->tv_usec + 999) / 1000;
             timeout_ms = ms > INT_MAX ? INT_MAX : (int)ms;
         }
     }
@@ -329,9 +369,12 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
     if (result < 0)
         return -1;
 
-    if (readfds) FD_ZERO(readfds);
-    if (writefds) FD_ZERO(writefds);
-    if (exceptfds) FD_ZERO(exceptfds);
+    if (readfds)
+        FD_ZERO(readfds);
+    if (writefds)
+        FD_ZERO(writefds);
+    if (exceptfds)
+        FD_ZERO(exceptfds);
 
     int ready = 0;
     bool bad_fd = false;
@@ -396,11 +439,10 @@ int accept(int fd, struct sockaddr *address, socklen_t *length)
     return result < 0 ? failed(result) : result;
 }
 
-ssize_t sendto(int fd, const void *data, size_t length, int flags,
-               const struct sockaddr *address, socklen_t address_length)
+ssize_t sendto(int fd, const void *data, size_t length, int flags, const struct sockaddr *address,
+               socklen_t address_length)
 {
-    int result = __os_sys_socket_sendto(fd, data, length, flags,
-                                        address, address_length);
+    int result = __os_sys_socket_sendto(fd, data, length, flags, address, address_length);
     return result < 0 ? failed(result) : result;
 }
 
@@ -409,11 +451,10 @@ ssize_t send(int fd, const void *data, size_t length, int flags)
     return sendto(fd, data, length, flags, NULL, 0);
 }
 
-ssize_t recvfrom(int fd, void *data, size_t length, int flags,
-                 struct sockaddr *address, socklen_t *address_length)
+ssize_t recvfrom(int fd, void *data, size_t length, int flags, struct sockaddr *address,
+                 socklen_t *address_length)
 {
-    int result = __os_sys_socket_recvfrom(fd, data, length, flags,
-                                          address, address_length);
+    int result = __os_sys_socket_recvfrom(fd, data, length, flags, address, address_length);
     return result < 0 ? failed(result) : result;
 }
 
@@ -440,59 +481,88 @@ int getpeername(int fd, struct sockaddr *address, socklen_t *length)
     return result < 0 ? failed(result) : result;
 }
 
-int setsockopt(int fd, int level, int option, const void *value,
-               socklen_t length)
+int setsockopt(int fd, int level, int option, const void *value, socklen_t length)
 {
-    int result = __os_sys_socket_option(fd, level, option, (void *)value,
-                                        &length, 1);
+    int result = __os_sys_socket_option(fd, level, option, (void *)value, &length, 1);
     return result < 0 ? failed(result) : result;
 }
 
-int getsockopt(int fd, int level, int option, void *value,
-               socklen_t *length)
+int getsockopt(int fd, int level, int option, void *value, socklen_t *length)
 {
     int result = __os_sys_socket_option(fd, level, option, value, length, 0);
-    if (result < 0) return failed(result);
+    if (result < 0)
+        return failed(result);
     if (level == SOL_SOCKET && option == SO_ERROR) {
         int code = *(int *)value;
-        if (code < 0) *(int *)value = os_errno(code);
+        if (code < 0)
+            *(int *)value = os_errno(code);
     }
     return 0;
 }
 
-uint16_t htons(uint16_t value) { return __builtin_bswap16(value); }
-uint16_t ntohs(uint16_t value) { return __builtin_bswap16(value); }
-uint32_t htonl(uint32_t value) { return __builtin_bswap32(value); }
-uint32_t ntohl(uint32_t value) { return __builtin_bswap32(value); }
+uint16_t htons(uint16_t value)
+{
+    return __builtin_bswap16(value);
+}
+uint16_t ntohs(uint16_t value)
+{
+    return __builtin_bswap16(value);
+}
+uint32_t htonl(uint32_t value)
+{
+    return __builtin_bswap32(value);
+}
+uint32_t ntohl(uint32_t value)
+{
+    return __builtin_bswap32(value);
+}
 
 int inet_pton(int family, const char *text, void *address)
 {
-    if (family != AF_INET) { set_errno(EAFNOSUPPORT); return -1; }
-    if (!text || !address) { set_errno(EFAULT); return -1; }
+    if (family != AF_INET) {
+        set_errno(EAFNOSUPPORT);
+        return -1;
+    }
+    if (!text || !address) {
+        set_errno(EFAULT);
+        return -1;
+    }
     unsigned char bytes[4];
     const char *p = text;
     for (int part = 0; part < 4; part++) {
         unsigned value = 0, digits = 0;
         while (*p >= '0' && *p <= '9') {
             value = value * 10U + (unsigned)(*p++ - '0');
-            if (++digits > 3 || value > 255) return 0;
+            if (++digits > 3 || value > 255)
+                return 0;
         }
-        if (!digits) return 0;
+        if (!digits)
+            return 0;
         bytes[part] = (unsigned char)value;
         if (part < 3) {
-            if (*p++ != '.') return 0;
-        } else if (*p) return 0;
+            if (*p++ != '.')
+                return 0;
+        } else if (*p)
+            return 0;
     }
     memcpy(address, bytes, sizeof(bytes));
     return 1;
 }
 
-char *inet_ntop(int family, const void *address, char *text,
-                socklen_t length)
+char *inet_ntop(int family, const void *address, char *text, socklen_t length)
 {
-    if (family != AF_INET) { set_errno(EAFNOSUPPORT); return NULL; }
-    if (!address || !text) { set_errno(EFAULT); return NULL; }
-    if (length < INET_ADDRSTRLEN) { set_errno(ENOSPC); return NULL; }
+    if (family != AF_INET) {
+        set_errno(EAFNOSUPPORT);
+        return NULL;
+    }
+    if (!address || !text) {
+        set_errno(EFAULT);
+        return NULL;
+    }
+    if (length < INET_ADDRSTRLEN) {
+        set_errno(ENOSPC);
+        return NULL;
+    }
     const unsigned char *p = address;
     snprintf(text, length, "%u.%u.%u.%u", p[0], p[1], p[2], p[3]);
     return text;
@@ -502,36 +572,54 @@ static int map_open_flags(int flags)
 {
     int result = flags & O_ACCMODE;
 
-    if (flags & O_CREAT) result |= OS_O_CREAT;
-    if (flags & O_EXCL) result |= OS_O_EXCL;
-    if (flags & O_NOCTTY) result |= OS_O_NOCTTY;
-    if (flags & O_TRUNC) result |= OS_O_TRUNC;
-    if (flags & O_APPEND) result |= OS_O_APPEND;
-    if (flags & O_NONBLOCK) result |= OS_O_NONBLOCK;
-    if (flags & O_SYNC) result |= OS_O_SYNC;
-    if (flags & O_DIRECTORY) result |= OS_O_DIRECTORY;
-    if (flags & O_NOFOLLOW) result |= OS_O_NOFOLLOW;
-    if (flags & O_CLOEXEC) result |= OS_O_CLOEXEC;
+    if (flags & O_CREAT)
+        result |= OS_O_CREAT;
+    if (flags & O_EXCL)
+        result |= OS_O_EXCL;
+    if (flags & O_NOCTTY)
+        result |= OS_O_NOCTTY;
+    if (flags & O_TRUNC)
+        result |= OS_O_TRUNC;
+    if (flags & O_APPEND)
+        result |= OS_O_APPEND;
+    if (flags & O_NONBLOCK)
+        result |= OS_O_NONBLOCK;
+    if (flags & O_SYNC)
+        result |= OS_O_SYNC;
+    if (flags & O_DIRECTORY)
+        result |= OS_O_DIRECTORY;
+    if (flags & O_NOFOLLOW)
+        result |= OS_O_NOFOLLOW;
+    if (flags & O_CLOEXEC)
+        result |= OS_O_CLOEXEC;
     return result;
 }
 
 static int map_os_flags_to_newlib(int flags)
 {
     int result = flags & OS_O_ACCMODE;
-    if (flags & OS_O_APPEND) result |= O_APPEND;
-    if (flags & OS_O_NONBLOCK) result |= O_NONBLOCK;
-    if (flags & OS_O_SYNC) result |= O_SYNC;
-    if (flags & OS_O_DIRECTORY) result |= O_DIRECTORY;
-    if (flags & OS_O_NOFOLLOW) result |= O_NOFOLLOW;
+    if (flags & OS_O_APPEND)
+        result |= O_APPEND;
+    if (flags & OS_O_NONBLOCK)
+        result |= O_NONBLOCK;
+    if (flags & OS_O_SYNC)
+        result |= O_SYNC;
+    if (flags & OS_O_DIRECTORY)
+        result |= O_DIRECTORY;
+    if (flags & OS_O_NOFOLLOW)
+        result |= O_NOFOLLOW;
     return result;
 }
 
 static int map_newlib_status_flags(int flags)
 {
     int result = 0;
-    if (flags & O_APPEND) result |= OS_O_APPEND;
-    if (flags & O_NONBLOCK) result |= OS_O_NONBLOCK;
-    if (flags & O_SYNC) result |= OS_O_SYNC;
+    if (flags & O_APPEND)
+        result |= OS_O_APPEND;
+    if (flags & O_NONBLOCK)
+        result |= OS_O_NONBLOCK;
+    if (flags & O_SYNC)
+        result |= OS_O_SYNC;
     return result;
 }
 
@@ -589,8 +677,7 @@ int mkfifoat(int dirfd, const char *path, mode_t mode)
     return mknodat(dirfd, path, S_IFIFO | (mode & 07777), 0);
 }
 
-int utimensat(int dirfd, const char *path,
-              const struct timespec times[2], int flags)
+int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags)
 {
     int result = __os_sys_utimensat(dirfd, path, times, flags);
     return result < 0 ? failed(result) : result;
@@ -633,8 +720,7 @@ int mkdirat(int dirfd, const char *path, mode_t mode)
     return result < 0 ? failed(result) : result;
 }
 
-int renameat(int olddirfd, const char *oldpath,
-             int newdirfd, const char *newpath)
+int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath)
 {
     int result = __os_sys_renameat(olddirfd, oldpath, newdirfd, newpath);
     return result < 0 ? failed(result) : result;
@@ -688,18 +774,27 @@ long pathconf(const char *path, int name)
 {
     (void)path;
     switch (name) {
-    case _PC_LINK_MAX: return 127;
-    case _PC_MAX_CANON: return 255;
-    case _PC_MAX_INPUT: return 255;
-    case _PC_NAME_MAX: return 255;
-    case _PC_PATH_MAX: return 4096;
-    case _PC_PIPE_BUF: return 512;
-    case _PC_CHOWN_RESTRICTED: return 1;
-    case _PC_NO_TRUNC: return 1;
-    case _PC_VDISABLE: return 0;
-    default:
-        set_errno(EINVAL);
-        return -1;
+        case _PC_LINK_MAX:
+            return 127;
+        case _PC_MAX_CANON:
+            return 255;
+        case _PC_MAX_INPUT:
+            return 255;
+        case _PC_NAME_MAX:
+            return 255;
+        case _PC_PATH_MAX:
+            return 4096;
+        case _PC_PIPE_BUF:
+            return 512;
+        case _PC_CHOWN_RESTRICTED:
+            return 1;
+        case _PC_NO_TRUNC:
+            return 1;
+        case _PC_VDISABLE:
+            return 0;
+        default:
+            set_errno(EINVAL);
+            return -1;
     }
 }
 
@@ -745,18 +840,15 @@ extern void (*__fini_array_end[])(void) __attribute__((weak));
 
 void __libc_init_array(void)
 {
-    for (void (**fn)(void) = __preinit_array_start;
-         fn < __preinit_array_end; fn++)
+    for (void (**fn)(void) = __preinit_array_start; fn < __preinit_array_end; fn++)
         (*fn)();
-    for (void (**fn)(void) = __init_array_start;
-         fn < __init_array_end; fn++)
+    for (void (**fn)(void) = __init_array_start; fn < __init_array_end; fn++)
         (*fn)();
 }
 
 void __libc_fini_array(void)
 {
-    for (void (**fn)(void) = __fini_array_end;
-         fn > __fini_array_start; ) {
+    for (void (**fn)(void) = __fini_array_end; fn > __fini_array_start;) {
         --fn;
         (*fn)();
     }
@@ -817,22 +909,22 @@ int setpriority(int which, id_t who, int prio)
 #define OS_RLIMIT_NOFILE_MAX 64
 
 static struct rlimit process_limits[RLIMIT_NLIMITS] = {
-    [RLIMIT_CPU] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_FSIZE] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_DATA] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_STACK] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_CORE] = { 0, 0 },
-    [RLIMIT_RSS] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_NPROC] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_NOFILE] = { OS_RLIMIT_NOFILE_MAX, OS_RLIMIT_NOFILE_MAX },
-    [RLIMIT_MEMLOCK] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_AS] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_LOCKS] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_SIGPENDING] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_MSGQUEUE] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_NICE] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_RTPRIO] = { RLIM_INFINITY, RLIM_INFINITY },
-    [RLIMIT_RTTIME] = { RLIM_INFINITY, RLIM_INFINITY },
+    [RLIMIT_CPU] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_FSIZE] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_DATA] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_STACK] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_CORE] = {0, 0},
+    [RLIMIT_RSS] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_NPROC] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_NOFILE] = {OS_RLIMIT_NOFILE_MAX, OS_RLIMIT_NOFILE_MAX},
+    [RLIMIT_MEMLOCK] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_AS] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_LOCKS] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_SIGPENDING] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_MSGQUEUE] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_NICE] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_RTPRIO] = {RLIM_INFINITY, RLIM_INFINITY},
+    [RLIMIT_RTTIME] = {RLIM_INFINITY, RLIM_INFINITY},
 };
 
 int getrlimit(int resource, struct rlimit *rlim)
@@ -847,13 +939,11 @@ int getrlimit(int resource, struct rlimit *rlim)
 
 int setrlimit(int resource, const struct rlimit *rlim)
 {
-    if (!rlim || resource < 0 || resource >= RLIMIT_NLIMITS ||
-        rlim->rlim_cur > rlim->rlim_max) {
+    if (!rlim || resource < 0 || resource >= RLIMIT_NLIMITS || rlim->rlim_cur > rlim->rlim_max) {
         set_errno(EINVAL);
         return -1;
     }
-    if (resource == RLIMIT_NOFILE &&
-        rlim->rlim_max > OS_RLIMIT_NOFILE_MAX) {
+    if (resource == RLIMIT_NOFILE && rlim->rlim_max > OS_RLIMIT_NOFILE_MAX) {
         set_errno(EINVAL);
         return -1;
     }
@@ -878,36 +968,36 @@ size_t confstr(int name, char *buf, size_t len)
 {
     const char *value;
     switch (name) {
-    case _CS_PATH:
-        value = "/bin:/usr/bin:/usr/local/bin";
-        break;
-    case _CS_GNU_LIBC_VERSION:
-        value = "newlib 4.6.0";
-        break;
-    case _CS_GNU_LIBPTHREAD_VERSION:
-        value = "none";
-        break;
-    case _CS_POSIX_V7_ILP32_OFF32_CFLAGS:
-    case _CS_POSIX_V7_ILP32_OFF32_LDFLAGS:
-    case _CS_POSIX_V7_ILP32_OFF32_LIBS:
-    case _CS_POSIX_V7_ILP32_OFFBIG_CFLAGS:
-    case _CS_POSIX_V7_ILP32_OFFBIG_LDFLAGS:
-    case _CS_POSIX_V7_ILP32_OFFBIG_LIBS:
-    case _CS_POSIX_V7_LP64_OFF64_CFLAGS:
-    case _CS_POSIX_V7_LP64_OFF64_LDFLAGS:
-    case _CS_POSIX_V7_LP64_OFF64_LIBS:
-    case _CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS:
-    case _CS_POSIX_V7_LPBIG_OFFBIG_LDFLAGS:
-    case _CS_POSIX_V7_LPBIG_OFFBIG_LIBS:
-    case _CS_POSIX_V7_WIDTH_RESTRICTED_ENVS:
-    case _CS_POSIX_V7_THREADS_CFLAGS:
-    case _CS_POSIX_V7_THREADS_LDFLAGS:
-    case _CS_V7_ENV:
-        value = "";
-        break;
-    default:
-        set_errno(EINVAL);
-        return 0;
+        case _CS_PATH:
+            value = "/bin:/usr/bin:/usr/local/bin";
+            break;
+        case _CS_GNU_LIBC_VERSION:
+            value = "newlib 4.6.0";
+            break;
+        case _CS_GNU_LIBPTHREAD_VERSION:
+            value = "none";
+            break;
+        case _CS_POSIX_V7_ILP32_OFF32_CFLAGS:
+        case _CS_POSIX_V7_ILP32_OFF32_LDFLAGS:
+        case _CS_POSIX_V7_ILP32_OFF32_LIBS:
+        case _CS_POSIX_V7_ILP32_OFFBIG_CFLAGS:
+        case _CS_POSIX_V7_ILP32_OFFBIG_LDFLAGS:
+        case _CS_POSIX_V7_ILP32_OFFBIG_LIBS:
+        case _CS_POSIX_V7_LP64_OFF64_CFLAGS:
+        case _CS_POSIX_V7_LP64_OFF64_LDFLAGS:
+        case _CS_POSIX_V7_LP64_OFF64_LIBS:
+        case _CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS:
+        case _CS_POSIX_V7_LPBIG_OFFBIG_LDFLAGS:
+        case _CS_POSIX_V7_LPBIG_OFFBIG_LIBS:
+        case _CS_POSIX_V7_WIDTH_RESTRICTED_ENVS:
+        case _CS_POSIX_V7_THREADS_CFLAGS:
+        case _CS_POSIX_V7_THREADS_LDFLAGS:
+        case _CS_V7_ENV:
+            value = "";
+            break;
+        default:
+            set_errno(EINVAL);
+            return 0;
     }
     size_t needed = strlen(value) + 1;
     if (buf && len) {
@@ -921,8 +1011,7 @@ size_t confstr(int name, char *buf, size_t len)
 int posix_memalign(void **memptr, size_t alignment, size_t size)
 {
     /* memptr is declared nonnull; POSIX leaves a null pointer undefined. */
-    if (alignment < sizeof(void *) ||
-        (alignment & (alignment - 1)) != 0)
+    if (alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0)
         return EINVAL;
     void *memory = memalign(alignment, size ? size : 1);
     if (!memory)
@@ -959,8 +1048,7 @@ int setegid(gid_t gid)
 
 int setreuid(uid_t ruid, uid_t euid)
 {
-    if ((ruid == 0 || ruid == (uid_t)-1) &&
-        (euid == 0 || euid == (uid_t)-1))
+    if ((ruid == 0 || ruid == (uid_t)-1) && (euid == 0 || euid == (uid_t)-1))
         return 0;
     set_errno(EPERM);
     return -1;
@@ -968,8 +1056,7 @@ int setreuid(uid_t ruid, uid_t euid)
 
 int setregid(gid_t rgid, gid_t egid)
 {
-    if ((rgid == 0 || rgid == (gid_t)-1) &&
-        (egid == 0 || egid == (gid_t)-1))
+    if ((rgid == 0 || rgid == (gid_t)-1) && (egid == 0 || egid == (gid_t)-1))
         return 0;
     set_errno(EPERM);
     return -1;
@@ -1188,8 +1275,7 @@ int symlink(const char *target, const char *link_path)
     return result < 0 ? failed(result) : result;
 }
 
-int linkat(int olddirfd, const char *oldpath,
-           int newdirfd, const char *newpath, int flags)
+int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags)
 {
     int result = __os_sys_linkat(olddirfd, oldpath, newdirfd, newpath, flags);
     return result < 0 ? failed(result) : result;
@@ -1249,7 +1335,7 @@ int ioctl(int fd, unsigned long request, ...)
         struct {
             uint16_t rows;
             uint16_t columns;
-        } size = { ws->ws_row, ws->ws_col };
+        } size = {ws->ws_row, ws->ws_col};
         int result = __os_sys_tty_setsize(fd, &size);
         if (result < 0)
             return failed(result);
@@ -1340,15 +1426,12 @@ int tcgetattr(int fd, struct termios *settings)
 
 int tcsetattr(int fd, int actions, const struct termios *settings)
 {
-    if (!settings || (actions != TCSANOW && actions != TCSADRAIN &&
-                      actions != TCSAFLUSH)) {
+    if (!settings || (actions != TCSANOW && actions != TCSADRAIN && actions != TCSAFLUSH)) {
         set_errno(EINVAL);
         return -1;
     }
-    if ((settings->c_lflag & ~(ICANON | ECHO | ISIG | ECHOE | ECHOK |
-                               ECHOCTL | IEXTEN | NOFLSH)) ||
-        (settings->c_iflag & ~(ICRNL | INLCR | IGNCR)) ||
-        (settings->c_oflag & ~(OPOST | ONLCR))) {
+    if ((settings->c_lflag & ~(ICANON | ECHO | ISIG | ECHOE | ECHOK | ECHOCTL | IEXTEN | NOFLSH)) ||
+        (settings->c_iflag & ~(ICRNL | INLCR | IGNCR)) || (settings->c_oflag & ~(OPOST | ONLCR))) {
         set_errno(EINVAL);
         return -1;
     }
@@ -1366,8 +1449,7 @@ int tcsetattr(int fd, int actions, const struct termios *settings)
 
 static char *heap_end = (char *)USER_HEAP_START;
 
-void *mmap(void *address, size_t length, int prot, int flags, int fd,
-           off_t offset)
+void *mmap(void *address, size_t length, int prot, int flags, int fd, off_t offset)
 {
     intptr_t result = __os_sys_mmap(address, length, prot, flags, fd, offset);
     if (result < 0) {
@@ -1449,8 +1531,7 @@ int getentropy(void *buffer, size_t length)
     return 0;
 }
 
-int gettimeofday(struct timeval *__restrict time,
-                 void *__restrict timezone)
+int gettimeofday(struct timeval *__restrict time, void *__restrict timezone)
 {
     (void)timezone;
     if (!time) {
@@ -1478,15 +1559,15 @@ int clock_gettime(clockid_t clock_id, struct timespec *time)
     raw_timespec_t now;
     int result;
     switch (clock_id) {
-    case CLOCK_REALTIME:
-        result = __os_sys_clock_gettime(&now);
-        break;
-    case CLOCK_MONOTONIC:
-        result = __os_sys_clock_getmonotonic(&now);
-        break;
-    default:
-        set_errno(EINVAL);
-        return -1;
+        case CLOCK_REALTIME:
+            result = __os_sys_clock_gettime(&now);
+            break;
+        case CLOCK_MONOTONIC:
+            result = __os_sys_clock_getmonotonic(&now);
+            break;
+        default:
+            set_errno(EINVAL);
+            return -1;
     }
     if (result < 0)
         return failed(result);
@@ -1499,47 +1580,60 @@ int clock_gettime(clockid_t clock_id, struct timespec *time)
 int clock_getres(clockid_t clock_id, struct timespec *resolution)
 {
     switch (clock_id) {
-    case CLOCK_REALTIME:
-    case CLOCK_MONOTONIC:
-        if (resolution) {
-            resolution->tv_sec = 0;
-            resolution->tv_nsec = 1; /* HPET clock source */
-        }
-        return 0;
-    default:
-        set_errno(EINVAL);
-        return -1;
+        case CLOCK_REALTIME:
+        case CLOCK_MONOTONIC:
+            if (resolution) {
+                resolution->tv_sec = 0;
+                resolution->tv_nsec = 1; /* HPET clock source */
+            }
+            return 0;
+        default:
+            set_errno(EINVAL);
+            return -1;
     }
 }
 
 long sysconf(int name)
 {
     switch (name) {
-    case _SC_CLK_TCK: return 5000;
-    case _SC_OPEN_MAX: return 64;
-    case _SC_PAGESIZE: return 4096;
-    case _SC_ARG_MAX: return EXEC_ARG_PUBLIC_MAX;
-    case _SC_CHILD_MAX: return 256;
-    case _SC_NGROUPS_MAX: return 0;
-    case _SC_STREAM_MAX: return 64;
-    case _SC_TZNAME_MAX: return 255;
-    case _SC_LINE_MAX: return 2048;
-    case _SC_LOGIN_NAME_MAX: return 255;
-    case _SC_HOST_NAME_MAX: return 255;
-    case _SC_SYMLOOP_MAX: return 40;
-    case _SC_VERSION: return 200809L;
-    case _SC_2_VERSION: return 200809L;
-    default:
-        set_errno(EINVAL);
-        return -1;
+        case _SC_CLK_TCK:
+            return 5000;
+        case _SC_OPEN_MAX:
+            return 64;
+        case _SC_PAGESIZE:
+            return 4096;
+        case _SC_ARG_MAX:
+            return EXEC_ARG_PUBLIC_MAX;
+        case _SC_CHILD_MAX:
+            return 256;
+        case _SC_NGROUPS_MAX:
+            return 0;
+        case _SC_STREAM_MAX:
+            return 64;
+        case _SC_TZNAME_MAX:
+            return 255;
+        case _SC_LINE_MAX:
+            return 2048;
+        case _SC_LOGIN_NAME_MAX:
+            return 255;
+        case _SC_HOST_NAME_MAX:
+            return 255;
+        case _SC_SYMLOOP_MAX:
+            return 40;
+        case _SC_VERSION:
+            return 200809L;
+        case _SC_2_VERSION:
+            return 200809L;
+        default:
+            set_errno(EINVAL);
+            return -1;
     }
 }
 
-int __os_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
-                       uint64_t *child_user_ns, uint64_t *child_sys_ns)
+int __os_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns, uint64_t *child_user_ns,
+                      uint64_t *child_sys_ns)
 {
-    int result = __os_sys_get_cpu_time(self_user_ns, self_sys_ns,
-                                       child_user_ns, child_sys_ns);
+    int result = __os_sys_get_cpu_time(self_user_ns, self_sys_ns, child_user_ns, child_sys_ns);
     return result < 0 ? failed(result) : result;
 }
 
@@ -1550,8 +1644,7 @@ clock_t times(struct tms *buffer)
         return (clock_t)-1;
     uint64_t self_user = 0, self_sys = 0;
     uint64_t child_user = 0, child_sys = 0;
-    if (__os_get_cpu_time(&self_user, &self_sys,
-                          &child_user, &child_sys) < 0)
+    if (__os_get_cpu_time(&self_user, &self_sys, &child_user, &child_sys) < 0)
         return (clock_t)-1;
     if (buffer) {
         memset(buffer, 0, sizeof(*buffer));
@@ -1560,8 +1653,7 @@ clock_t times(struct tms *buffer)
         buffer->tms_cutime = (clock_t)(child_user / 200000);
         buffer->tms_cstime = (clock_t)(child_sys / 200000);
     }
-    return (clock_t)((uint64_t)now.tv_sec * 5000 +
-                     (uint64_t)now.tv_nsec / 200000);
+    return (clock_t)((uint64_t)now.tv_sec * 5000 + (uint64_t)now.tv_nsec / 200000);
 }
 
 int clock_settime(clockid_t clock_id, const struct timespec *tp)
@@ -1574,18 +1666,16 @@ int clock_settime(clockid_t clock_id, const struct timespec *tp)
     struct {
         int64_t sec;
         int64_t nsec;
-    } raw = { tp->tv_sec, tp->tv_nsec };
+    } raw = {tp->tv_sec, tp->tv_nsec};
     int result = __os_sys_clock_settime(&raw);
     return result < 0 ? failed(result) : result;
 }
 
-int clock_nanosleep(clockid_t clock_id, int flags,
-                    const struct timespec *request,
+int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *request,
                     struct timespec *remaining)
 {
     if (!request || request->tv_sec < 0 || request->tv_nsec < 0 ||
-        request->tv_nsec >= 1000000000L ||
-        (flags & ~TIMER_ABSTIME) ||
+        request->tv_nsec >= 1000000000L || (flags & ~TIMER_ABSTIME) ||
         (clock_id != CLOCK_MONOTONIC && clock_id != CLOCK_REALTIME))
         return EINVAL;
     if (remaining) {
@@ -1598,16 +1688,13 @@ int clock_nanosleep(clockid_t clock_id, int flags,
         struct timespec now;
         if (clock_gettime(clock_id, &now) != 0)
             return errno;
-        int64_t target = (int64_t)request->tv_sec * 1000000000LL +
-                         request->tv_nsec;
-        int64_t current = (int64_t)now.tv_sec * 1000000000LL +
-                          now.tv_nsec;
+        int64_t target = (int64_t)request->tv_sec * 1000000000LL + request->tv_nsec;
+        int64_t current = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec;
         if (target <= current)
             return 0;
         delta_ns = (uint64_t)(target - current);
     } else {
-        delta_ns = (uint64_t)request->tv_sec * 1000000000ULL +
-                   (uint64_t)request->tv_nsec;
+        delta_ns = (uint64_t)request->tv_sec * 1000000000ULL + (uint64_t)request->tv_nsec;
     }
     if (!delta_ns)
         return 0;
@@ -1631,7 +1718,7 @@ unsigned int sleep(unsigned int seconds)
     struct timespec start, now;
     if (clock_gettime(CLOCK_MONOTONIC, &start) != 0)
         return seconds;
-    struct timespec request = { .tv_sec = seconds, .tv_nsec = 0 };
+    struct timespec request = {.tv_sec = seconds, .tv_nsec = 0};
     if (nanosleep(&request, NULL) == 0)
         return 0;
     if (errno != EINTR)
@@ -1649,8 +1736,7 @@ unsigned int sleep(unsigned int seconds)
         elapsed_ns -= (uint64_t)(-elapsed_nsec);
     if (elapsed_ns >= total_ns)
         return 0;
-    return (unsigned int)((total_ns - elapsed_ns + 999999999ULL) /
-                          1000000000ULL);
+    return (unsigned int)((total_ns - elapsed_ns + 999999999ULL) / 1000000000ULL);
 }
 
 int usleep(useconds_t useconds)
@@ -1821,8 +1907,7 @@ char *basename(char *path)
     return slash ? slash + 1 : path;
 }
 
-static int
-realpath_append(char *out, size_t *out_len, const char *name)
+static int realpath_append(char *out, size_t *out_len, const char *name)
 {
     size_t n = strlen(name);
     size_t need = *out_len + (n ? n + 1 : 0);
@@ -1840,8 +1925,7 @@ realpath_append(char *out, size_t *out_len, const char *name)
     return 0;
 }
 
-static void
-realpath_parent(char *out, size_t *out_len)
+static void realpath_parent(char *out, size_t *out_len)
 {
     while (*out_len > 1 && out[*out_len - 1] == '/')
         out[--*out_len] = '\0';
@@ -1852,8 +1936,7 @@ realpath_parent(char *out, size_t *out_len)
     out[*out_len] = '\0';
 }
 
-char *
-realpath(const char *path, char *resolved)
+char *realpath(const char *path, char *resolved)
 {
     char *out = resolved;
     char *work;
@@ -1873,7 +1956,8 @@ realpath(const char *path, char *resolved)
     }
     work = malloc(PATH_MAX);
     if (!work) {
-        if (!resolved) free(out);
+        if (!resolved)
+            free(out);
         set_errno(ENOMEM);
         return NULL;
     }
@@ -1885,20 +1969,23 @@ realpath(const char *path, char *resolved)
     } else {
         if (!getcwd(out, PATH_MAX)) {
             free(work);
-            if (!resolved) free(out);
+            if (!resolved)
+                free(out);
             return NULL;
         }
         out_len = strlen(out);
         if (out_len == 0 || out_len >= PATH_MAX) {
             free(work);
-            if (!resolved) free(out);
+            if (!resolved)
+                free(out);
             set_errno(ENAMETOOLONG);
             return NULL;
         }
     }
     if (strlen(path) >= PATH_MAX) {
         free(work);
-        if (!resolved) free(out);
+        if (!resolved)
+            free(out);
         set_errno(ENAMETOOLONG);
         return NULL;
     }
@@ -1921,7 +2008,8 @@ realpath(const char *path, char *resolved)
             char name[PATH_MAX];
             if (n >= sizeof(name)) {
                 free(work);
-                if (!resolved) free(out);
+                if (!resolved)
+                    free(out);
                 set_errno(ENAMETOOLONG);
                 return NULL;
             }
@@ -1941,7 +2029,8 @@ realpath(const char *path, char *resolved)
             size_t base_len = out_len;
             if (base_len + n + 2 > sizeof(candidate)) {
                 free(work);
-                if (!resolved) free(out);
+                if (!resolved)
+                    free(out);
                 set_errno(ENAMETOOLONG);
                 return NULL;
             }
@@ -1956,13 +2045,15 @@ realpath(const char *path, char *resolved)
             struct stat st;
             if (lstat(candidate, &st) < 0) {
                 free(work);
-                if (!resolved) free(out);
+                if (!resolved)
+                    free(out);
                 return NULL;
             }
             if (S_ISLNK(st.st_mode)) {
                 if (++links > 40) {
                     free(work);
-                    if (!resolved) free(out);
+                    if (!resolved)
+                        free(out);
                     set_errno(ELOOP);
                     return NULL;
                 }
@@ -1970,7 +2061,8 @@ realpath(const char *path, char *resolved)
                 ssize_t got = readlink(candidate, target, sizeof(target) - 1);
                 if (got < 0) {
                     free(work);
-                    if (!resolved) free(out);
+                    if (!resolved)
+                        free(out);
                     return NULL;
                 }
                 target[got] = '\0';
@@ -1979,7 +2071,8 @@ realpath(const char *path, char *resolved)
                 size_t rlen = strlen(remaining);
                 if (tlen + rlen + 2 > PATH_MAX) {
                     free(work);
-                    if (!resolved) free(out);
+                    if (!resolved)
+                        free(out);
                     set_errno(ENAMETOOLONG);
                     return NULL;
                 }
@@ -2006,13 +2099,15 @@ realpath(const char *path, char *resolved)
 
             if (more && !S_ISDIR(st.st_mode)) {
                 free(work);
-                if (!resolved) free(out);
+                if (!resolved)
+                    free(out);
                 set_errno(ENOTDIR);
                 return NULL;
             }
             if (realpath_append(out, &out_len, name) < 0) {
                 free(work);
-                if (!resolved) free(out);
+                if (!resolved)
+                    free(out);
                 return NULL;
             }
         }
@@ -2103,8 +2198,7 @@ FILE *popen(const char *cmd, const char *type)
         }
         close(fds[0]);
         close(fds[1]);
-        char *const argv[] = { (char *)"sh", (char *)"-c",
-                               (char *)cmd, NULL };
+        char *const argv[] = {(char *)"sh", (char *)"-c", (char *)cmd, NULL};
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -2157,9 +2251,8 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *oldact)
         set_errno(EINVAL);
         return -1;
     }
-    uintptr_t previous = act ?
-        __os_sys_signal(sig, (uintptr_t)act->sa_handler) :
-        __os_sys_signal_get(sig);
+    uintptr_t previous =
+        act ? __os_sys_signal(sig, (uintptr_t)act->sa_handler) : __os_sys_signal_get(sig);
     if (previous == (uintptr_t)SIG_ERR) {
         set_errno(EINVAL);
         return -1;
@@ -2202,8 +2295,7 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *oldset)
     uint32_t mask = set ? (uint32_t)*set : 0;
     uint32_t old = 0;
     int kernel_how = set ? how : -1;
-    int result = __os_sys_sigprocmask(kernel_how, mask,
-                                      oldset ? &old : NULL);
+    int result = __os_sys_sigprocmask(kernel_how, mask, oldset ? &old : NULL);
     if (result < 0)
         return failed(result);
     if (oldset)
@@ -2255,7 +2347,6 @@ int tcsetpgrp(int fd, pid_t pgid)
     return result < 0 ? failed(result) : 0;
 }
 
-
 int link(const char *old_path, const char *new_path)
 {
     int result = __os_sys_link(old_path, new_path);
@@ -2274,28 +2365,28 @@ int fcntl(int fd, int command, ...)
 {
     uintptr_t argument = 0;
     switch (command) {
-    case F_SETFD:
-    case F_SETFL:
-    case F_SETOWN:
-    case F_DUPFD:
-    case F_DUPFD_CLOEXEC: {
-        va_list args;
-        va_start(args, command);
-        argument = (uintptr_t)(unsigned int)va_arg(args, int);
-        va_end(args);
-        break;
-    }
-    case F_GETLK:
-    case F_SETLK:
-    case F_SETLKW: {
-        va_list args;
-        va_start(args, command);
-        argument = (uintptr_t)va_arg(args, void *);
-        va_end(args);
-        break;
-    }
-    default:
-        break;
+        case F_SETFD:
+        case F_SETFL:
+        case F_SETOWN:
+        case F_DUPFD:
+        case F_DUPFD_CLOEXEC: {
+            va_list args;
+            va_start(args, command);
+            argument = (uintptr_t)(unsigned int)va_arg(args, int);
+            va_end(args);
+            break;
+        }
+        case F_GETLK:
+        case F_SETLK:
+        case F_SETLKW: {
+            va_list args;
+            va_start(args, command);
+            argument = (uintptr_t)va_arg(args, void *);
+            va_end(args);
+            break;
+        }
+        default:
+            break;
     }
     if (command == F_SETFL)
         argument = (uintptr_t)map_newlib_status_flags((int)argument);
@@ -2321,12 +2412,9 @@ int chroot(const char *path)
     return result < 0 ? failed(result) : result;
 }
 
-
-static int raw_timespec_from_newlib(const struct timespec *in,
-                                    raw_os_timespec_t *out)
+static int raw_timespec_from_newlib(const struct timespec *in, raw_os_timespec_t *out)
 {
-    if (!in || in->tv_sec < 0 || in->tv_nsec < 0 ||
-        in->tv_nsec >= 1000000000L) {
+    if (!in || in->tv_sec < 0 || in->tv_nsec < 0 || in->tv_nsec >= 1000000000L) {
         set_errno(EINVAL);
         return -1;
     }
@@ -2335,15 +2423,13 @@ static int raw_timespec_from_newlib(const struct timespec *in,
     return 0;
 }
 
-static void timedate_from_raw(const raw_os_timespec_t *in,
-                              struct timespec *out)
+static void timedate_from_raw(const raw_os_timespec_t *in, struct timespec *out)
 {
     out->tv_sec = in->tv_sec;
     out->tv_nsec = in->tv_nsec;
 }
 
-int timer_create(clockid_t clock_id, struct sigevent *__restrict evp,
-                 timer_t *__restrict timerid)
+int timer_create(clockid_t clock_id, struct sigevent *__restrict evp, timer_t *__restrict timerid)
 {
     if (!evp || !timerid) {
         set_errno(EINVAL);
@@ -2353,13 +2439,12 @@ int timer_create(clockid_t clock_id, struct sigevent *__restrict evp,
         set_errno(ENOTSUP);
         return -1;
     }
-    int result = __os_sys_timer_create((int)clock_id, evp->sigev_notify,
-                                       evp->sigev_signo, (uint64_t *)timerid);
+    int result = __os_sys_timer_create((int)clock_id, evp->sigev_notify, evp->sigev_signo,
+                                       (uint64_t *)timerid);
     return result < 0 ? failed(result) : result;
 }
 
-int timer_settime(timer_t timerid, int flags,
-                  const struct itimerspec *__restrict new_value,
+int timer_settime(timer_t timerid, int flags, const struct itimerspec *__restrict new_value,
                   struct itimerspec *__restrict old_value)
 {
     if (!new_value) {
@@ -2370,8 +2455,7 @@ int timer_settime(timer_t timerid, int flags,
     if (raw_timespec_from_newlib(&new_value->it_value, &n.it_value) < 0 ||
         raw_timespec_from_newlib(&new_value->it_interval, &n.it_interval) < 0)
         return -1;
-    int result = __os_sys_timer_settime((uint64_t)timerid, flags,
-                                        &n, old_value ? &o : NULL);
+    int result = __os_sys_timer_settime((uint64_t)timerid, flags, &n, old_value ? &o : NULL);
     if (result < 0)
         return failed(result);
     if (old_value) {
@@ -2408,8 +2492,7 @@ int timer_getoverrun(timer_t timerid)
     return result < 0 ? failed(result) : result;
 }
 
-static void itimerval_from_raw(const raw_os_itimerval_t *raw,
-                               struct itimerval *out)
+static void itimerval_from_raw(const raw_os_itimerval_t *raw, struct itimerval *out)
 {
     out->it_value.tv_sec = raw->it_value_sec;
     out->it_value.tv_usec = raw->it_value_usec;
@@ -2417,8 +2500,7 @@ static void itimerval_from_raw(const raw_os_itimerval_t *raw,
     out->it_interval.tv_usec = raw->it_interval_usec;
 }
 
-int setitimer(int which, const struct itimerval *new_value,
-              struct itimerval *old_value)
+int setitimer(int which, const struct itimerval *new_value, struct itimerval *old_value)
 {
     if (!new_value) {
         set_errno(EINVAL);
@@ -2456,8 +2538,8 @@ int getitimer(int which, struct itimerval *value)
 unsigned int alarm(unsigned int seconds)
 {
     struct itimerval new_value = {
-        .it_interval = { .tv_sec = 0, .tv_usec = 0 },
-        .it_value = { .tv_sec = (time_t)seconds, .tv_usec = 0 },
+        .it_interval = {.tv_sec = 0, .tv_usec = 0},
+        .it_value = {.tv_sec = (time_t)seconds, .tv_usec = 0},
     };
     struct itimerval old_value;
     if (setitimer(ITIMER_REAL, &new_value, &old_value) < 0)
@@ -2471,10 +2553,8 @@ unsigned int alarm(unsigned int seconds)
 useconds_t ualarm(useconds_t usec, useconds_t interval)
 {
     struct itimerval new_value = {
-        .it_interval = { .tv_sec = interval / 1000000,
-                         .tv_usec = interval % 1000000 },
-        .it_value = { .tv_sec = usec / 1000000,
-                      .tv_usec = usec % 1000000 },
+        .it_interval = {.tv_sec = interval / 1000000, .tv_usec = interval % 1000000},
+        .it_value = {.tv_sec = usec / 1000000, .tv_usec = usec % 1000000},
     };
     struct itimerval old_value;
     if (setitimer(ITIMER_REAL, &new_value, &old_value) < 0)

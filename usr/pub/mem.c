@@ -12,7 +12,7 @@ typedef struct block_header {
 } block_header_t;
 
 #define HEAP_START USER_HEAP_START
-#define HEAP_END   USER_HEAP_END
+#define HEAP_END USER_HEAP_END
 #define PAGE_SIZE 4096
 #define ALIGNMENT 16
 #define MIN_BLOCK_SIZE (sizeof(block_header_t) + ALIGNMENT)
@@ -31,9 +31,7 @@ static inline uint64_t align_up(uint64_t size, uint64_t alignment)
 
 static int valid_request(uint64_t size)
 {
-    return size != 0 &&
-           size <= HEAP_END - HEAP_START - sizeof(block_header_t) -
-                   (PAGE_SIZE - 1);
+    return size != 0 && size <= HEAP_END - HEAP_START - sizeof(block_header_t) - (PAGE_SIZE - 1);
 }
 
 static void *sbrk(uint64_t size)
@@ -67,8 +65,7 @@ static void insert_free_block(block_header_t *block)
         block->size += sizeof(*block) + next->size;
         block->next = next->next;
     }
-    if (previous && (uintptr_t)(previous + 1) + previous->size ==
-                        (uintptr_t)block) {
+    if (previous && (uintptr_t)(previous + 1) + previous->size == (uintptr_t)block) {
         previous->size += sizeof(*block) + block->size;
         previous->next = block->next;
     }

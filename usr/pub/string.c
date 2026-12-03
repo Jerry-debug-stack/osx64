@@ -3,14 +3,15 @@
 
 void *memcpy(void *dest, const void *source, size_t length)
 {
-    uint8_t* d = dest;
-    const uint8_t* s = source;
+    uint8_t *d = dest;
+    const uint8_t *s = source;
     for (size_t i = 0; i < length; i++)
         d[i] = s[i];
     return dest;
 }
 
-void *memmove(void *dest, const void *src, size_t n) {
+void *memmove(void *dest, const void *src, size_t n)
+{
     unsigned char *d = dest;
     const unsigned char *s = src;
     if (d < s) {
@@ -18,7 +19,7 @@ void *memmove(void *dest, const void *src, size_t n) {
             d[i] = s[i];
     } else if (d > s) {
         for (size_t i = n; i > 0; i--)
-            d[i-1] = s[i-1];
+            d[i - 1] = s[i - 1];
     }
     return dest;
 }
@@ -71,19 +72,19 @@ int strcmp(const char *s1, const char *s2)
         s1++;
         s2++;
     }
-    return (int)*(const unsigned char*)s1 -
-           (int)*(const unsigned char*)s2;
+    return (int)*(const unsigned char *)s1 - (int)*(const unsigned char *)s2;
 }
 
 void *memset(void *dest, int data, size_t size)
 {
-    uint8_t* d = dest;
+    uint8_t *d = dest;
     for (size_t i = 0; i < size; i++)
         d[i] = (uint8_t)data;
     return dest;
 }
 
-char *strchr(const char *s, int c) {
+char *strchr(const char *s, int c)
+{
     while (*s != '\0') {
         if (*s == (char)c) {
             return (char *)s;
@@ -98,7 +99,8 @@ char *strchr(const char *s, int c) {
 
 char *strstr(const char *haystack, const char *needle)
 {
-    if (!*needle) return (char *)haystack;
+    if (!*needle)
+        return (char *)haystack;
     size_t length = strlen(needle);
     for (; *haystack; haystack++)
         if (*haystack == *needle && !strncmp(haystack, needle, length))
@@ -106,8 +108,9 @@ char *strstr(const char *haystack, const char *needle)
     return (void *)0;
 }
 
-char *strrchr(const char *s, int c) {
-    const char *last = (void*)0;
+char *strrchr(const char *s, int c)
+{
+    const char *last = (void *)0;
     char ch = (char)c;
     while (*s) {
         if (*s == ch) {

@@ -40,17 +40,15 @@ int connect(int fd, const struct sockaddr *address, socklen_t length);
 int accept(int fd, struct sockaddr *address, socklen_t *length);
 ssize_t send(int fd, const void *data, size_t length, int flags);
 ssize_t recv(int fd, void *data, size_t length, int flags);
-ssize_t sendto(int fd, const void *data, size_t length, int flags,
-               const struct sockaddr *address, socklen_t address_length);
-ssize_t recvfrom(int fd, void *data, size_t length, int flags,
-                 struct sockaddr *address, socklen_t *address_length);
+ssize_t sendto(int fd, const void *data, size_t length, int flags, const struct sockaddr *address,
+               socklen_t address_length);
+ssize_t recvfrom(int fd, void *data, size_t length, int flags, struct sockaddr *address,
+                 socklen_t *address_length);
 int shutdown(int fd, int how);
 int getsockname(int fd, struct sockaddr *address, socklen_t *length);
 int getpeername(int fd, struct sockaddr *address, socklen_t *length);
-int setsockopt(int fd, int level, int option, const void *value,
-               socklen_t length);
-int getsockopt(int fd, int level, int option, void *value,
-               socklen_t *length);
+int setsockopt(int fd, int level, int option, const void *value, socklen_t length);
+int getsockopt(int fd, int level, int option, void *value, socklen_t *length);
 
 #ifdef __cplusplus
 }
