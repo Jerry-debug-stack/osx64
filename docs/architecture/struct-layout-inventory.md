@@ -4,7 +4,7 @@
 本表按源码声明自动清点并逐批人工复核。`固定布局` 表示声明带 `packed`；`设备相关`、`用户接口` 仍须逐项确认真实布局约束。
 行号是清点时的定位辅助，字段整理后可变化；以路径和结构体名为准。每批同时整理对应模块代码风格。
 
-当前共 308 处声明；各模块已逐批复核；
+当前共 312 处声明；各模块已逐批复核；
 “已审：保留布局”表示确认字段顺序不应随风格整改而变化，不代表这些结构体没有其他语义问题。
 
 | 位置 | 结构体 | 初步分类 | 进度 |
@@ -314,6 +314,10 @@
 | `usr/osh/shell_readline.c:20` | `line_view` | 内部结构 | 已整理 |
 | `usr/osh/shell_readline.h:8` | `shell_history` | 内部结构 | 已整理 |
 | `usr/pub/mem.c:7` | `block_header` | 内部结构 | 已整理 |
+| `usr/sbase/diff.c:18` | `line` | 内部结构 | 已整理 |
+| `usr/sbase/diff.c:23` | `lines` | 内部结构 | 已整理 |
+| `usr/sbase/diff.c:29` | `options` | 内部结构 | 已整理 |
+| `usr/sbase/diff.c:137` | `trace` | 内部结构 | 已整理 |
 | `usr/service/serviced.c:19` | `unit` | 内部结构 | 已整理 |
 | `usr/tls/port.c:8` | `os_time_snapshot` | 内部结构 | 已整理 |
 | `usr/vi/vi.c:25` | `editor` | 内部结构 | 已整理 |
