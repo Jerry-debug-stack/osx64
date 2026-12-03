@@ -4,7 +4,8 @@
 本表按源码声明自动清点并逐批人工复核。`固定布局` 表示声明带 `packed`；`设备相关`、`用户接口` 仍须逐项确认真实布局约束。
 行号是清点时的定位辅助，字段整理后可变化；以路径和结构体名为准。每批同时整理对应模块代码风格。
 
-当前共 310 处声明；已整理 `pcb_t`，已确认需保持布局的任务栈帧和信号帧，其余按模块逐步复核。
+当前共 310 处声明；任务、每 CPU 状态和内存管理已完成首批复核。其余按模块逐步处理；
+“已审：保留布局”表示确认字段顺序不应随风格整改而变化，不代表这些结构体没有其他语义问题。
 
 | 位置 | 结构体 | 初步分类 | 进度 |
 | --- | --- | --- | --- |
@@ -58,12 +59,12 @@
 | `include/lib/safelist.h:53` | `spin_list_head` | 内部结构 | 待审 |
 | `include/lib/safelist.h:59` | `mutex_list_head` | 内部结构 | 待审 |
 | `include/lib/safelist.h:65` | `rw_list_head` | 内部结构 | 待审 |
-| `include/lib/timer_types.h:16` | `timer` | 内部结构 | 待审 |
-| `include/lib/wait_queue.h:6` | `wait_queue` | 内部结构 | 待审 |
+| `include/lib/timer_types.h:16` | `timer` | 内部结构 | 已审：保留布局 |
+| `include/lib/wait_queue.h:6` | `wait_queue` | 内部结构 | 已审：保留布局 |
 | `include/machine/acpi.h:8` | `acpi_sdt_header` | 固定布局 | 待审 |
 | `include/machine/apic.h:225` | `IoAPIC` | 设备相关 | 待审 |
-| `include/machine/cpu.h:14` | `CPU_ITEM` | 设备相关 | 待审 |
-| `include/machine/cpu.h:72` | `GLOBAL_CPU` | 设备相关 | 待审 |
+| `include/machine/cpu.h:14` | `CPU_ITEM` | GS 偏移约束 | 已整理 |
+| `include/machine/cpu.h:72` | `GLOBAL_CPU` | 每 CPU 内部结构 | 已审：保留布局 |
 | `include/machine/disk/ahci.h:17` | `fis_reg_h2d_t` | 固定布局 | 待审 |
 | `include/machine/disk/ahci.h:44` | `fis_reg_d2h_t` | 固定布局 | 待审 |
 | `include/machine/disk/ahci.h:71` | `fis_data_t` | 固定布局 | 待审 |
@@ -123,14 +124,14 @@
 | `include/machine/usb/xhci_ring.h:45` | `xhci_command_ring` | 设备相关 | 待审 |
 | `include/machine/usb/xhci_ring.h:54` | `xhci_erst_entry` | 设备相关 | 待审 |
 | `include/machine/usb/xhci_ring.h:60` | `xhci_event_ring` | 设备相关 | 待审 |
-| `include/mm/mmap.h:14` | `vm_region` | 内部结构 | 待审 |
-| `include/mm/page_pool.h:15` | `PhysicAreaItem` | 内部结构 | 待审 |
-| `include/mm/page_pool.h:29` | `Heap` | 内部结构 | 待审 |
-| `include/mm/page_pool.h:39` | `MmManager` | 内部结构 | 待审 |
-| `include/mm/slab.h:21` | `SLab` | 内部结构 | 待审 |
-| `include/mm/slab.h:27` | `SlabInfo` | 内部结构 | 待审 |
-| `include/mm/slab.h:33` | `SlabMiddle` | 内部结构 | 待审 |
-| `include/mm/tlb_transaction.h:9` | `tlb_invalidation` | 内部结构 | 待审 |
+| `include/mm/mmap.h:14` | `vm_region` | 内部结构 | 已审：保留布局 |
+| `include/mm/page_pool.h:15` | `PhysicAreaItem` | 内部结构 | 已整理 |
+| `include/mm/page_pool.h:29` | `Heap` | 内部结构 | 已整理 |
+| `include/mm/page_pool.h:39` | `MmManager` | 内部结构 | 已整理 |
+| `include/mm/slab.h:21` | `SLab` | 内部结构 | 已整理 |
+| `include/mm/slab.h:27` | `SlabInfo` | 内部结构 | 已整理 |
+| `include/mm/slab.h:33` | `SlabMiddle` | 内部结构 | 已整理 |
+| `include/mm/tlb_transaction.h:9` | `tlb_invalidation` | 内部结构 | 已审：保留布局 |
 | `include/multiboot.h:6` | `MultibootInfo` | 固定布局 | 待审 |
 | `include/multiboot.h:17` | `elf_sec` | 内部结构 | 待审 |
 | `include/multiboot.h:53` | `framebuffer_palette` | 内部结构 | 待审 |
@@ -139,10 +140,10 @@
 | `include/multiboot.h:102` | `MultibootModList` | 固定布局 | 待审 |
 | `include/net/ipv4_frag.h:7` | `ipv4_reassembled` | 内部结构 | 待审 |
 | `include/net/net.h:13` | `net_device` | 内部结构 | 待审 |
-| `include/os_timer.h:20` | `posix_timer` | 内部结构 | 待审 |
-| `include/os_timer.h:35` | `os_timespec` | 内部结构 | 待审 |
-| `include/os_timer.h:40` | `os_itimerspec` | 内部结构 | 待审 |
-| `include/os_timer.h:45` | `os_itimerval` | 内部结构 | 待审 |
+| `include/os_timer.h:20` | `posix_timer` | 内部结构 | 已审：保留布局 |
+| `include/os_timer.h:35` | `os_timespec` | 用户 ABI | 已审：保留布局 |
+| `include/os_timer.h:40` | `os_itimerspec` | 用户 ABI | 已审：保留布局 |
+| `include/os_timer.h:45` | `os_itimerval` | 用户 ABI | 已审：保留布局 |
 | `include/protect.h:6` | `CPUCore` | 内部结构 | 待审 |
 | `include/protect.h:38` | `tss` | 固定布局 | 待审 |
 | `include/task.h:23` | `task_manager` | 内部结构 | 已整理 |
@@ -209,13 +210,13 @@
 | `src/machine/e1000e.c:83` | `e1000_rx_desc` | 固定布局 | 待审 |
 | `src/machine/e1000e.c:92` | `e1000_tx_desc` | 固定布局 | 待审 |
 | `src/machine/e1000e.c:102` | `e1000e_device` | 设备相关 | 待审 |
-| `src/machine/time.c:25` | `timed_sleep` | 设备相关 | 待审 |
-| `src/machine/time.c:694` | `utimespec` | 设备相关 | 待审 |
+| `src/machine/time.c:25` | `timed_sleep` | 设备相关 | 已审：保留布局 |
+| `src/machine/time.c:694` | `utimespec` | 用户 ABI | 已审：保留布局 |
 | `src/machine/uhci.c:57` | `uhci_bounce` | 设备相关 | 待审 |
 | `src/machine/xhci.c:32` | `xhci_port_attachment` | 设备相关 | 待审 |
 | `src/machine/xhci.c:60` | `xhci_controller_state` | 设备相关 | 待审 |
 | `src/machine/xhci.c:1245` | `xhci_bot_control_context` | 设备相关 | 待审 |
-| `src/mm/mmap.c:16` | `vm_shared_mapping` | 内部结构 | 待审 |
+| `src/mm/mmap.c:16` | `vm_shared_mapping` | 内部结构 | 已整理 |
 | `src/net/ipv4_frag.c:19` | `fragment_slot` | 内部结构 | 待审 |
 | `src/net/net.c:78` | `net_control_frame` | 内部结构 | 待审 |
 | `src/net/net.c:84` | `net_control_ring` | 内部结构 | 待审 |
@@ -247,10 +248,10 @@
 | `usr/gzip/gzip.c:18` | `gzip_output` | 内部结构 | 待审 |
 | `usr/include/dirent_iter.h:9` | `dirent_iter` | 用户接口 | 待审 |
 | `usr/include/sysapi.h:15` | `dirent` | 用户接口 | 待审 |
-| `usr/include/sysapi.h:22` | `utimespec` | 用户接口 | 待审 |
-| `usr/include/sysapi.h:27` | `os_timespec` | 用户接口 | 待审 |
-| `usr/include/sysapi.h:32` | `os_itimerspec` | 用户接口 | 待审 |
-| `usr/include/sysapi.h:37` | `os_itimerval` | 用户接口 | 待审 |
+| `usr/include/sysapi.h:22` | `utimespec` | 用户 ABI | 已审：保留布局 |
+| `usr/include/sysapi.h:27` | `os_timespec` | 用户 ABI | 已审：保留布局 |
+| `usr/include/sysapi.h:32` | `os_itimerspec` | 用户 ABI | 已审：保留布局 |
+| `usr/include/sysapi.h:37` | `os_itimerval` | 用户 ABI | 已审：保留布局 |
 | `usr/include/sysapi.h:44` | `stat` | 用户接口 | 待审 |
 | `usr/include/uext2.h:119` | `ext2_super_block` | 固定布局 | 待审 |
 | `usr/include/uext2.h:182` | `ext2_group_desc` | 固定布局 | 待审 |

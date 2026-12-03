@@ -138,7 +138,7 @@ static struct rsdp_descriptor *find_rsdp(void) {
 // 读取表头之前先确认它在已经建立的物理直映范围内；再验证长度和校验和。
 const struct acpi_sdt_header *acpi_table_at(uint64_t address,
                                             size_t minimum_length) {
-    uint64_t mapped_end = (mm.hpa + 0x1fffffUL) & ~0x1fffffUL;
+    uint64_t mapped_end = (mm.highest_physical_address + 0x1fffffUL) & ~0x1fffffUL;
     if (!address || address > mapped_end ||
         sizeof(struct acpi_sdt_header) > mapped_end - address)
         return NULL;
@@ -221,7 +221,7 @@ static void init_hpet_from_acpi(void) {
         if (has_signature(header->signature, "HPET")) {
             
             struct acpi_hpet *hpet_table = (struct acpi_hpet *)header;
-            uint64_t mapped_end = (mm.hpa + 0x1fffffUL) & ~0x1fffffUL;
+            uint64_t mapped_end = (mm.highest_physical_address + 0x1fffffUL) & ~0x1fffffUL;
             // This driver accesses HPET registers as MMIO through the direct map.
             if (hpet_table->address_space_id != 0 || !hpet_table->base_address ||
                 hpet_table->base_address > mapped_end ||

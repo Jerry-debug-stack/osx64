@@ -81,7 +81,8 @@ void timer_list_insert(CPU_ITEM *cpu, timer_t *timer)
 {
     list_head_t *target = cpu->timer_list.list.prev;
     list_head_t *pos;
-    list_for_each(pos, &cpu->timer_list.list) {
+    list_for_each(pos, &cpu->timer_list.list)
+    {
         timer_t *tmp = container_of(pos, timer_t, list_item);
         if (tmp->deadline_ns > timer->deadline_ns) {
             target = tmp->list_item.prev;
@@ -104,8 +105,7 @@ void arm_tsc_timer(CPU_ITEM *cpu)
     uint64_t deadline_ns = UINT64_MAX;
     spin_lock(&cpu->timer_list.lock);
     if (!list_empty(&cpu->timer_list.list)) {
-        timer_t *timer = container_of(cpu->timer_list.list.next,
-                                      timer_t, list_item);
+        timer_t *timer = container_of(cpu->timer_list.list.next, timer_t, list_item);
         deadline_ns = timer->deadline_ns;
     }
     spin_unlock(&cpu->timer_list.lock);
@@ -134,8 +134,7 @@ void arm_tsc_timer(CPU_ITEM *cpu)
         ticks = UINT64_MAX;
     } else {
         ticks = whole_s * cpu->tsc_hz;
-        uint64_t frac_ticks =
-            (frac_ns * cpu->tsc_hz + 999999999ULL) / 1000000000ULL;
+        uint64_t frac_ticks = (frac_ns * cpu->tsc_hz + 999999999ULL) / 1000000000ULL;
         if (ticks > UINT64_MAX - frac_ticks)
             ticks = UINT64_MAX;
         else
@@ -165,8 +164,7 @@ void init_tsc_timer(uint32_t id)
 {
     CPU_ITEM *cpu = &cpus->items[id];
     if (!cpu->has_tsc_deadline) {
-        wb_printf("[ FATAL ] CPU%u lacks TSC-deadline; unsupported timer platform\n",
-                  id);
+        wb_printf("[ FATAL ] CPU%u lacks TSC-deadline; unsupported timer platform\n", id);
         halt();
     }
     volatile uint32_t *lapic = cpu->local_apic;
@@ -175,8 +173,7 @@ void init_tsc_timer(uint32_t id)
         halt();
     }
     msr_write(IA32_TSC_DEADLINE, 0);
-    lapic[LVTTimer] = LVT_MASKED | TIMER_TSC_DEADLINE |
-                      INTERRUPT_VECTOR_TIMER;
+    lapic[LVTTimer] = LVT_MASKED | TIMER_TSC_DEADLINE | INTERRUPT_VECTOR_TIMER;
     /* LVT write above unmasks the timer; it stays dormant until the first
      * arm_tsc_timer() after the CPU enters its scheduler. */
     lapic[LVTTimer] &= ~LVT_MASKED;
@@ -194,41 +191,37 @@ uint64_t wall_time_ns(void)
 
 void timer_intr_soft(void);
 static inline uint32_t local_timer_timeout(CPU_ITEM *cpu, uint64_t now_ns,
-                                            list_head_t *expired_sleeps,
-                                            list_head_t *expired_waits);
-static void add_timer(enum timer_type_enum timer_type,uint64_t first_ns,
-                      uint64_t period_ns,pcb_t *task,uint32_t signal);
+                                           list_head_t *expired_sleeps, list_head_t *expired_waits);
+static void add_timer(enum timer_type_enum timer_type, uint64_t first_ns, uint64_t period_ns,
+                      pcb_t *task, uint32_t signal);
 static bool load_balance(uint32_t id);
 
 void init_time(void)
 {
-    if (!hpet_base){
+    if (!hpet_base) {
         wb_printf("[ ERROR ] hpet not found!!\n");
         halt();
     }
-    if (init_hpet_timer() < 0){
+    if (init_hpet_timer() < 0) {
         wb_printf("[ ERROR ] hpet init failed!!\n");
         halt();
     }
     calibrate_cpu_tsc(0);
-    wb_printf("[ TSC  ] CPU0 deadline=%u invariant=%u hz=%lu\n",
-              cpus->items[0].has_tsc_deadline,
-              cpus->items[0].has_invariant_tsc,
-              cpus->items[0].tsc_hz);
+    wb_printf("[ TSC  ] CPU0 deadline=%u invariant=%u hz=%lu\n", cpus->items[0].has_tsc_deadline,
+              cpus->items[0].has_invariant_tsc, cpus->items[0].tsc_hz);
     if (!cpus->items[0].has_tsc_deadline) {
         wb_printf("[ FATAL ] CPU0 lacks TSC-deadline; unsupported timer platform\n");
         halt();
     }
     init_tsc_timer(0);
 
-    for (uint32_t i = 0; i < cpus->total_num; i++)
-    {
-        CPU_ITEM* cpu = &cpus->items[i];
+    for (uint32_t i = 0; i < cpus->total_num; i++) {
+        CPU_ITEM *cpu = &cpus->items[i];
         cpu->last_load_balance_ns = 0;
         spin_list_init(&cpu->timer_list);
         cpu->sched_expired = 0;
     }
-    
+
     for (uint32_t i = 0; i < cpus->total_num; i++) {
         timer_t *maint = &maintenance_timers[i];
         maint->deadline_ns = hpet_time_ns() + MAINTENANCE_NS;
@@ -248,7 +241,8 @@ void init_time(void)
     set_handler(2, (uint64_t)timer_intr_soft);
 }
 
-void timer_intr_soft(void){
+void timer_intr_soft(void)
+{
     /* Interrupts are disabled by the IDT gate. */
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *cpu = &cpus->items[id];
@@ -263,8 +257,7 @@ void timer_intr_soft(void){
     if (cpu->armed_deadline_ns && now_ns >= cpu->armed_deadline_ns) {
         lazy_wake = list_empty(&cpu->timer_list.list);
         if (!lazy_wake) {
-            timer_t *head = container_of(cpu->timer_list.list.next,
-                                         timer_t, list_item);
+            timer_t *head = container_of(cpu->timer_list.list.next, timer_t, list_item);
             lazy_wake = head->deadline_ns > now_ns;
         }
     }
@@ -283,15 +276,12 @@ void timer_intr_soft(void){
     list_head_t expired_waits;
     INIT_LIST_HEAD(&expired_sleeps);
     INIT_LIST_HEAD(&expired_waits);
-    UNUSED uint32_t signal = local_timer_timeout(cpu, now_ns,
-                                                 &expired_sleeps,
-                                                 &expired_waits);
+    UNUSED uint32_t signal = local_timer_timeout(cpu, now_ns, &expired_sleeps, &expired_waits);
     signal_wake_sleepers();
     bool sleeper_woke = false;
     while (!list_empty(&expired_sleeps)) {
         list_head_t *pos = expired_sleeps.next;
-        timed_sleep_t *item = container_of(pos, timed_sleep_t,
-                                           expired_item);
+        timed_sleep_t *item = container_of(pos, timed_sleep_t, expired_item);
         list_del_init(pos);
         wake_up_all(&item->wait);
         sleeper_woke = true;
@@ -340,49 +330,46 @@ void timer_intr_soft(void){
         arm_tsc_timer(cpu);
         return;
     }
-    if (need_schedule){
-        if (current != cpu->idle){
+    if (need_schedule) {
+        if (current != cpu->idle) {
             current->state = TASK_STATE_READY;
             spin_lock(&cpu->ready_list.lock);
             if (current->ready_list_item.next == &current->ready_list_item) {
-                list_add_tail(&current->ready_list_item,&cpu->ready_list.list);
+                list_add_tail(&current->ready_list_item, &cpu->ready_list.list);
                 cpu->total_ready_num++;
             }
             __schedule_locked(0);
-        }else{
+        } else {
             schedule();
         }
     }
     arm_tsc_timer(cpu);
 }
 
-static void append_to_task_timer_list(spin_list_head_t *timer_list,timer_t *timer);
-static void append_to_cpu_timer_list(spin_list_head_t *timer_list,timer_t *timer);
+static void append_to_task_timer_list(spin_list_head_t *timer_list, timer_t *timer);
+static void append_to_cpu_timer_list(spin_list_head_t *timer_list, timer_t *timer);
 
 /**
  * @note 返回值的约定需要看include/lib/timer.h
  */
 static inline uint32_t local_timer_timeout(CPU_ITEM *cpu, uint64_t now_ns,
-                                            list_head_t *expired_sleeps,
-                                            list_head_t *expired_waits){
+                                           list_head_t *expired_sleeps, list_head_t *expired_waits)
+{
     uint32_t flags = 0;
     list_head_t retired;
     INIT_LIST_HEAD(&retired);
     spin_lock(&cpu->ready_list.lock);
     spin_lock(&cpu->timer_list.lock);
-    while (!list_empty(&cpu->timer_list.list))
-    {
+    while (!list_empty(&cpu->timer_list.list)) {
         list_head_t *next_list_item = cpu->timer_list.list.next;
-        timer_t *timer = container_of(next_list_item,timer_t,list_item);
-        if (timer->deadline_ns > now_ns){
+        timer_t *timer = container_of(next_list_item, timer_t, list_item);
+        if (timer->deadline_ns > now_ns) {
             break;
         }
         list_del_init(next_list_item);
         if ((unsigned)timer->timer_type < 8)
-            __atomic_fetch_add(&cpu->timer_type_count[timer->timer_type], 1,
-                               __ATOMIC_RELAXED);
-        if (timer->timer_type == TIMER_TASK_PERIODIC ||
-            timer->timer_type == TIMER_TASK_SING)
+            __atomic_fetch_add(&cpu->timer_type_count[timer->timer_type], 1, __ATOMIC_RELAXED);
+        if (timer->timer_type == TIMER_TASK_PERIODIC || timer->timer_type == TIMER_TASK_SING)
             list_del_init(&timer->in_task_item);
         if (timer->timer_type == TIMER_TASK_SCHED) {
             timer->task->sched_timer_queued = false;
@@ -399,66 +386,70 @@ static inline uint32_t local_timer_timeout(CPU_ITEM *cpu, uint64_t now_ns,
         } else if (timer->timer_type == TIMER_MAINTENANCE) {
             timer->deadline_ns += timer->period_ns;
             timer_list_insert(cpu, timer);
-        } else if (timer->timer_type == TIMER_TASK_PERIODIC){
+        } else if (timer->timer_type == TIMER_TASK_PERIODIC) {
             timer->task->signal |= timer->signal;
             timer->deadline_ns += timer->period_ns;
-            append_to_cpu_timer_list(&cpu->timer_list,timer);
-            append_to_task_timer_list(&timer->task->timers,timer);
-        }else if (timer->timer_type == TIMER_TASK_SING)
-        {
+            append_to_cpu_timer_list(&cpu->timer_list, timer);
+            append_to_task_timer_list(&timer->task->timers, timer);
+        } else if (timer->timer_type == TIMER_TASK_SING) {
             timer->task->signal |= timer->signal;
             list_add_tail(&timer->list_item, &retired);
-        }else if (timer->timer_type == TIMER_SYS_SING)
-        {
+        } else if (timer->timer_type == TIMER_SYS_SING) {
             flags |= timer->signal;
             list_add_tail(&timer->list_item, &retired);
-        }else{
+        } else {
             flags |= timer->signal;
             timer->deadline_ns += timer->period_ns;
-            append_to_cpu_timer_list(&cpu->timer_list,timer);
+            append_to_cpu_timer_list(&cpu->timer_list, timer);
         }
     }
     spin_unlock(&cpu->timer_list.lock);
     spin_unlock(&cpu->ready_list.lock);
     list_head_t *pos, *next;
-    list_for_each_safe(pos, next, &retired) {
+    list_for_each_safe(pos, next, &retired)
+    {
         list_del_init(pos);
         kfree(container_of(pos, timer_t, list_item));
     }
     return flags;
 }
 
-static void append_to_task_timer_list(spin_list_head_t *timer_list,timer_t *timer){
+static void append_to_task_timer_list(spin_list_head_t *timer_list, timer_t *timer)
+{
     list_head_t *target = timer_list->list.prev;
     list_head_t *pos;
-    list_for_each(pos,&timer_list->list){
-        timer_t *tmp = container_of(pos,timer_t,in_task_item);
-        if (tmp->deadline_ns > timer->deadline_ns){
+    list_for_each(pos, &timer_list->list)
+    {
+        timer_t *tmp = container_of(pos, timer_t, in_task_item);
+        if (tmp->deadline_ns > timer->deadline_ns) {
             target = tmp->in_task_item.prev;
             break;
         }
     }
-    list_add(&timer->in_task_item,target);
+    list_add(&timer->in_task_item, target);
 }
 
-static void append_to_cpu_timer_list(spin_list_head_t *timer_list,timer_t *timer){
+static void append_to_cpu_timer_list(spin_list_head_t *timer_list, timer_t *timer)
+{
     list_head_t *target = timer_list->list.prev;
     list_head_t *pos;
-    list_for_each(pos,&timer_list->list){
-        timer_t *tmp = container_of(pos,timer_t,list_item);
-        if (tmp->deadline_ns > timer->deadline_ns){
+    list_for_each(pos, &timer_list->list)
+    {
+        timer_t *tmp = container_of(pos, timer_t, list_item);
+        if (tmp->deadline_ns > timer->deadline_ns) {
             target = tmp->list_item.prev;
             break;
         }
     }
-    list_add(&timer->list_item,target);
+    list_add(&timer->list_item, target);
 }
 
-UNUSED static void add_timer(enum timer_type_enum timer_type,uint64_t first_ns,uint64_t period_ns,pcb_t *task,uint32_t signal){
+UNUSED static void add_timer(enum timer_type_enum timer_type, uint64_t first_ns, uint64_t period_ns,
+                             pcb_t *task, uint32_t signal)
+{
     if ((timer_type == TIMER_TASK_PERIODIC || timer_type == TIMER_TASK_SING) && !task)
         return;
-    if ((timer_type == TIMER_TASK_PERIODIC || timer_type == TIMER_SYS_PERIODIC) &&
-        !period_ns)
+    if ((timer_type == TIMER_TASK_PERIODIC || timer_type == TIMER_SYS_PERIODIC) && !period_ns)
         return;
     timer_t *timer = kmalloc(sizeof(timer_t));
     if (!timer)
@@ -477,8 +468,8 @@ UNUSED static void add_timer(enum timer_type_enum timer_type,uint64_t first_ns,u
     spin_lock(&cpu->ready_list.lock);
     spin_lock(&cpu->timer_list.lock);
     if (timer_type == TIMER_TASK_PERIODIC || timer_type == TIMER_TASK_SING)
-        append_to_task_timer_list(&task->timers,timer);
-    append_to_cpu_timer_list(&cpu->timer_list,timer);
+        append_to_task_timer_list(&task->timers, timer);
+    append_to_cpu_timer_list(&cpu->timer_list, timer);
     spin_unlock(&cpu->timer_list.lock);
     spin_unlock(&cpu->ready_list.lock);
     io_set_intr(intr);
@@ -567,10 +558,10 @@ static bool task_timer_travel(pcb_t *task, CPU_ITEM *from_cpu, CPU_ITEM *to_cpu)
      * scheduler timer belongs to the running CPU and a sleep timer belongs
      * to a sleeping task; neither is present on a ready task. */
     list_head_t *pos;
-    list_for_each(pos, &task->timers.list) {
+    list_for_each(pos, &task->timers.list)
+    {
         timer_t *timer = container_of(pos, timer_t, in_task_item);
-        if (timer->timer_type != TIMER_TASK_SING &&
-            timer->timer_type != TIMER_TASK_PERIODIC &&
+        if (timer->timer_type != TIMER_TASK_SING && timer->timer_type != TIMER_TASK_PERIODIC &&
             timer->timer_type != TIMER_POSIX)
             continue;
         list_del_init(&timer->list_item);
@@ -587,13 +578,14 @@ static bool task_timer_travel(pcb_t *task, CPU_ITEM *from_cpu, CPU_ITEM *to_cpu)
     return true;
 }
 
-static inline void alloc_load_balance_lock(CPU_ITEM *cpu1,CPU_ITEM *cpu2){
-    if ((uint64_t)cpu1 < (uint64_t)cpu2){
+static inline void alloc_load_balance_lock(CPU_ITEM *cpu1, CPU_ITEM *cpu2)
+{
+    if ((uint64_t)cpu1 < (uint64_t)cpu2) {
         spin_lock(&cpu1->ready_list.lock);
         spin_lock(&cpu1->timer_list.lock);
         spin_lock(&cpu2->ready_list.lock);
         spin_lock(&cpu2->timer_list.lock);
-    }else{
+    } else {
         spin_lock(&cpu2->ready_list.lock);
         spin_lock(&cpu2->timer_list.lock);
         spin_lock(&cpu1->ready_list.lock);
@@ -601,13 +593,14 @@ static inline void alloc_load_balance_lock(CPU_ITEM *cpu1,CPU_ITEM *cpu2){
     }
 }
 
-static inline void unlock_load_balance_lock(CPU_ITEM *cpu1,CPU_ITEM *cpu2){
-    if ((uint64_t)cpu1 < (uint64_t)cpu2){
+static inline void unlock_load_balance_lock(CPU_ITEM *cpu1, CPU_ITEM *cpu2)
+{
+    if ((uint64_t)cpu1 < (uint64_t)cpu2) {
         spin_unlock(&cpu2->timer_list.lock);
         spin_unlock(&cpu2->ready_list.lock);
         spin_unlock(&cpu1->timer_list.lock);
         spin_unlock(&cpu1->ready_list.lock);
-    }else{
+    } else {
         spin_unlock(&cpu1->timer_list.lock);
         spin_unlock(&cpu1->ready_list.lock);
         spin_unlock(&cpu2->timer_list.lock);
@@ -640,8 +633,7 @@ static bool load_balance(uint32_t id)
             busiest = i;
         }
     }
-    if (busiest == UINT32_MAX ||
-        max_load < local_load + 2 * MULTI_CORE_BALANCE_DELTA)
+    if (busiest == UINT32_MAX || max_load < local_load + 2 * MULTI_CORE_BALANCE_DELTA)
         return false;
 
     CPU_ITEM *source = &cpus->items[busiest];
@@ -651,14 +643,12 @@ static bool load_balance(uint32_t id)
     /* Recheck under both locks: another pull may have changed either side.
      * Move half the excess in one trigger so a burst does not need one
      * load-balance tick per task.  The batch cap bounds lock hold time. */
-    if (source->total_ready_num >= local->total_ready_num +
-                                2 * MULTI_CORE_BALANCE_DELTA) {
+    if (source->total_ready_num >= local->total_ready_num + 2 * MULTI_CORE_BALANCE_DELTA) {
         uint32_t excess = source->total_ready_num - local->total_ready_num;
         uint32_t target = (excess + 1) / 2;
         if (target > MULTI_CORE_BALANCE_BATCH)
             target = MULTI_CORE_BALANCE_BATCH;
-        while (moved < target &&
-               source->total_ready_num > local->total_ready_num) {
+        while (moved < target && source->total_ready_num > local->total_ready_num) {
             list_head_t *head = &source->ready_list.list;
             list_head_t *pos = head->prev;
             bool progress = false;
@@ -687,30 +677,33 @@ static bool load_balance(uint32_t id)
     return moved != 0;
 }
 
-uint64_t sys_time(void){
+uint64_t sys_time(void)
+{
     return get_time();
 }
 
+/* Raw clock syscall result; its two 64-bit fields are part of the user ABI. */
 typedef struct utimespec {
-    uint64_t tv_sec;  // 秒
-    uint64_t   tv_nsec; // 纳秒
+    uint64_t tv_sec;
+    uint64_t tv_nsec;
 } utimespec_t;
+_Static_assert(sizeof(utimespec_t) == 16, "clock result ABI layout");
 
-int sys_clock_gettime(void *addr){
-    if (!user_buffer_accessible(get_current()->cr3, addr,
-                                sizeof(utimespec_t), true))
+int sys_clock_gettime(void *addr)
+{
+    if (!user_buffer_accessible(get_current()->cr3, addr, sizeof(utimespec_t), true))
         return OS_ERR_BAD_ADDRESS;
     utimespec_t time;
     uint64_t now = wall_time_ns();
     time.tv_sec = now / 1000000000ULL;
     time.tv_nsec = now % 1000000000ULL;
-    return copy_to_user(addr,&time,sizeof(utimespec_t));
+    return copy_to_user(addr, &time, sizeof(utimespec_t));
 }
 
 int sys_clock_getmonotonic(void *addr)
 {
-    if (!user_buffer_accessible(get_current()->cr3, addr,
-                                sizeof(utimespec_t), true)) return OS_ERR_BAD_ADDRESS;
+    if (!user_buffer_accessible(get_current()->cr3, addr, sizeof(utimespec_t), true))
+        return OS_ERR_BAD_ADDRESS;
     uint64_t now = hpet_time_ns();
     utimespec_t time = {
         .tv_sec = now / 1000000000ULL,
@@ -721,29 +714,30 @@ int sys_clock_getmonotonic(void *addr)
 
 int sys_clock_settime(const void *addr)
 {
-    if (!user_buffer_accessible(get_current()->cr3, addr,
-                                sizeof(utimespec_t), false)) return OS_ERR_BAD_ADDRESS;
+    if (!user_buffer_accessible(get_current()->cr3, addr, sizeof(utimespec_t), false))
+        return OS_ERR_BAD_ADDRESS;
     utimespec_t requested = *(const utimespec_t *)addr;
     if (requested.tv_nsec >= 1000000000ULL ||
         requested.tv_sec > (uint64_t)INT64_MAX / 1000000000ULL)
         return OS_ERR_INVALID;
     uint64_t desired = requested.tv_sec * 1000000000ULL + requested.tv_nsec;
     uint64_t now = hpet_time_ns();
-    if (desired > now + (uint64_t)INT64_MAX ||
-        now > desired + (uint64_t)INT64_MAX)
+    if (desired > now + (uint64_t)INT64_MAX || now > desired + (uint64_t)INT64_MAX)
         return OS_ERR_INVALID;
-    atomic_64_set(&wall_clock_offset_ns,
-                  (uint64_t)((int64_t)(desired - now)));
+    atomic_64_set(&wall_clock_offset_ns, (uint64_t)((int64_t)(desired - now)));
     return 0;
 }
 
 int sys_sleep_ns(uint64_t nanoseconds)
 {
-    if (!nanoseconds) return 0;
+    if (!nanoseconds)
+        return 0;
     uint64_t now_ns = hpet_time_ns();
-    if (nanoseconds >= UINT64_MAX - now_ns) return OS_ERR_INVALID;
+    if (nanoseconds >= UINT64_MAX - now_ns)
+        return OS_ERR_INVALID;
     timed_sleep_t *item = kmalloc(sizeof(*item));
-    if (!item) return OS_ERR_NO_MEMORY;
+    if (!item)
+        return OS_ERR_NO_MEMORY;
     wait_queue_init(&item->wait);
     INIT_LIST_HEAD(&item->expired_item);
     item->refs = 2;
@@ -788,7 +782,8 @@ int sys_sleep_ms(uint32_t milliseconds)
     return sys_sleep_ns((uint64_t)milliseconds * 1000000ULL);
 }
 
-void mdelay(uint64_t ms){
+void mdelay(uint64_t ms)
+{
     hpet_udelay(ms * 1000ULL);
 }
 
@@ -811,16 +806,14 @@ static void posix_timer_list_remove(posix_timer_t *pt)
     pt->armed = false;
 }
 
-static uint64_t posix_timer_now_remaining(const posix_timer_t *pt,
-                                          uint64_t now_ns)
+static uint64_t posix_timer_now_remaining(const posix_timer_t *pt, uint64_t now_ns)
 {
     if (!pt->armed || pt->next_deadline_ns <= now_ns)
         return 0;
     return pt->next_deadline_ns - now_ns;
 }
 
-static void posix_timer_fill_old(const posix_timer_t *pt, uint64_t now_ns,
-                                 os_itimerspec_t *old)
+static void posix_timer_fill_old(const posix_timer_t *pt, uint64_t now_ns, os_itimerspec_t *old)
 {
     uint64_t remaining = posix_timer_now_remaining(pt, now_ns);
     uint64_t interval = pt->armed ? pt->interval_ns : 0;
@@ -831,9 +824,8 @@ static void posix_timer_fill_old(const posix_timer_t *pt, uint64_t now_ns,
 }
 
 /* Caller holds the current CPU's timer_list.lock. */
-static int posix_timer_arm_locked(posix_timer_t *pt, uint64_t flags,
-                                  uint64_t value_ns, uint64_t interval_ns,
-                                  os_itimerspec_t *old)
+static int posix_timer_arm_locked(posix_timer_t *pt, uint64_t flags, uint64_t value_ns,
+                                  uint64_t interval_ns, os_itimerspec_t *old)
 {
     CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
     uint64_t now_ns = hpet_time_ns();
@@ -949,14 +941,12 @@ static void posix_timer_expire(CPU_ITEM *cpu, timer_t *timer, uint64_t now_ns)
 
     uint64_t interval = pt->interval_ns;
     uint64_t missed = 1;
-    if (interval && timer->deadline_ns <= now_ns &&
-        now_ns - timer->deadline_ns >= interval)
+    if (interval && timer->deadline_ns <= now_ns && now_ns - timer->deadline_ns >= interval)
         missed = (now_ns - timer->deadline_ns) / interval + 1;
 
     if (pt->signo) {
         uint32_t bit = 1U << pt->signo;
-        uint32_t pending = __atomic_load_n(&pt->task->sig_pending,
-                                            __ATOMIC_ACQUIRE);
+        uint32_t pending = __atomic_load_n(&pt->task->sig_pending, __ATOMIC_ACQUIRE);
         if (pending & bit)
             pt->overrun += missed;
         else {
@@ -990,13 +980,11 @@ static void posix_timer_expire(CPU_ITEM *cpu, timer_t *timer, uint64_t now_ns)
 
 static int timespec_validate(const os_timespec_t *ts, uint64_t *ns)
 {
-    if (!ts || ts->tv_sec < 0 || ts->tv_nsec < 0 ||
-        ts->tv_nsec >= 1000000000LL)
+    if (!ts || ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000LL)
         return OS_ERR_INVALID;
     if ((uint64_t)ts->tv_sec > UINT64_MAX / 1000000000ULL)
         return OS_ERR_INVALID;
-    uint64_t value = (uint64_t)ts->tv_sec * 1000000000ULL +
-                     (uint64_t)ts->tv_nsec;
+    uint64_t value = (uint64_t)ts->tv_sec * 1000000000ULL + (uint64_t)ts->tv_nsec;
     *ns = value;
     return 0;
 }
@@ -1004,15 +992,13 @@ static int timespec_validate(const os_timespec_t *ts, uint64_t *ns)
 int sys_timer_create(int clockid, int notify, int signo, uint64_t *timerid)
 {
     pcb_t *task = get_current();
-    if (!timerid || !user_buffer_accessible(task->cr3, timerid,
-                                            sizeof(*timerid), true))
+    if (!timerid || !user_buffer_accessible(task->cr3, timerid, sizeof(*timerid), true))
         return OS_ERR_BAD_ADDRESS;
     if (clockid != OS_CLOCK_REALTIME && clockid != OS_CLOCK_MONOTONIC)
         return OS_ERR_INVALID;
     if (notify != OS_SIGEV_NONE && notify != OS_SIGEV_SIGNAL)
         return OS_ERR_UNSUPPORTED;
-    if (notify == OS_SIGEV_SIGNAL &&
-        (signo <= 0 || signo >= 32))
+    if (notify == OS_SIGEV_SIGNAL && (signo <= 0 || signo >= 32))
         return OS_ERR_INVALID;
 
     int slot = -1;
@@ -1048,25 +1034,24 @@ int sys_timer_create(int clockid, int notify, int signo, uint64_t *timerid)
     return 0;
 }
 
-int sys_timer_settime(uint64_t timerid, int flags,
-                      const os_itimerspec_t *new_value,
+int sys_timer_settime(uint64_t timerid, int flags, const os_itimerspec_t *new_value,
                       os_itimerspec_t *old_value)
 {
     pcb_t *task = get_current();
-    if (!new_value || !user_buffer_accessible(task->cr3, new_value,
-                                              sizeof(*new_value), false))
+    if (!new_value || !user_buffer_accessible(task->cr3, new_value, sizeof(*new_value), false))
         return OS_ERR_BAD_ADDRESS;
-    if (old_value && !user_buffer_accessible(task->cr3, old_value,
-                                              sizeof(*old_value), true))
+    if (old_value && !user_buffer_accessible(task->cr3, old_value, sizeof(*old_value), true))
         return OS_ERR_BAD_ADDRESS;
     if (flags & ~OS_TIMER_ABSTIME)
         return OS_ERR_INVALID;
 
     uint64_t value_ns, interval_ns;
     int ret = timespec_validate(&new_value->it_value, &value_ns);
-    if (ret < 0) return ret;
+    if (ret < 0)
+        return ret;
     ret = timespec_validate(&new_value->it_interval, &interval_ns);
-    if (ret < 0) return ret;
+    if (ret < 0)
+        return ret;
 
     CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
     spin_lock(&cpu->timer_list.lock);
@@ -1076,8 +1061,8 @@ int sys_timer_settime(uint64_t timerid, int flags,
         return OS_ERR_INVALID;
     }
     os_itimerspec_t old;
-    ret = posix_timer_arm_locked(pt, (uint64_t)flags, value_ns, interval_ns,
-                                 old_value ? &old : NULL);
+    ret =
+        posix_timer_arm_locked(pt, (uint64_t)flags, value_ns, interval_ns, old_value ? &old : NULL);
     spin_unlock(&cpu->timer_list.lock);
     if (ret < 0)
         return ret;
@@ -1101,8 +1086,7 @@ int sys_timer_gettime(uint64_t timerid, os_itimerspec_t *value)
     os_itimerspec_t current;
     posix_timer_fill_old(pt, hpet_time_ns(), &current);
     spin_unlock(&cpu->timer_list.lock);
-    return copy_to_user(value, &current, sizeof(current)) == 0 ?
-           0 : OS_ERR_BAD_ADDRESS;
+    return copy_to_user(value, &current, sizeof(current)) == 0 ? 0 : OS_ERR_BAD_ADDRESS;
 }
 
 int sys_timer_delete(uint64_t timerid)
@@ -1137,8 +1121,7 @@ int sys_timer_getoverrun(uint64_t timerid)
     return overrun > INT32_MAX ? INT32_MAX : (int)overrun;
 }
 
-static void itimerval_fill(const posix_timer_t *pt, uint64_t now_ns,
-                           os_itimerval_t *old)
+static void itimerval_fill(const posix_timer_t *pt, uint64_t now_ns, os_itimerval_t *old)
 {
     uint64_t remaining = posix_timer_now_remaining(pt, now_ns);
     old->it_value_sec = (int64_t)(remaining / 1000000000ULL);
@@ -1147,34 +1130,29 @@ static void itimerval_fill(const posix_timer_t *pt, uint64_t now_ns,
     old->it_interval_usec = (int64_t)((pt->interval_ns % 1000000000ULL) / 1000);
 }
 
-int sys_setitimer(int which, const os_itimerval_t *new_value,
-                  os_itimerval_t *old_value)
+int sys_setitimer(int which, const os_itimerval_t *new_value, os_itimerval_t *old_value)
 {
     if (which != 0) /* ITIMER_REAL */
         return OS_ERR_UNSUPPORTED;
     pcb_t *task = get_current();
-    if (!new_value || !user_buffer_accessible(task->cr3, new_value,
-                                              sizeof(*new_value), false))
+    if (!new_value || !user_buffer_accessible(task->cr3, new_value, sizeof(*new_value), false))
         return OS_ERR_BAD_ADDRESS;
-    if (old_value && !user_buffer_accessible(task->cr3, old_value,
-                                              sizeof(*old_value), true))
+    if (old_value && !user_buffer_accessible(task->cr3, old_value, sizeof(*old_value), true))
         return OS_ERR_BAD_ADDRESS;
     if (new_value->it_value_sec < 0 || new_value->it_interval_sec < 0 ||
         new_value->it_value_usec < 0 || new_value->it_value_usec >= 1000000 ||
-        new_value->it_interval_usec < 0 ||
-        new_value->it_interval_usec >= 1000000)
+        new_value->it_interval_usec < 0 || new_value->it_interval_usec >= 1000000)
         return OS_ERR_INVALID;
 
     uint64_t value_ns = (uint64_t)new_value->it_value_sec * 1000000000ULL +
                         (uint64_t)new_value->it_value_usec * 1000ULL;
-    uint64_t interval_ns =
-        (uint64_t)new_value->it_interval_sec * 1000000000ULL +
-        (uint64_t)new_value->it_interval_usec * 1000ULL;
+    uint64_t interval_ns = (uint64_t)new_value->it_interval_sec * 1000000000ULL +
+                           (uint64_t)new_value->it_interval_usec * 1000ULL;
     CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
     spin_lock(&cpu->timer_list.lock);
     os_itimerspec_t old;
-    int ret = posix_timer_arm_locked(&task->real_timer, 0, value_ns,
-                                     interval_ns, old_value ? &old : NULL);
+    int ret = posix_timer_arm_locked(&task->real_timer, 0, value_ns, interval_ns,
+                                     old_value ? &old : NULL);
     spin_unlock(&cpu->timer_list.lock);
     arm_tsc_timer(cpu);
     if (ret < 0)
@@ -1203,6 +1181,5 @@ int sys_getitimer(int which, os_itimerval_t *value)
     os_itimerval_t current;
     itimerval_fill(&task->real_timer, hpet_time_ns(), &current);
     spin_unlock(&cpu->timer_list.lock);
-    return copy_to_user(value, &current, sizeof(current)) == 0 ?
-           0 : OS_ERR_BAD_ADDRESS;
+    return copy_to_user(value, &current, sizeof(current)) == 0 ? 0 : OS_ERR_BAD_ADDRESS;
 }

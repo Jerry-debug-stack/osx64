@@ -41,6 +41,11 @@ typedef struct os_itimerval {
     int64_t it_interval_usec;
 } os_itimerval_t;
 
+_Static_assert(sizeof(utimespec_t) == 16, "clock ABI unsigned timespec layout");
+_Static_assert(sizeof(os_timespec_t) == 16, "clock ABI timespec layout");
+_Static_assert(sizeof(os_itimerspec_t) == 32, "clock ABI itimerspec layout");
+_Static_assert(sizeof(os_itimerval_t) == 32, "clock ABI itimerval layout");
+
 typedef struct stat {
     /* Existing fields keep their old meaning; new fields are appended. */
     uint64_t block_size;

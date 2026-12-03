@@ -242,7 +242,7 @@ void parse_cmd_line(MULTIBOOT_INFO *info) {
         halt();
     }
 
-    uint64_t mapped_end = (mm.hpa + 0x1fffffUL) & ~0x1fffffUL;
+    uint64_t mapped_end = (mm.highest_physical_address + 0x1fffffUL) & ~0x1fffffUL;
     if (info->cmdline >= mapped_end) {
         wb_printf("[ PANIC ] command line outside direct map\n");
         halt();

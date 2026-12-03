@@ -14,7 +14,8 @@ static bool wait_test_ready;
 
 extern task_manager_t task_manager;
 
-void init_wait_queue(wait_queue_t *wq){
+void init_wait_queue(wait_queue_t *wq)
+{
     spin_lock_init(&wq->lock);
     INIT_LIST_HEAD(&wq->list);
 }
@@ -34,9 +35,7 @@ int sys_wait_test(uint64_t nanoseconds)
     if (nanoseconds >= UINT64_MAX - now_ns)
         return OS_ERR_INVALID;
     spin_lock(&wait_test_wq.lock);
-    wait_result_t result = wait_on_timeout_locked(&wait_test_wq,
-                                                  now_ns + nanoseconds,
-                                                  true);
+    wait_result_t result = wait_on_timeout_locked(&wait_test_wq, now_ns + nanoseconds, true);
     return (int)result;
 }
 
@@ -91,8 +90,7 @@ bool sleep_on_interruptible_locked(wait_queue_t *wq)
     return signal_pending_unblocked(current);
 }
 
-wait_result_t wait_on_timeout_locked(wait_queue_t *wq, uint64_t deadline_ns,
-                                     bool interruptible)
+wait_result_t wait_on_timeout_locked(wait_queue_t *wq, uint64_t deadline_ns, bool interruptible)
 {
     pcb_t *current = get_current();
     wait_ctx_t *ctx = &current->io_wait;
@@ -104,9 +102,8 @@ wait_result_t wait_on_timeout_locked(wait_queue_t *wq, uint64_t deadline_ns,
      * preemption-only lock would also make the scheduler handoff unsafe. */
     if (ctx->refs != 0 || !__atomic_load_n(&ctx->timer_done, __ATOMIC_ACQUIRE) ||
         current->preempt_num != 0)
-        panic("wait_on_timeout pid=%d cpu=%u refs=%u done=%u preempt=%u wq=%p",
-              current->pid, cpu_id, ctx->refs, ctx->timer_done,
-              current->preempt_num, (void *)wq);
+        panic("wait_on_timeout pid=%d cpu=%u refs=%u done=%u preempt=%u wq=%p", current->pid,
+              cpu_id, ctx->refs, ctx->timer_done, current->preempt_num, (void *)wq);
 
     if (deadline_ns <= hpet_time_ns()) {
         spin_unlock(&wq->lock);
@@ -141,8 +138,8 @@ wait_result_t wait_on_timeout_locked(wait_queue_t *wq, uint64_t deadline_ns,
     ctx->timer.owner_cpu = cpu_id;
 
     list_add_tail(&current->wait_list_item, &wq->list);
-    current->state = interruptible ? TASK_STATE_SLEEP_INTERRUPTABLE :
-                                    TASK_STATE_SLEEP_NOT_INTR_ABLE;
+    current->state =
+        interruptible ? TASK_STATE_SLEEP_INTERRUPTABLE : TASK_STATE_SLEEP_NOT_INTR_ABLE;
 
     spin_lock(&cpu->timer_list.lock);
     timer_list_insert(cpu, &ctx->timer);
@@ -193,7 +190,8 @@ static void wake_up_all_kind(wait_queue_t *wq, bool io_completion)
      * before we publish it on a ready list. Claim every waiter now so it
      * cannot be selected for a second wakeup in that interval. */
     list_head_t *item;
-    list_for_each(item, &pending) {
+    list_for_each(item, &pending)
+    {
         pcb_t *task = container_of(item, pcb_t, wait_list_item);
         task->state = TASK_STATE_READY;
     }
@@ -220,10 +218,11 @@ void wake_up_all_io(wait_queue_t *wq)
     wake_up_all_kind(wq, true);
 }
 
-void wake_up_first(wait_queue_t *wq){
+void wake_up_first(wait_queue_t *wq)
+{
     pcb_t *task = NULL;
     spin_lock(&wq->lock);
-    if (!list_empty(&wq->list)){
+    if (!list_empty(&wq->list)) {
         list_head_t *pos = wq->list.next;
         list_del_init(pos);
         task = container_of(pos, pcb_t, wait_list_item);
@@ -234,4 +233,3 @@ void wake_up_first(wait_queue_t *wq){
     if (task)
         put_to_ready_list_first(task);
 }
-

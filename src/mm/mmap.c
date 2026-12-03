@@ -15,11 +15,17 @@
 
 typedef struct vm_shared_mapping {
     struct vm_shared_mapping *next;
+
+    /* Pinned file and mount remain valid for the mapping lifetime. */
     inode_t *inode;
     super_block_t *sb;
-    uint64_t cr3, start, file_offset;
+
+    /* Address-space span and the corresponding file offset. */
+    uint64_t cr3;
+    uint64_t start;
+    uint64_t file_offset;
     size_t count;
-    unsigned refs; /* VMA fragments after munmap splits. */
+    unsigned refs;       /* VMA fragments after munmap splits. */
     file_page_t **pages; /* One pin per non-NULL slot. */
 } vm_shared_mapping_t;
 
@@ -31,22 +37,34 @@ static uint64_t shared_size(const vm_shared_mapping_t *mapping)
     return __atomic_load_n(&mapping->inode->size, __ATOMIC_ACQUIRE);
 }
 
-void vm_init(void) { mutex_init(&mapping_lock); }
-void vm_fork_lock(void) { mutex_lock(&mapping_lock); }
-void vm_fork_unlock(void) { mutex_unlock(&mapping_lock); }
+void vm_init(void)
+{
+    mutex_init(&mapping_lock);
+}
+void vm_fork_lock(void)
+{
+    mutex_lock(&mapping_lock);
+}
+void vm_fork_unlock(void)
+{
+    mutex_unlock(&mapping_lock);
+}
 
 static void shared_unlink(vm_shared_mapping_t *mapping)
 {
     vm_shared_mapping_t **slot = &mapping_list;
-    while (*slot && *slot != mapping) slot = &(*slot)->next;
-    if (*slot) *slot = mapping->next;
+    while (*slot && *slot != mapping)
+        slot = &(*slot)->next;
+    if (*slot)
+        *slot = mapping->next;
 }
 
 static void shared_destroy(vm_shared_mapping_t *mapping)
 {
     shared_unlink(mapping);
     for (size_t i = 0; i < mapping->count; i++)
-        if (mapping->pages[i]) file_cache_unpin_page(mapping->pages[i]);
+        if (mapping->pages[i])
+            file_cache_unpin_page(mapping->pages[i]);
     inode_t *inode = mapping->inode;
     super_block_t *sb = mapping->sb;
     kfree(mapping->pages);
@@ -59,12 +77,12 @@ static void shared_destroy(vm_shared_mapping_t *mapping)
     mutex_lock(&mapping_lock);
 }
 
-static void shared_release_range(vm_shared_mapping_t *mapping,
-                                 uint64_t start, uint64_t end)
+static void shared_release_range(vm_shared_mapping_t *mapping, uint64_t start, uint64_t end)
 {
     for (uint64_t addr = start; addr < end; addr += VM_PAGE_SIZE) {
         size_t index = (addr - mapping->start) / VM_PAGE_SIZE;
-        if (index >= mapping->count || !mapping->pages[index]) continue;
+        if (index >= mapping->count || !mapping->pages[index])
+            continue;
         (void)unmap_page_4k(addr, mapping->cr3);
         file_cache_unpin_page(mapping->pages[index]);
         mapping->pages[index] = NULL;
@@ -81,7 +99,8 @@ void vm_free_regions(vm_region_t *regions, uint64_t cr3)
         vm_region_t *next = regions->next;
         if (regions->shared) {
             shared_release_range(regions->shared, regions->start, regions->end);
-            if (!--regions->shared->refs) shared_destroy(regions->shared);
+            if (!--regions->shared->refs)
+                shared_destroy(regions->shared);
         }
         kfree(regions);
         regions = next;
@@ -90,17 +109,20 @@ void vm_free_regions(vm_region_t *regions, uint64_t cr3)
     (void)cr3;
 }
 
-static vm_shared_mapping_t *shared_clone(vm_shared_mapping_t *source,
-                                         uint64_t child_cr3)
+static vm_shared_mapping_t *shared_clone(vm_shared_mapping_t *source, uint64_t child_cr3)
 {
     vm_shared_mapping_t *copy = kmalloc(sizeof(*copy));
-    if (!copy) return NULL;
+    if (!copy)
+        return NULL;
     *copy = *source;
     copy->next = NULL;
     copy->cr3 = child_cr3;
     copy->refs = 0;
     copy->pages = kmalloc(source->count * sizeof(*copy->pages));
-    if (!copy->pages) { kfree(copy); return NULL; }
+    if (!copy->pages) {
+        kfree(copy);
+        return NULL;
+    }
     memset(copy->pages, 0, source->count * sizeof(*copy->pages));
     inode_get(copy->inode);
     sb_get(copy->sb);
@@ -123,21 +145,25 @@ vm_region_t *vm_clone_regions(const vm_region_t *source, uint64_t child_cr3)
     vm_region_t *head = NULL, **tail = &head;
     for (const vm_region_t *item = source; item; item = item->next) {
         vm_region_t *copy = kmalloc(sizeof(*copy));
-        if (!copy) goto fail;
+        if (!copy)
+            goto fail;
         *copy = *item;
         copy->next = NULL;
         if (item->shared) {
             vm_shared_mapping_t *mapping = NULL;
             for (vm_region_t *prior = head; prior; prior = prior->next)
-                if (prior->shared &&
-                    prior->shared->start == item->shared->start &&
+                if (prior->shared && prior->shared->start == item->shared->start &&
                     prior->shared->inode == item->shared->inode &&
                     prior->shared->file_offset == item->shared->file_offset) {
                     mapping = prior->shared;
                     break;
                 }
-            if (!mapping) mapping = shared_clone(item->shared, child_cr3);
-            if (!mapping) { kfree(copy); goto fail; }
+            if (!mapping)
+                mapping = shared_clone(item->shared, child_cr3);
+            if (!mapping) {
+                kfree(copy);
+                goto fail;
+            }
             copy->shared = mapping;
             mapping->refs++;
         }
@@ -164,29 +190,30 @@ bool vm_address_shared(const struct pcb *task, uint64_t address)
     return false;
 }
 
-bool vm_address_allowed(const struct pcb *task, uint64_t address,
-                        bool writable)
+bool vm_address_allowed(const struct pcb *task, uint64_t address, bool writable)
 {
     for (const vm_region_t *area = task->vm_regions; area; area = area->next) {
-        if (address < area->start) break;
+        if (address < area->start)
+            break;
         if (address < area->end) {
-            if (writable) return (area->prot & VM_PROT_WRITE) != 0;
+            if (writable)
+                return (area->prot & VM_PROT_WRITE) != 0;
             return (area->prot & (VM_PROT_READ | VM_PROT_WRITE)) != 0;
         }
     }
     return false;
 }
 
-static bool vm_gap_free(const vm_region_t *regions, uint64_t start,
-                        uint64_t size)
+static bool vm_gap_free(const vm_region_t *regions, uint64_t start, uint64_t size)
 {
-    if (start < USER_MMAP_START || start > USER_MMAP_END ||
-        size > USER_MMAP_END - start)
+    if (start < USER_MMAP_START || start > USER_MMAP_END || size > USER_MMAP_END - start)
         return false;
     uint64_t end = start + size;
     for (const vm_region_t *area = regions; area; area = area->next) {
-        if (area->start >= end) break;
-        if (area->end > start) return false;
+        if (area->start >= end)
+            break;
+        if (area->end > start)
+            return false;
     }
     return true;
 }
@@ -201,7 +228,8 @@ static int64_t vm_find_space(const pcb_t *task, uint64_t hint, uint64_t size)
         for (vm_region_t *area = task->vm_regions; area; area = area->next) {
             if (area->start >= start && size <= area->start - start)
                 break;
-            if (area->end > start) start = area->end;
+            if (area->end > start)
+                start = area->end;
         }
         if (start > USER_MMAP_END || size > USER_MMAP_END - start)
             return OS_ERR_NO_MEMORY;
@@ -212,27 +240,28 @@ static int64_t vm_find_space(const pcb_t *task, uint64_t hint, uint64_t size)
 static void vm_insert_region(pcb_t *task, vm_region_t *area)
 {
     vm_region_t **slot = &task->vm_regions;
-    while (*slot && (*slot)->start < area->start) slot = &(*slot)->next;
+    while (*slot && (*slot)->start < area->start)
+        slot = &(*slot)->next;
     area->next = *slot;
     *slot = area;
 }
 
-static bool vm_file_span_valid(const inode_t *inode, uint64_t offset,
-                               uint64_t length)
+static bool vm_file_span_valid(const inode_t *inode, uint64_t offset, uint64_t length)
 {
-    if (offset > inode->size) return false;
+    if (offset > inode->size)
+        return false;
     uint64_t available = inode->size - offset;
-    if (length <= available) return true;
+    if (length <= available)
+        return true;
     /* The last partial file page may be mapped with a zero-filled tail.
      * Whole pages beyond EOF need SIGBUS, which this snapshot API lacks. */
-    return available && (length - 1) / VM_PAGE_SIZE ==
-                        (available - 1) / VM_PAGE_SIZE;
+    return available && (length - 1) / VM_PAGE_SIZE == (available - 1) / VM_PAGE_SIZE;
 }
 
 /* File mappings are eager private snapshots. No VFS operation runs from a
  * page-fault handler, including faults raised under a VFS metadata lock. */
-static int vm_copy_file(pcb_t *task, file_t *file, uint64_t start,
-                        uint64_t length, uint64_t offset, int prot)
+static int vm_copy_file(pcb_t *task, file_t *file, uint64_t start, uint64_t length, uint64_t offset,
+                        int prot)
 {
     inode_t *inode = file->inode;
     uint64_t size = (length + VM_PAGE_SIZE - 1) & ~(VM_PAGE_SIZE - 1);
@@ -255,26 +284,30 @@ static int vm_copy_file(pcb_t *task, file_t *file, uint64_t start,
     }
     for (uint64_t index = 0; index < pages; index++) {
         uint64_t phy = alloc_n_pages_4k(1);
-        if (!phy) { error = OS_ERR_NO_MEMORY; break; }
+        if (!phy) {
+            error = OS_ERR_NO_MEMORY;
+            break;
+        }
         char *page = easy_phy2linear(phy);
         memset(page, 0, VM_PAGE_SIZE);
         uint64_t from = index * VM_PAGE_SIZE;
         uint64_t want = length - from;
-        if (want > VM_PAGE_SIZE) want = VM_PAGE_SIZE;
-        if (from >= available) want = 0;
-        else if (want > available - from) want = available - from;
-        file_t snapshot = {.inode = inode, .file_ops = file->file_ops,
-                           .pos = offset + from};
+        if (want > VM_PAGE_SIZE)
+            want = VM_PAGE_SIZE;
+        if (from >= available)
+            want = 0;
+        else if (want > available - from)
+            want = available - from;
+        file_t snapshot = {.inode = inode, .file_ops = file->file_ops, .pos = offset + from};
         uint64_t copied = 0;
         while (copied < want) {
             bool cached = false;
-            ssize_t n = file_cache_read(&snapshot, page + copied,
-                                        want - copied, &cached);
+            ssize_t n = file_cache_read(&snapshot, page + copied, want - copied, &cached);
             if (!cached) {
                 int64_t pos = (int64_t)snapshot.pos;
-                n = file->file_ops->read(file, page + copied,
-                                          want - copied, &pos);
-                if (n > 0) snapshot.pos = (uint64_t)pos;
+                n = file->file_ops->read(file, page + copied, want - copied, &pos);
+                if (n > 0)
+                    snapshot.pos = (uint64_t)pos;
             }
             if (n <= 0 || (uint64_t)n > want - copied) {
                 error = n < 0 ? (int)n : OS_ERR_IO;
@@ -286,8 +319,7 @@ static int vm_copy_file(pcb_t *task, file_t *file, uint64_t start,
             free_n_pages_4k(1, phy);
             break;
         }
-        put_page_4k(phy, start + from, task->cr3,
-                    (prot & VM_PROT_WRITE) ? 1 : 2);
+        put_page_4k(phy, start + from, task->cr3, (prot & VM_PROT_WRITE) ? 1 : 2);
         populated += VM_PAGE_SIZE;
     }
 out:
@@ -297,8 +329,7 @@ out:
     return error;
 }
 
-static int vm_map_shared(pcb_t *task, file_t *file, vm_region_t *area,
-                         uint64_t offset)
+static int vm_map_shared(pcb_t *task, file_t *file, vm_region_t *area, uint64_t offset)
 {
     inode_t *inode = file->inode;
     size_t count = (area->end - area->start) / VM_PAGE_SIZE;
@@ -306,16 +337,19 @@ static int vm_map_shared(pcb_t *task, file_t *file, vm_region_t *area,
     file_cache_get_limits(NULL, &single_file_limit);
     /* Every page is pinned eagerly. A larger mapping cannot fit the
      * per-inode cache budget, and kmalloc takes a 32-bit byte count. */
-    size_t max_cached_pages = single_file_limit / VM_PAGE_SIZE +
-                              (single_file_limit % VM_PAGE_SIZE != 0);
-    if (count > max_cached_pages ||
-        count > UINT32_MAX / sizeof(file_page_t *))
+    size_t max_cached_pages =
+        single_file_limit / VM_PAGE_SIZE + (single_file_limit % VM_PAGE_SIZE != 0);
+    if (count > max_cached_pages || count > UINT32_MAX / sizeof(file_page_t *))
         return OS_ERR_NO_MEMORY;
     vm_shared_mapping_t *mapping = kmalloc(sizeof(*mapping));
-    if (!mapping) return OS_ERR_NO_MEMORY;
+    if (!mapping)
+        return OS_ERR_NO_MEMORY;
     memset(mapping, 0, sizeof(*mapping));
     mapping->pages = kmalloc(count * sizeof(*mapping->pages));
-    if (!mapping->pages) { kfree(mapping); return OS_ERR_NO_MEMORY; }
+    if (!mapping->pages) {
+        kfree(mapping);
+        return OS_ERR_NO_MEMORY;
+    }
     memset(mapping->pages, 0, count * sizeof(*mapping->pages));
     mapping->inode = inode;
     mapping->sb = file->dentry->in_mnt;
@@ -333,10 +367,10 @@ static int vm_map_shared(pcb_t *task, file_t *file, vm_region_t *area,
         result = OS_ERR_INVALID;
     for (size_t i = 0; !result && i < count; i++) {
         file_page_t *page;
-        result = file_cache_pin_page(file, offset / VM_PAGE_SIZE + i,
-                                     &page);
+        result = file_cache_pin_page(file, offset / VM_PAGE_SIZE + i, &page);
         if (result < 0) {
-            if (result == OS_ERR_AGAIN) result = OS_ERR_NO_MEMORY;
+            if (result == OS_ERR_AGAIN)
+                result = OS_ERR_NO_MEMORY;
             break;
         }
         mapping->pages[i] = page;
@@ -354,7 +388,8 @@ static int vm_map_shared(pcb_t *task, file_t *file, vm_region_t *area,
     if (result < 0) {
         shared_release_range(mapping, area->start, area->end);
         for (size_t i = 0; i < count; i++)
-            if (mapping->pages[i]) file_cache_unpin_page(mapping->pages[i]);
+            if (mapping->pages[i])
+                file_cache_unpin_page(mapping->pages[i]);
         inode_put(inode);
         sb_put(mapping->sb);
         kfree(mapping->pages);
@@ -369,17 +404,16 @@ static int vm_map_shared(pcb_t *task, file_t *file, vm_region_t *area,
     return 0;
 }
 
-int vm_shared_snapshot_batch(file_page_t **pages, void **snapshots,
-                             size_t pages_count)
+int vm_shared_snapshot_batch(file_page_t **pages, void **snapshots, size_t pages_count)
 {
     mutex_lock(&mapping_lock);
     size_t capacity = 0, count = 0;
     for (vm_shared_mapping_t *m = mapping_list; m; m = m->next)
         for (size_t i = 0; i < m->count; i++)
             for (size_t j = 0; j < pages_count; j++)
-                if (m->pages[i] == pages[j]) capacity++;
-    tlb_invalidation_t *entries = capacity ?
-        kmalloc(capacity * sizeof(*entries)) : NULL;
+                if (m->pages[i] == pages[j])
+                    capacity++;
+    tlb_invalidation_t *entries = capacity ? kmalloc(capacity * sizeof(*entries)) : NULL;
     if (capacity && !entries) {
         mutex_unlock(&mapping_lock);
         return OS_ERR_NO_MEMORY;
@@ -390,24 +424,30 @@ int vm_shared_snapshot_batch(file_page_t **pages, void **snapshots,
         for (size_t i = 0; i < m->count; i++) {
             bool selected = false;
             for (size_t j = 0; j < pages_count; j++)
-                if (m->pages[i] == pages[j]) selected = true;
-            if (!selected) continue;
+                if (m->pages[i] == pages[j])
+                    selected = true;
+            if (!selected)
+                continue;
             uint64_t address = m->start + i * VM_PAGE_SIZE;
             uint64_t *pte = user_page_pte(m->cr3, address);
-            if (!pte) continue;
+            if (!pte)
+                continue;
             __atomic_fetch_and(pte, ~PAGE_WRITABLE, __ATOMIC_RELEASE);
             entries[count++] = (tlb_invalidation_t){m->cr3, address};
         }
     }
-    if (count) tlb_transaction_begin(entries, count);
+    if (count)
+        tlb_transaction_begin(entries, count);
     for (size_t j = 0; j < pages_count; j++) {
         file_cache_page_wait_writers(pages[j]);
         memcpy(snapshots[j], file_cache_page_data(pages[j]), VM_PAGE_SIZE);
     }
     for (size_t j = 0; j < pages_count; j++)
         file_cache_page_thaw(pages[j]);
-    if (count) tlb_transaction_end();
-    if (entries) kfree(entries);
+    if (count)
+        tlb_transaction_end();
+    if (entries)
+        kfree(entries);
     mutex_unlock(&mapping_lock);
     return 0;
 }
@@ -420,51 +460,54 @@ int vm_shared_set_size(inode_t *inode, struct iattr *attr)
     mutex_lock(&mapping_lock);
     size_t capacity = 0, count = 0;
     for (vm_shared_mapping_t *m = mapping_list; m; m = m->next)
-        if (m->inode == inode) capacity += m->count;
-    tlb_invalidation_t *entries = capacity ?
-        kmalloc(capacity * sizeof(*entries)) : NULL;
-    uint64_t *retired_phys = capacity ?
-        kmalloc(capacity * sizeof(*retired_phys)) : NULL;
+        if (m->inode == inode)
+            capacity += m->count;
+    tlb_invalidation_t *entries = capacity ? kmalloc(capacity * sizeof(*entries)) : NULL;
+    uint64_t *retired_phys = capacity ? kmalloc(capacity * sizeof(*retired_phys)) : NULL;
     if (capacity && (!entries || !retired_phys)) {
-        if (entries) kfree(entries);
-        if (retired_phys) kfree(retired_phys);
+        if (entries)
+            kfree(entries);
+        if (retired_phys)
+            kfree(retired_phys);
         mutex_unlock(&mapping_lock);
         return OS_ERR_NO_MEMORY;
     }
     for (vm_shared_mapping_t *m = mapping_list; m; m = m->next) {
-        if (m->inode != inode) continue;
+        if (m->inode != inode)
+            continue;
         for (size_t i = 0; i < m->count; i++) {
-            if (!m->pages[i]) continue;
+            if (!m->pages[i])
+                continue;
             file_cache_page_freeze(m->pages[i]);
             uint64_t address = m->start + i * VM_PAGE_SIZE;
             uint64_t *pte = user_page_pte(m->cr3, address);
-            if (!pte) continue;
+            if (!pte)
+                continue;
             __atomic_fetch_and(pte, ~PAGE_WRITABLE, __ATOMIC_RELEASE);
             entries[count++] = (tlb_invalidation_t){m->cr3, address};
         }
     }
-    if (count) tlb_transaction_begin(entries, count);
+    if (count)
+        tlb_transaction_begin(entries, count);
     for (vm_shared_mapping_t *m = mapping_list; m; m = m->next)
         if (m->inode == inode)
             for (size_t i = 0; i < m->count; i++)
-                if (m->pages[i]) file_cache_page_wait_writers(m->pages[i]);
+                if (m->pages[i])
+                    file_cache_page_wait_writers(m->pages[i]);
     uint64_t old_size = inode->size;
     int result = inode->inode_ops->setattr(inode, attr);
     if (result == 0) {
         file_cache_resize(inode, old_size, attr->ia_size);
         size_t retired = 0;
         for (vm_shared_mapping_t *m = mapping_list; m; m = m->next) {
-            if (m->inode != inode) continue;
+            if (m->inode != inode)
+                continue;
             for (size_t i = 0; i < m->count; i++) {
-                if (!m->pages[i] ||
-                    m->file_offset + i * VM_PAGE_SIZE <
-                        (uint64_t)attr->ia_size)
+                if (!m->pages[i] || m->file_offset + i * VM_PAGE_SIZE < (uint64_t)attr->ia_size)
                     continue;
-                uint64_t *pte = user_page_pte(m->cr3,
-                                               m->start + i * VM_PAGE_SIZE);
+                uint64_t *pte = user_page_pte(m->cr3, m->start + i * VM_PAGE_SIZE);
                 if (pte) {
-                    uint64_t old = __atomic_exchange_n(pte, 0,
-                                                        __ATOMIC_ACQ_REL);
+                    uint64_t old = __atomic_exchange_n(pte, 0, __ATOMIC_ACQ_REL);
                     retired_phys[retired++] = old & 0xfffffffffffff000ULL;
                 }
             }
@@ -481,10 +524,14 @@ int vm_shared_set_size(inode_t *inode, struct iattr *attr)
     for (vm_shared_mapping_t *m = mapping_list; m; m = m->next)
         if (m->inode == inode)
             for (size_t i = 0; i < m->count; i++)
-                if (m->pages[i]) file_cache_page_thaw(m->pages[i]);
-    if (count) tlb_transaction_end();
-    if (entries) kfree(entries);
-    if (retired_phys) kfree(retired_phys);
+                if (m->pages[i])
+                    file_cache_page_thaw(m->pages[i]);
+    if (count)
+        tlb_transaction_end();
+    if (entries)
+        kfree(entries);
+    if (retired_phys)
+        kfree(retired_phys);
     mutex_unlock(&mapping_lock);
     return result;
 }
@@ -497,15 +544,16 @@ static vm_region_t *shared_region(pcb_t *task, uint64_t address)
     return NULL;
 }
 
-static int shared_copy_begin(pcb_t *task, uint64_t address,
-                             file_page_t **page, bool wait)
+static int shared_copy_begin(pcb_t *task, uint64_t address, file_page_t **page, bool wait)
 {
     for (;;) {
         /* A truncate holds mapping_lock while it changes inode->size. Take
          * the write credential under that same lock, so the EOF check and
          * permission to copy cannot straddle a completed truncate. */
-        if (wait) mutex_lock(&mapping_lock);
-        else if (!mutex_trylock(&mapping_lock)) return OS_ERR_AGAIN;
+        if (wait)
+            mutex_lock(&mapping_lock);
+        else if (!mutex_trylock(&mapping_lock))
+            return OS_ERR_AGAIN;
         vm_region_t *area = shared_region(task, address);
         if (!area) {
             mutex_unlock(&mapping_lock);
@@ -524,8 +572,10 @@ static int shared_copy_begin(pcb_t *task, uint64_t address,
         }
         int result = file_cache_page_write_begin(*page);
         mutex_unlock(&mapping_lock);
-        if (result == 0) return 1;
-        if (!wait) return result;
+        if (result == 0)
+            return 1;
+        if (!wait)
+            return result;
         file_cache_page_wait_thaw(*page);
     }
 }
@@ -535,8 +585,7 @@ int vm_shared_copy_begin(pcb_t *task, uint64_t address, file_page_t **page)
     return shared_copy_begin(task, address, page, true);
 }
 
-int vm_shared_copy_begin_nofault(pcb_t *task, uint64_t address,
-                                 file_page_t **page)
+int vm_shared_copy_begin_nofault(pcb_t *task, uint64_t address, file_page_t **page)
 {
     return shared_copy_begin(task, address, page, false);
 }
@@ -544,12 +593,15 @@ int vm_shared_copy_begin_nofault(pcb_t *task, uint64_t address,
 int vm_shared_fault(pcb_t *task, uint64_t address, uint64_t error)
 {
     vm_region_t *area = shared_region(task, address);
-    if (!area) return -1;
+    if (!area)
+        return -1;
     vm_shared_mapping_t *m = area->shared;
     uint64_t aligned = address & ~(VM_PAGE_SIZE - 1);
     size_t i = (aligned - m->start) / VM_PAGE_SIZE;
-    if (i >= m->count || !m->pages[i]) return -1;
-    if (m->file_offset + i * VM_PAGE_SIZE >= shared_size(m)) return -2;
+    if (i >= m->count || !m->pages[i])
+        return -1;
+    if (m->file_offset + i * VM_PAGE_SIZE >= shared_size(m))
+        return -2;
     if (!(error & PAGEFAULT_PRESENT)) {
         /* A truncation must not pass this PTE before a stale EOF check maps
          * it. Keep IRQs enabled while the mutex can sleep so shootdown IPIs
@@ -561,8 +613,7 @@ int vm_shared_fault(pcb_t *task, uint64_t address, uint64_t error)
             io_set_intr(prior);
             return -2;
         }
-        uint64_t phy = (uint64_t)easy_linear2phy(
-            file_cache_page_data(m->pages[i]));
+        uint64_t phy = (uint64_t)easy_linear2phy(file_cache_page_data(m->pages[i]));
         if (retain_page_4k(phy) < 0) {
             mutex_unlock(&mapping_lock);
             io_set_intr(prior);
@@ -604,14 +655,13 @@ int vm_shared_fault(pcb_t *task, uint64_t address, uint64_t error)
     }
 }
 
-int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
-                 int fd, uint64_t offset)
+int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags, int fd, uint64_t offset)
 {
     pcb_t *task = get_current();
     if (task->is_kernel_thread || !length)
         return OS_ERR_INVALID;
-    if (flags != (VM_MAP_PRIVATE | VM_MAP_ANON) &&
-        flags != VM_MAP_PRIVATE && flags != VM_MAP_SHARED)
+    if (flags != (VM_MAP_PRIVATE | VM_MAP_ANON) && flags != VM_MAP_PRIVATE &&
+        flags != VM_MAP_SHARED)
         return OS_ERR_UNSUPPORTED;
     if (prot & ~(VM_PROT_READ | VM_PROT_WRITE))
         return OS_ERR_UNSUPPORTED;
@@ -620,35 +670,36 @@ int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
     bool anonymous = (flags & VM_MAP_ANON) != 0;
     file_t *file = NULL;
     if (anonymous) {
-        if (fd != -1 || offset) return OS_ERR_INVALID;
+        if (fd != -1 || offset)
+            return OS_ERR_INVALID;
     } else {
-        if (offset & (VM_PAGE_SIZE - 1)) return OS_ERR_INVALID;
+        if (offset & (VM_PAGE_SIZE - 1))
+            return OS_ERR_INVALID;
         if (fd < 0 || fd >= NR_OPEN_DEFAULT || !(file = task->fds[fd].file))
             return OS_ERR_BAD_FD;
-        if (!file->inode || !S_ISREG(file->inode->mode) ||
-            !file->file_ops || !file->file_ops->read)
+        if (!file->inode || !S_ISREG(file->inode->mode) || !file->file_ops || !file->file_ops->read)
             return OS_ERR_UNSUPPORTED;
         if ((file->flags & O_ACCMODE) == O_WRONLY)
             return OS_ERR_BAD_FD;
-        if (flags == VM_MAP_SHARED && (prot & VM_PROT_WRITE) &&
-            (file->flags & O_ACCMODE) != O_RDWR)
+        if (flags == VM_MAP_SHARED && (prot & VM_PROT_WRITE) && (file->flags & O_ACCMODE) != O_RDWR)
             return OS_ERR_BAD_FD;
     }
     uint64_t size = (length + VM_PAGE_SIZE - 1) & ~(VM_PAGE_SIZE - 1);
     int64_t start = vm_find_space(task, hint, size);
-    if (start < 0) return start;
+    if (start < 0)
+        return start;
     vm_region_t *area = kmalloc(sizeof(*area));
-    if (!area) return OS_ERR_NO_MEMORY;
+    if (!area)
+        return OS_ERR_NO_MEMORY;
     area->start = (uint64_t)start;
     area->end = (uint64_t)start + size;
     area->prot = (unsigned)prot;
     area->shared = NULL;
     area->next = NULL;
     if (file && prot) {
-        int error = flags == VM_MAP_SHARED ?
-            vm_map_shared(task, file, area, offset) :
-            vm_copy_file(task, file, (uint64_t)start,
-                         length, offset, prot);
+        int error = flags == VM_MAP_SHARED
+                        ? vm_map_shared(task, file, area, offset)
+                        : vm_copy_file(task, file, (uint64_t)start, length, offset, prot);
         if (error < 0) {
             kfree(area);
             return error;
@@ -658,7 +709,10 @@ int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
         read_lock(&file->inode->i_meta_lock);
         bool valid = vm_file_span_valid(file->inode, offset, length);
         read_unlock(&file->inode->i_meta_lock);
-        if (!valid) { kfree(area); return OS_ERR_INVALID; }
+        if (!valid) {
+            kfree(area);
+            return OS_ERR_INVALID;
+        }
     }
     vm_insert_region(task, area);
     return start;
@@ -668,12 +722,11 @@ int sys_munmap(uint64_t address, uint64_t length)
 {
     pcb_t *task = get_current();
     if (task->is_kernel_thread || (address & (VM_PAGE_SIZE - 1)) || !length ||
-        address < USER_MMAP_START || address >= USER_MMAP_END ||
-        length > USER_MMAP_END - address)
+        address < USER_MMAP_START || address >= USER_MMAP_END || length > USER_MMAP_END - address)
         return OS_ERR_INVALID;
-    uint64_t end = address + ((length + VM_PAGE_SIZE - 1) &
-                              ~(VM_PAGE_SIZE - 1));
-    if (end > USER_MMAP_END) return OS_ERR_INVALID;
+    uint64_t end = address + ((length + VM_PAGE_SIZE - 1) & ~(VM_PAGE_SIZE - 1));
+    if (end > USER_MMAP_END)
+        return OS_ERR_INVALID;
 
     /* One contiguous unmap can split at most one region. Reserve its node
      * before changing mappings, so allocation failure is all-or-nothing. */
@@ -681,7 +734,8 @@ int sys_munmap(uint64_t address, uint64_t length)
     for (vm_region_t *area = task->vm_regions; area; area = area->next) {
         if (area->start < address && area->end > end) {
             split = kmalloc(sizeof(*split));
-            if (!split) return OS_ERR_NO_MEMORY;
+            if (!split)
+                return OS_ERR_NO_MEMORY;
             break;
         }
     }
@@ -689,8 +743,12 @@ int sys_munmap(uint64_t address, uint64_t length)
     mutex_lock(&mapping_lock);
     while (*slot) {
         vm_region_t *area = *slot;
-        if (area->end <= address) { slot = &area->next; continue; }
-        if (area->start >= end) break;
+        if (area->end <= address) {
+            slot = &area->next;
+            continue;
+        }
+        if (area->start >= end)
+            break;
         uint64_t from = area->start > address ? area->start : address;
         uint64_t to = area->end < end ? area->end : end;
         if (area->shared)
@@ -699,7 +757,8 @@ int sys_munmap(uint64_t address, uint64_t length)
             unmap_user_range(from, to, task->cr3);
         if (from > area->start && to < area->end) {
             *split = *area;
-            if (split->shared) split->shared->refs++;
+            if (split->shared)
+                split->shared->refs++;
             split->start = to;
             area->end = from;
             area->next = split;
@@ -721,6 +780,7 @@ int sys_munmap(uint64_t address, uint64_t length)
         slot = &area->next;
     }
     mutex_unlock(&mapping_lock);
-    if (split) kfree(split);
+    if (split)
+        kfree(split);
     return 0;
 }

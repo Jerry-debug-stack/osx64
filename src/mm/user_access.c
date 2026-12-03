@@ -14,19 +14,15 @@
  * 0: absent, -1: forbidden mapping. VMA permissions are checked separately. */
 static int user_page_state(uint64_t page, uint64_t cr3, bool writable)
 {
-    uint64_t indices[4] = {
-        page >> TABLE_LEVEL_1_BITS,
-        (page >> TABLE_LEVEL_2_BITS) & 0x1ff,
-        (page >> TABLE_LEVEL_3_BITS) & 0x1ff,
-        (page >> TABLE_LEVEL_4_BITS) & 0x1ff
-    };
+    uint64_t indices[4] = {page >> TABLE_LEVEL_1_BITS, (page >> TABLE_LEVEL_2_BITS) & 0x1ff,
+                           (page >> TABLE_LEVEL_3_BITS) & 0x1ff,
+                           (page >> TABLE_LEVEL_4_BITS) & 0x1ff};
     uint64_t *table = (uint64_t *)cr3;
     for (int level = 0; level < 4; level++) {
         uint64_t entry = table[indices[level]];
         if (!(entry & PAGE_PRESENT))
             return 0;
-        if (!(entry & PAGE_USER_MODE) ||
-            (level < 3 && (entry & PAGE_BIG_ENTRY)))
+        if (!(entry & PAGE_USER_MODE) || (level < 3 && (entry & PAGE_BIG_ENTRY)))
             return -1;
         if (level == 3)
             return writable && !(entry & PAGE_WRITABLE) ? 2 : 1;
@@ -35,8 +31,7 @@ static int user_page_state(uint64_t page, uint64_t cr3, bool writable)
     return -1;
 }
 
-bool user_buffer_accessible(uint64_t cr3, const void *buffer,
-                            size_t length, bool writable)
+bool user_buffer_accessible(uint64_t cr3, const void *buffer, size_t length, bool writable)
 {
     if (!length)
         return true;
@@ -46,18 +41,15 @@ bool user_buffer_accessible(uint64_t cr3, const void *buffer,
 
     pcb_t *task = get_current();
     uint64_t last = (start + length - 1) & ~0xfffULL;
-    for (uint64_t page = start & ~0xfffULL; ; page += 4096) {
+    for (uint64_t page = start & ~0xfffULL;; page += 4096) {
         int state = user_page_state(page, cr3, writable);
-        bool lazy = cr3 == task->cr3 &&
-                    ((page >= USER_HEAP_START && page < task->user_brk) ||
-                     (page >= USER_MMAP_START && page < USER_MMAP_END &&
-                      vm_address_allowed(task, page, writable)) ||
-                     (page >= USER_STACK_START && page < USER_STACK_TOP));
-        bool protected_mapping = state == 2 &&
-            page >= USER_MMAP_START && page < USER_MMAP_END &&
-            cr3 == task->cr3 && vm_address_allowed(task, page, true);
-        if (state < 0 || (state == 0 && !lazy) ||
-            (state == 2 && !protected_mapping))
+        bool lazy = cr3 == task->cr3 && ((page >= USER_HEAP_START && page < task->user_brk) ||
+                                         (page >= USER_MMAP_START && page < USER_MMAP_END &&
+                                          vm_address_allowed(task, page, writable)) ||
+                                         (page >= USER_STACK_START && page < USER_STACK_TOP));
+        bool protected_mapping = state == 2 && page >= USER_MMAP_START && page < USER_MMAP_END &&
+                                 cr3 == task->cr3 && vm_address_allowed(task, page, true);
+        if (state < 0 || (state == 0 && !lazy) || (state == 2 && !protected_mapping))
             return false;
         if (page == last)
             return true;
@@ -71,12 +63,12 @@ int copy_to_user_nofault(void *dest, const void *source, size_t length)
     if (length) {
         uint64_t first = (uint64_t)dest & ~0xfffULL;
         uint64_t last = ((uint64_t)dest + length - 1) & ~0xfffULL;
-        for (uint64_t page = first; ; page += 4096) {
+        for (uint64_t page = first;; page += 4096) {
             int state = user_page_state(page, get_current()->cr3, true);
-            if (state != 1 &&
-                !(state == 2 && vm_address_shared(get_current(), page)))
+            if (state != 1 && !(state == 2 && vm_address_shared(get_current(), page)))
                 return OS_ERR_AGAIN;
-            if (page == last) break;
+            if (page == last)
+                break;
         }
     }
     size_t done = 0;
@@ -84,14 +76,14 @@ int copy_to_user_nofault(void *dest, const void *source, size_t length)
         uint64_t address = (uint64_t)dest + done;
         size_t offset = address & 0xfff;
         size_t take = 4096 - offset;
-        if (take > length - done) take = length - done;
+        if (take > length - done)
+            take = length - done;
         file_page_t *page = NULL;
-        int shared = vm_shared_copy_begin_nofault(get_current(), address,
-                                                  &page);
-        if (shared < 0) return shared;
+        int shared = vm_shared_copy_begin_nofault(get_current(), address, &page);
+        if (shared < 0)
+            return shared;
         if (shared) {
-            memcpy((char *)file_cache_page_data(page) + offset,
-                   (const char *)source + done, take);
+            memcpy((char *)file_cache_page_data(page) + offset, (const char *)source + done, take);
             file_cache_page_write_end(page);
         } else {
             memcpy((char *)dest + done, (const char *)source + done, take);
@@ -110,13 +102,14 @@ int copy_to_user(void *dest, const void *source, size_t length)
         uint64_t address = (uint64_t)dest + done;
         size_t offset = address & 0xfff;
         size_t take = 4096 - offset;
-        if (take > length - done) take = length - done;
+        if (take > length - done)
+            take = length - done;
         file_page_t *page = NULL;
         int shared = vm_shared_copy_begin(get_current(), address, &page);
-        if (shared < 0) return shared;
+        if (shared < 0)
+            return shared;
         if (shared) {
-            memcpy((char *)file_cache_page_data(page) + offset,
-                   (const char *)source + done, take);
+            memcpy((char *)file_cache_page_data(page) + offset, (const char *)source + done, take);
             file_cache_page_write_end(page);
         } else {
             memcpy((char *)dest + done, (const char *)source + done, take);
@@ -131,8 +124,7 @@ int put_user(char value, char *buf)
     return copy_to_user(buf, &value, 1);
 }
 
-bool user_cstring_accessible(uint64_t cr3, const char *string,
-                             size_t max_bytes)
+bool user_cstring_accessible(uint64_t cr3, const char *string, size_t max_bytes)
 {
     if (!string)
         return false;

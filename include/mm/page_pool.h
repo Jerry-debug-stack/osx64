@@ -13,58 +13,43 @@
 #define SLAB_START_ID_IN_PML4 (256 + 2)
 
 typedef struct PhysicAreaItem {
-    /// @brief Starting Physical Address
-    uint64_t spa;
-    /// @brief Ending Physical Address
-    uint64_t epa;
-    /// @brief Number of Free Physical Pages
-    uint64_t fpp;
-    /// @brief Next Free Page Address
-    uint64_t nfpa;
+    uint64_t start_address;
+    uint64_t end_address; /* Exclusive physical address. */
+    uint64_t free_page_count;
+    uint64_t next_free_address;
 } PHYSIC_AREA_ITEM;
 
 #include "mm/slab.h"
 #include "lib/safelist.h"
 
 typedef struct Heap {
-    struct Heap* next;
-    struct Heap* last;
-    struct Heap* nextf;
-    struct Heap* lastf;
+    struct Heap *next;
+    struct Heap *prev;
+    struct Heap *next_free;
+    struct Heap *prev_free;
     uint64_t start_addr;
     uint64_t size;
     uint8_t used;
 } HEAP;
 
 typedef struct MmManager {
-    /// @brief Highest Physical Address
-    uint64_t hpa;
-    /// @brief Total Number of Physical Pages
-    uint64_t tpp;
-    /// @brief Page-aligned Multiboot available pages before kernel reservations
+    /* Physical-memory extent and page counts. */
+    uint64_t highest_physical_address;
+    uint64_t physical_page_slots; /* Includes holes below the highest address. */
     uint64_t boot_usable_pages;
-    /// @brief Total Number of Free Physical Pages
-    uint64_t tfpp;
-    /// @brief Number of physic area items
-    uint32_t npai;
-    /// @brief Slab End ID
-    uint64_t slabei[7];
+    uint64_t free_physical_pages;
+    uint32_t physical_area_count;
 
-    /// @brief Next free Slab ID
-    uint64_t nfslabi[7];
+    /* Slab allocation cursors and medium-slab chains. */
+    uint64_t slab_last_index[7];
+    uint64_t slab_next_free_index[7];
+    struct SlabMiddle *medium_slab_head[2];
+    struct SlabMiddle *medium_slab_next_free[2];
 
-    /// @brief Medium Slab pointers
-    struct SlabMiddle* mslab[2];
-
-    /// @brief Next Free Medium Slab pointers
-    struct SlabMiddle* mnfslab[2];
-
-    /// @brief start heap pointer
-    struct Heap* shp;
-    /// @brief next free heap pointer
-    struct Heap* nfhp;
-    /// @brief heap end
-    uint64_t he;
+    /* Heap allocation cursors. */
+    struct Heap *heap_head;
+    struct Heap *free_heap_head;
+    uint64_t heap_mapped_end;
     spinlock_t lock;
 } MM_MANAGER;
 
@@ -93,9 +78,12 @@ typedef struct MmManager {
 #define PAGE_GLOBAL ((uint64_t)1 << 8)
 #define PAGE_FULL ((uint64_t)1 << 9)
 
-#define PAGE_KERNEL_4K (PAGE_PRESENT | PAGE_WRITABLE | PAGE_SYSTEM_MODE | PAGE_LEVEL_CACHE_ENABLE | PAGE_GLOBAL)
+#define PAGE_KERNEL_4K                                                                             \
+    (PAGE_PRESENT | PAGE_WRITABLE | PAGE_SYSTEM_MODE | PAGE_LEVEL_CACHE_ENABLE | PAGE_GLOBAL)
 #define PAGE_KERNEL_DIR PAGE_KERNEL_4K
-#define PAGE_KERNEL_2M (PAGE_PRESENT | PAGE_WRITABLE | PAGE_SYSTEM_MODE | PAGE_LEVEL_CACHE_ENABLE | PAGE_GLOBAL | PAGE_BIG_ENTRY)
+#define PAGE_KERNEL_2M                                                                             \
+    (PAGE_PRESENT | PAGE_WRITABLE | PAGE_SYSTEM_MODE | PAGE_LEVEL_CACHE_ENABLE | PAGE_GLOBAL |     \
+     PAGE_BIG_ENTRY)
 #define PAGE_USER_4K (PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER_MODE | PAGE_LEVEL_CACHE_ENABLE)
 #define PAGE_USER_DIR PAGE_USER_4K
 #define PAGE_USER_4K_COPY_ON_WRITE (PAGE_PRESENT | PAGE_USER_MODE | PAGE_LEVEL_CACHE_ENABLE)

@@ -23,8 +23,7 @@ void tlb_safe_point(void)
 {
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *cpu = &cpus->items[id];
-    uint64_t generation = __atomic_load_n(&transaction_generation,
-                                           __ATOMIC_ACQUIRE);
+    uint64_t generation = __atomic_load_n(&transaction_generation, __ATOMIC_ACQUIRE);
     if (cpu->tlb_generation_seen == generation)
         return;
     uint64_t current_cr3;
@@ -32,11 +31,9 @@ void tlb_safe_point(void)
     for (size_t i = 0; i < transaction_count; i++) {
         const tlb_invalidation_t *entry = &transaction_pages[i];
         if ((uint64_t)easy_linear2phy(entry->cr3) == current_cr3)
-            __asm__ __volatile__("invlpg (%0)" : : "r"(entry->address)
-                                 : "memory");
+            __asm__ __volatile__("invlpg (%0)" : : "r"(entry->address) : "memory");
     }
-    __atomic_store_n(&cpu->tlb_generation_seen, generation,
-                     __ATOMIC_RELEASE);
+    __atomic_store_n(&cpu->tlb_generation_seen, generation, __ATOMIC_RELEASE);
 }
 
 /* The caller must not hold a spinlock or global VFS mount/namespace lock.
@@ -46,8 +43,7 @@ void tlb_transaction_begin(const tlb_invalidation_t *pages, size_t count)
     mutex_lock(&transaction_lock);
     transaction_pages = pages;
     transaction_count = count;
-    uint64_t generation = __atomic_add_fetch(&transaction_generation, 1,
-                                              __ATOMIC_RELEASE);
+    uint64_t generation = __atomic_add_fetch(&transaction_generation, 1, __ATOMIC_RELEASE);
     tlb_safe_point();
     /* An idle CPU may have disarmed its TSC deadline timer and be in HLT.
      * Wake it explicitly; waiting for a periodic timer would never finish. */
@@ -58,14 +54,15 @@ void tlb_transaction_begin(const tlb_invalidation_t *pages, size_t count)
     for (;;) {
         bool complete = true;
         for (uint32_t id = 0; id < cpus->total_num; id++) {
-            if (__atomic_load_n(&cpus->items[id].tlb_generation_seen,
-                                __ATOMIC_ACQUIRE) != generation) {
+            if (__atomic_load_n(&cpus->items[id].tlb_generation_seen, __ATOMIC_ACQUIRE) !=
+                generation) {
                 complete = false;
                 if (!(attempts & 127U) && id != get_logic_cpu_id())
                     (void)apic_send_resched_ipi(id);
             }
         }
-        if (complete) break;
+        if (complete)
+            break;
         attempts++;
         sys_yield();
     }

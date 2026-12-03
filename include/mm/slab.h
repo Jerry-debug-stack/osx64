@@ -16,25 +16,25 @@
 #define HEAP_SIZE_MAX (1UL << 39)
 
 #define IO_REMAP_START (HEAP_ADDR_START + HEAP_SIZE_MAX)
-#define IO_REMAP_END   (IO_REMAP_START + HEAP_SIZE_MAX)
+#define IO_REMAP_END (IO_REMAP_START + HEAP_SIZE_MAX)
 
 typedef struct SLab {
-    uint8_t nextfree;
-    uint8_t totalfree;
+    uint8_t next_free;
+    uint8_t free_count;
     uint8_t bitmap[16];
 } SLAB;
 
 typedef struct SlabInfo {
     uint64_t area_start_addr;
-    uint16_t size;
-    uint16_t emptynum;
+    uint16_t object_size;
+    uint16_t usable_slot_count;
 } SLAB_INFO;
 
 typedef struct SlabMiddle {
-    struct SlabMiddle* next;
-    struct SlabMiddle* past;
-    uint32_t totalfree;
-    uint32_t nextfree;
+    struct SlabMiddle *next;
+    struct SlabMiddle *prev;
+    uint32_t free_count;
+    uint32_t next_free;
     uint32_t id;
     uint8_t bitmap[32];
 } SLAB_MIDDLE;
