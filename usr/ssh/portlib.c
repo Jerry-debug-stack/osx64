@@ -25,21 +25,22 @@ char *log_string(void)
     return "osx64";
 }
 
-void log_9_(int level, int ignoreerrno, const char *file, unsigned long long line,
-            const char *a, const char *b, const char *c, const char *d,
-            const char *e, const char *f, const char *g, const char *h,
-            const char *i)
+void log_9_(int level, int ignoreerrno, const char *file, unsigned long long line, const char *a,
+            const char *b, const char *c, const char *d, const char *e, const char *f,
+            const char *g, const char *h, const char *i)
 {
     (void)ignoreerrno;
     (void)file;
     (void)line;
-    if (level > loglevel) return;
+    if (level > loglevel)
+        return;
     const char *parts[9] = {a, b, c, d, e, f, g, h, i};
     u_write_all(2, "sshd: ", 6);
     for (int n = 0; n < 9 && parts[n]; n++) {
         const char *p = parts[n];
         size_t len = 0;
-        while (p[len]) len++;
+        while (p[len])
+            len++;
         u_write_all(2, p, len);
     }
     u_write_all(2, "\n", 1);

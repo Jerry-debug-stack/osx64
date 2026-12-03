@@ -13,11 +13,13 @@
 static int write_exact(const char *path, const void *buffer, size_t count)
 {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_SYNC, 0600);
-    if (fd < 0) return -2; /* no new file: never remove an existing key */
+    if (fd < 0)
+        return -2; /* no new file: never remove an existing key */
     size_t done = 0;
     while (done < count) {
         ssize_t n = write(fd, (const char *)buffer + done, count - done);
-        if (n <= 0) break;
+        if (n <= 0)
+            break;
         done += (size_t)n;
     }
     int closed = close(fd);
@@ -55,12 +57,14 @@ int main(char *argv[])
         goto done;
     int written = write_exact(SSH_SECRET, secret_key, sizeof secret_key);
     if (written != 0) {
-        if (written == -1) unlink(SSH_SECRET);
+        if (written == -1)
+            unlink(SSH_SECRET);
         goto done;
     }
     written = write_exact(SSH_PUBLIC, public_key, sizeof public_key);
     if (written != 0) {
-        if (written == -1) unlink(SSH_PUBLIC);
+        if (written == -1)
+            unlink(SSH_PUBLIC);
         unlink(SSH_SECRET);
         goto done;
     }
@@ -74,6 +78,7 @@ int main(char *argv[])
 done:
     purge(secret_key, sizeof secret_key);
     purge(public_key, sizeof public_key);
-    if (result && fd < 0) dprintf(2, "ssh-keygen: unable to create host key\n");
+    if (result && fd < 0)
+        dprintf(2, "ssh-keygen: unable to create host key\n");
     return result;
 }

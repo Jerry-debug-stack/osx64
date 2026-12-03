@@ -6,11 +6,13 @@
 void randombytes(void *destination, long long length)
 {
     unsigned char *out = destination;
-    if (length < 0 || (length && !out)) exit(111);
+    if (length < 0 || (length && !out))
+        exit(111);
     while (length) {
         size_t chunk = length > 256 ? 256 : (size_t)length;
         int got = getrandom(out, chunk);
-        if (got != (int)chunk) exit(111);
+        if (got != (int)chunk)
+            exit(111);
         out += chunk;
         length -= chunk;
     }
