@@ -18,11 +18,10 @@ int sys_open(const char *path, int flags, int mode);
 int sys_openat(int dirfd, const char *path, int flags, int mode);
 int sys_fstatat(int dirfd, const char *path, stat_t *stat, int flags);
 int sys_fchmod(int fd, int mode);
-int sys_utimensat(int dirfd, const char *path, const k_timespec_t *times,
-                  int flags);
+int sys_utimensat(int dirfd, const char *path, const k_timespec_t *times, int flags);
 int sys_futimens(int fd, const k_timespec_t *times);
-int sys_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
-                     uint64_t *child_user_ns, uint64_t *child_sys_ns);
+int sys_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns, uint64_t *child_user_ns,
+                     uint64_t *child_sys_ns);
 int sys_mknodat(int dirfd, const char *path, int mode, uint32_t rdev);
 int sys_fchmodat(int dirfd, const char *path, int mode, int flags);
 int sys_setsid(void);
@@ -31,11 +30,9 @@ int sys_chroot(const char *path);
 int sys_unlinkat(int dirfd, const char *path, int flags);
 int sys_mkdirat(int dirfd, const char *path, int mode);
 int sys_rmdirat(int dirfd, const char *path);
-int sys_renameat(int olddirfd, const char *oldpath,
-                 int newdirfd, const char *newpath);
+int sys_renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
 int sys_faccessat(int dirfd, const char *path, int mode, int flags);
-int sys_linkat(int olddirfd, const char *oldpath,
-               int newdirfd, const char *newpath, int flags);
+int sys_linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags);
 int sys_symlinkat(const char *target, int newdirfd, const char *linkpath);
 int sys_readlinkat(int dirfd, const char *path, char *buf, size_t size);
 ssize_t sys_read(int fd, char *buf, size_t count);
@@ -56,7 +53,7 @@ int sys_rename(const char *oldpath, const char *newpath);
 int sys_dup(int oldfd);
 int sys_dup2(int oldfd, int newfd);
 int sys_getcwd(char *buf, size_t size);
-int sys_mount(const char *dev_path,const char *to_path);
+int sys_mount(const char *dev_path, const char *to_path);
 int sys_umount(const char *target_path);
 int sys_reload_partition(char *target);
 int sys_getdents(int fd, void __user *dirp, size_t count);
@@ -67,7 +64,7 @@ int sys_waitpid_nonblock(int pid, int *status);
 int sys_waitpid_posix(int pid, int *status, int options);
 int sys_sync(void);
 int sys_fsync(int fd);
-int sys_execv(const char* path, char* const argv[]);
+int sys_execv(const char *path, char *const argv[]);
 int sys_reboot(int cmd);
 int sys_clock_gettime(void *addr);
 int sys_clock_getmonotonic(void *addr);
@@ -78,14 +75,12 @@ int sys_sleep_ns(uint64_t nanoseconds);
 int sys_timer_test(uint64_t nanoseconds, uint32_t signal);
 int sys_timer_lazy_test(uint64_t nanoseconds);
 int sys_timer_create(int clockid, int notify, int signo, uint64_t *timerid);
-int sys_timer_settime(uint64_t timerid, int flags,
-                      const os_itimerspec_t *new_value,
+int sys_timer_settime(uint64_t timerid, int flags, const os_itimerspec_t *new_value,
                       os_itimerspec_t *old_value);
 int sys_timer_gettime(uint64_t timerid, os_itimerspec_t *value);
 int sys_timer_delete(uint64_t timerid);
 int sys_timer_getoverrun(uint64_t timerid);
-int sys_setitimer(int which, const os_itimerval_t *new_value,
-                  os_itimerval_t *old_value);
+int sys_setitimer(int which, const os_itimerval_t *new_value, os_itimerval_t *old_value);
 int sys_getitimer(int which, os_itimerval_t *value);
 int sys_wait_test(uint64_t nanoseconds);
 int sys_wait_test_wake(void);
@@ -112,7 +107,8 @@ static int user_tty_getattr(int fd, termios_t *user)
         return OS_ERR_BAD_ADDRESS;
     termios_t settings;
     int result = sys_tty_getattr(fd, &settings);
-    if (!result) result = copy_to_user(user, &settings, sizeof(settings));
+    if (!result)
+        result = copy_to_user(user, &settings, sizeof(settings));
     return result;
 }
 
@@ -130,7 +126,8 @@ static int user_tty_getsize(int fd, tty_size_t *user)
         return OS_ERR_BAD_ADDRESS;
     tty_size_t size;
     int result = sys_tty_getsize(fd, &size);
-    if (!result) result = copy_to_user(user, &size, sizeof(size));
+    if (!result)
+        result = copy_to_user(user, &size, sizeof(size));
     return result;
 }
 
@@ -210,17 +207,13 @@ static int user_fstatat(int dirfd, const char *path, stat_t *stat, int flags)
     return ret;
 }
 
-static int user_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
-                             uint64_t *child_user_ns, uint64_t *child_sys_ns)
+static int user_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns, uint64_t *child_user_ns,
+                             uint64_t *child_sys_ns)
 {
-    if (!user_buffer_accessible(get_current()->cr3, self_user_ns,
-                                sizeof(*self_user_ns), true) ||
-        !user_buffer_accessible(get_current()->cr3, self_sys_ns,
-                                sizeof(*self_sys_ns), true) ||
-        !user_buffer_accessible(get_current()->cr3, child_user_ns,
-                                sizeof(*child_user_ns), true) ||
-        !user_buffer_accessible(get_current()->cr3, child_sys_ns,
-                                sizeof(*child_sys_ns), true))
+    if (!user_buffer_accessible(get_current()->cr3, self_user_ns, sizeof(*self_user_ns), true) ||
+        !user_buffer_accessible(get_current()->cr3, self_sys_ns, sizeof(*self_sys_ns), true) ||
+        !user_buffer_accessible(get_current()->cr3, child_user_ns, sizeof(*child_user_ns), true) ||
+        !user_buffer_accessible(get_current()->cr3, child_sys_ns, sizeof(*child_sys_ns), true))
         return OS_ERR_BAD_ADDRESS;
     uint64_t self_user, self_sys, child_user, child_sys;
     int ret = sys_get_cpu_time(&self_user, &self_sys, &child_user, &child_sys);
@@ -234,8 +227,7 @@ static int user_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
     return 0;
 }
 
-static int user_utimensat(int dirfd, const char *path,
-                          const k_timespec_t times[2], int flags)
+static int user_utimensat(int dirfd, const char *path, const k_timespec_t times[2], int flags)
 {
     int error;
     char *snapshot = user_path_snapshot(path, &error);
@@ -243,8 +235,7 @@ static int user_utimensat(int dirfd, const char *path,
         return error;
     k_timespec_t kernel_times[2];
     if (times) {
-        if (!user_buffer_accessible(get_current()->cr3, times,
-                                    sizeof(*times) * 2, false)) {
+        if (!user_buffer_accessible(get_current()->cr3, times, sizeof(*times) * 2, false)) {
             kfree(snapshot);
             return OS_ERR_BAD_ADDRESS;
         }
@@ -253,8 +244,7 @@ static int user_utimensat(int dirfd, const char *path,
         kernel_times[1].sec = times[1].sec;
         kernel_times[1].nsec = times[1].nsec;
     }
-    int ret = sys_utimensat(dirfd, snapshot, times ? kernel_times : NULL,
-                            flags);
+    int ret = sys_utimensat(dirfd, snapshot, times ? kernel_times : NULL, flags);
     kfree(snapshot);
     return ret;
 }
@@ -263,8 +253,7 @@ static int user_futimens(int fd, const k_timespec_t times[2])
 {
     k_timespec_t kernel_times[2];
     if (times) {
-        if (!user_buffer_accessible(get_current()->cr3, times,
-                                    sizeof(*times) * 2, false))
+        if (!user_buffer_accessible(get_current()->cr3, times, sizeof(*times) * 2, false))
             return OS_ERR_BAD_ADDRESS;
         kernel_times[0].sec = times[0].sec;
         kernel_times[0].nsec = times[0].nsec;
@@ -334,8 +323,7 @@ static int user_mkdirat(int dirfd, const char *path, int mode)
     return ret;
 }
 
-static int user_renameat(int olddirfd, const char *oldpath,
-                         int newdirfd, const char *newpath)
+static int user_renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath)
 {
     int error;
     char *old_snapshot = user_path_snapshot(oldpath, &error);
@@ -460,8 +448,8 @@ static int user_unlink(const char *path)
     return ret;
 }
 
-static int user_linkat(int olddirfd, const char *oldpath,
-                       int newdirfd, const char *newpath, int flags)
+static int user_linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
+                       int flags)
 {
     int error;
     char *old_snapshot = user_path_snapshot(oldpath, &error);
@@ -478,8 +466,7 @@ static int user_linkat(int olddirfd, const char *oldpath,
     return ret;
 }
 
-static int user_symlinkat(const char *target, int newdirfd,
-                          const char *linkpath)
+static int user_symlinkat(const char *target, int newdirfd, const char *linkpath)
 {
     int target_error, link_error;
     char *target_snapshot = user_path_snapshot(target, &target_error);
@@ -537,7 +524,8 @@ static int user_usb_unplug(const char *path)
 {
     int error;
     char *snapshot = user_path_snapshot(path, &error);
-    if (!snapshot) return error;
+    if (!snapshot)
+        return error;
     int result = sys_usb_unplug(snapshot);
     kfree(snapshot);
     return result;
@@ -622,7 +610,8 @@ static int user_exec_vector_accessible(char *const vector[])
         if (!user_buffer_accessible(cr3, slot, sizeof(*slot), false))
             return OS_ERR_BAD_ADDRESS;
         char *arg = *slot;
-        if (!arg) return 0;
+        if (!arg)
+            return 0;
         if (i == EXEC_MAX_ARGS)
             return OS_ERR_TOO_LARGE;
         if (!user_cstring_accessible(cr3, arg, EXEC_ARG_BYTES_LIMIT))
@@ -633,29 +622,29 @@ static int user_exec_vector_accessible(char *const vector[])
 
 static int user_execv(const char *path, char *const argv[])
 {
-    if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES))
-        return user_buffer_accessible(get_current()->cr3, path,
-                USER_PATH_MAX_BYTES, false) ? OS_ERR_NAME_TOO_LONG :
-                OS_ERR_BAD_ADDRESS;
+    if (!user_cstring_accessible(get_current()->cr3, path, USER_PATH_MAX_BYTES))
+        return user_buffer_accessible(get_current()->cr3, path, USER_PATH_MAX_BYTES, false)
+                   ? OS_ERR_NAME_TOO_LONG
+                   : OS_ERR_BAD_ADDRESS;
     int argument_error = user_exec_vector_accessible(argv);
-    if (argument_error < 0) return argument_error;
+    if (argument_error < 0)
+        return argument_error;
     return sys_execv(path, argv);
 }
 
-static int user_execve(const char *path, char *const argv[],
-                       char *const envp[])
+static int user_execve(const char *path, char *const argv[], char *const envp[])
 {
-    if (!user_cstring_accessible(get_current()->cr3, path,
-                                 USER_PATH_MAX_BYTES))
-        return user_buffer_accessible(get_current()->cr3, path,
-                USER_PATH_MAX_BYTES, false) ? OS_ERR_NAME_TOO_LONG :
-                OS_ERR_BAD_ADDRESS;
+    if (!user_cstring_accessible(get_current()->cr3, path, USER_PATH_MAX_BYTES))
+        return user_buffer_accessible(get_current()->cr3, path, USER_PATH_MAX_BYTES, false)
+                   ? OS_ERR_NAME_TOO_LONG
+                   : OS_ERR_BAD_ADDRESS;
     int argument_error = user_exec_vector_accessible(argv);
-    if (argument_error < 0) return argument_error;
+    if (argument_error < 0)
+        return argument_error;
     if (envp) {
         argument_error = user_exec_vector_accessible(envp);
-        if (argument_error < 0) return argument_error;
+        if (argument_error < 0)
+            return argument_error;
     }
     return sys_execve(path, argv, envp);
 }

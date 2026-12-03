@@ -22,23 +22,20 @@ _Noreturn void system_reboot()
 
 int sys_reboot(int cmd)
 {
-    if (cmd == REBOOT_CMD_POWER_OFF){
+    if (cmd == REBOOT_CMD_POWER_OFF) {
         wb_printf("[ POWER ] syncing before power-off\n");
         if (sys_sync() < 0)
             return OS_ERR_IO;
         wb_printf("[ POWER ] sync complete\n");
         return acpi_shutdown();
-    }
-    else if (cmd == REBOOT_CMD_RESTART){
+    } else if (cmd == REBOOT_CMD_RESTART) {
         if (sys_sync() < 0)
             return OS_ERR_IO;
         system_reboot();
-    }
-    else if (cmd == REBOOT_CMD_FORCE_RESTART){
+    } else if (cmd == REBOOT_CMD_FORCE_RESTART) {
         /* Explicit recovery path when a device cannot complete sync. */
         system_reboot();
-    }
-    else if (cmd == REBOOT_CMD_FORCE_POWER_OFF){
+    } else if (cmd == REBOOT_CMD_FORCE_POWER_OFF) {
         return acpi_shutdown();
     }
     return OS_ERR_INVALID;

@@ -16,12 +16,12 @@
 #include "user_boot.h"
 #include "net/net.h"
 
-MULTIBOOT_INFO* global_multiboot_info;
+MULTIBOOT_INFO *global_multiboot_info;
 extern GLOBAL_CPU *cpus;
 
-void init_mm(MULTIBOOT_INFO* info);
+void init_mm(MULTIBOOT_INFO *info);
 void parse_cmd_line(MULTIBOOT_INFO *info);
-void init_view(MULTIBOOT_INFO* info);
+void init_view(MULTIBOOT_INFO *info);
 void init_protect(uint8_t is_bsp);
 void init_time(void);
 void init_keyboard(void);
@@ -39,7 +39,8 @@ bool multi_core_start = false;
 bool tty_ready = false;
 bool boot_log_copy = true;
 
-_Noreturn void ap_start(void){
+_Noreturn void ap_start(void)
+{
     /* multi_core_start is already true; locks in printf/preempt call
      * get_current(), so publish this AP's GS base before any logging. */
     init_cpu_local(get_logic_cpu_id_bootstrap());
@@ -47,12 +48,12 @@ _Noreturn void ap_start(void){
     init_protect(0);
     calibrate_cpu_tsc(get_logic_cpu_id());
     init_tsc_timer(get_logic_cpu_id());
-    wb_printf("[AP Core] Core %d started!\n",get_logic_cpu_id());
+    wb_printf("[AP Core] Core %d started!\n", get_logic_cpu_id());
     init_fpu_sse();
     cpu_task_start();
 }
 
-_Noreturn void cstart(MULTIBOOT_INFO* info, uint32_t boot_magic)
+_Noreturn void cstart(MULTIBOOT_INFO *info, uint32_t boot_magic)
 {
     uart_init();
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC)
@@ -102,9 +103,10 @@ void usb_scan_init(void);
 void net_poll_thread(void);
 void service_runner(UNUSED void *arg);
 
-void init(void){
+void init(void)
+{
     wb_printf("[SYSTEM ] enter init progress!\n");
-    
+
     init_fs_mem();
     usb_scan_init();
     enumerate_pcie_devices();
@@ -114,9 +116,9 @@ void init(void){
     /* DHCP must receive broadcasts before the interface has an address. */
     kernel_thread_link_init_on_cpu("net", net_poll_thread, NULL,
                                    irq_cpu_for_device(IRQ_DEVICE_NET));
-    kernel_thread_link_init("uhci",uhci_kernel_thread,NULL);
-    kernel_thread_link_init("ehci",ehci_kernel_thread,NULL);
-    
+    kernel_thread_link_init("uhci", uhci_kernel_thread, NULL);
+    kernel_thread_link_init("ehci", ehci_kernel_thread, NULL);
+
     ehci_initial_scan();
     uhci_initial_scan();
 
@@ -142,19 +144,19 @@ void init(void){
     kernel_thread_link_init("xhci-topology", xhci_topology_thread, NULL);
 
     kernel_thread_link_init("service-runner", service_runner, NULL);
-    
-    kernel_thread_link_init("display",display_server,NULL);
 
-    while (1)
-    {
-        sys_waitpid(-1,NULL);
+    kernel_thread_link_init("display", display_server, NULL);
+
+    while (1) {
+        sys_waitpid(-1, NULL);
     }
 }
 
-void idle(void){
+void idle(void)
+{
     if (cpus->items[get_logic_cpu_id()].debug_core)
         debug_core_main();
-    while(1){
+    while (1) {
         __asm__ __volatile__("hlt");
     }
 }

@@ -25,7 +25,8 @@ static int has_program(const char *root, const char *name)
     char path[100];
     sprintf(path, "%s/bin/%s", sizeof(path), root, name);
     int fd = sys_open(path, O_RDONLY, 0);
-    if (fd < 0) return 0;
+    if (fd < 0)
+        return 0;
     stat_t st;
     int ready = kernel_fstat(fd, &st) == 0 && S_ISREG(st.mode);
     sys_close(fd);
@@ -82,7 +83,8 @@ void boot_public_paths_init(void)
 
 void boot_user_release_init(void)
 {
-    if (boot_user_module) return;
+    if (boot_user_module)
+        return;
 
     char target[80];
     sprintf(target, "%s/%s", sizeof(target), DISK_USER_ROOT, boot_release);
@@ -93,8 +95,7 @@ void boot_user_release_init(void)
         halt();
     }
 
-    if (sys_rmdir(MODULE_USER_ROOT) != 0 ||
-        sys_symlink(target, MODULE_USER_ROOT) != 0) {
+    if (sys_rmdir(MODULE_USER_ROOT) != 0 || sys_symlink(target, MODULE_USER_ROOT) != 0) {
         wb_printf("[ PANIC ] cannot select /run/os release\n");
         halt();
     }
