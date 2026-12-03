@@ -41,8 +41,8 @@ static uint16_t read16(const uint8_t *bytes)
 
 static uint32_t read32(const uint8_t *bytes)
 {
-    return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
-           ((uint32_t)bytes[2] << 8) | bytes[3];
+    return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) | ((uint32_t)bytes[2] << 8) |
+           bytes[3];
 }
 
 static void write16(uint8_t *bytes, uint16_t value)
@@ -56,7 +56,8 @@ static uint16_t header_checksum(const uint8_t *bytes, size_t length)
     uint32_t sum = 0;
     for (size_t i = 0; i < length; i += 2)
         sum += read16(bytes + i);
-    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    while (sum >> 16)
+        sum = (sum & 0xffff) + (sum >> 16);
     return (uint16_t)~sum;
 }
 
@@ -70,33 +71,35 @@ static void mark_block(fragment_slot_t *slot, unsigned block)
     slot->received[block >> 3] |= 1U << (block & 7);
 }
 
-static fragment_slot_t *find_slot(uint32_t source, uint32_t destination,
-                                  uint16_t id, uint8_t protocol,
-                                  uint32_t generation)
+static fragment_slot_t *find_slot(uint32_t source, uint32_t destination, uint16_t id,
+                                  uint8_t protocol, uint32_t generation)
 {
     for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) {
         fragment_slot_t *slot = &slots[i];
-        if (slot->active && slot->source == source &&
-            slot->destination == destination && slot->identification == id &&
-            slot->protocol == protocol && slot->generation == generation)
+        if (slot->active && slot->source == source && slot->destination == destination &&
+            slot->identification == id && slot->protocol == protocol &&
+            slot->generation == generation)
             return slot;
     }
     return NULL;
 }
 
-static fragment_slot_t *new_slot(uint32_t source, uint32_t destination,
-                                 uint16_t id, uint8_t protocol,
-                                 uint32_t generation, uint64_t now)
+static fragment_slot_t *new_slot(uint32_t source, uint32_t destination, uint16_t id,
+                                 uint8_t protocol, uint32_t generation, uint64_t now)
 {
     fragment_slot_t *slot = NULL;
     for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) {
         fragment_slot_t *candidate = &slots[i];
-        if (!candidate->active) { slot = candidate; break; }
+        if (!candidate->active) {
+            slot = candidate;
+            break;
+        }
     }
     /* A new datagram must not evict one already being assembled. Otherwise
      * a burst of more than IPV4_FRAG_SLOTS distinct IDs can destroy every
      * in-progress datagram, even when all of their fragments arrive. */
-    if (!slot) return NULL;
+    if (!slot)
+        return NULL;
     slot->source = source;
     slot->destination = destination;
     slot->generation = generation;
@@ -120,8 +123,8 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
     const uint8_t *ip = frame + ETH_HEADER;
     unsigned header = (ip[0] & 15U) * 4U;
     unsigned total = read16(ip + 2);
-    if (header < IPV4_MIN_HEADER || header > IPV4_MAX_HEADER ||
-        total < header || total > length - ETH_HEADER)
+    if (header < IPV4_MIN_HEADER || header > IPV4_MAX_HEADER || total < header ||
+        total > length - ETH_HEADER)
         return 0;
     uint16_t flags = read16(ip + 6);
     uint32_t offset = (uint32_t)(flags & 0x1fffU) * 8U;
@@ -129,19 +132,17 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
     uint32_t end = offset + bytes;
     bool more = (flags & 0x2000U) != 0;
     uint64_t now = hpet_counter_now();
-    fragment_slot_t *slot = find_slot(read32(ip + 12), read32(ip + 16),
-                                      read16(ip + 4), ip[9], generation);
+    fragment_slot_t *slot =
+        find_slot(read32(ip + 12), read32(ip + 16), read16(ip + 4), ip[9], generation);
     if (!slot)
-        slot = new_slot(read32(ip + 12), read32(ip + 16),
-                        read16(ip + 4), ip[9], generation, now);
-    if (!slot) return 0;
-    if (slot->poisoned) return 0;
-    if (!bytes || bytes > 0x7fffU || end > FRAG_PAYLOAD_MAX ||
-        (more && (bytes & 7U)) ||
-        ((flags & 0x4000U) && (offset || more)) ||
-        (slot->has_last && end > slot->payload_end) ||
-        (slot->has_first &&
-         end > IPV4_MAX_BYTES - slot->first_header_bytes) ||
+        slot = new_slot(read32(ip + 12), read32(ip + 16), read16(ip + 4), ip[9], generation, now);
+    if (!slot)
+        return 0;
+    if (slot->poisoned)
+        return 0;
+    if (!bytes || bytes > 0x7fffU || end > FRAG_PAYLOAD_MAX || (more && (bytes & 7U)) ||
+        ((flags & 0x4000U) && (offset || more)) || (slot->has_last && end > slot->payload_end) ||
+        (slot->has_first && end > IPV4_MAX_BYTES - slot->first_header_bytes) ||
         (!more && slot->has_last && end != slot->payload_end)) {
         slot->poisoned = 1;
         return 0;
@@ -158,10 +159,8 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
     /* Identical retransmissions are harmless. A partial overlap or a
      * conflicting duplicate poisons this identification until timeout. */
     uint16_t shape = (uint16_t)bytes | (more ? 0x8000U : 0);
-    if ((any && !all) ||
-        (all && slot->fragment_shape[first_block] != shape) ||
-        (all && memcmp(slot->frame + FRAG_DATA_START + offset,
-                       ip + header, bytes))) {
+    if ((any && !all) || (all && slot->fragment_shape[first_block] != shape) ||
+        (all && memcmp(slot->frame + FRAG_DATA_START + offset, ip + header, bytes))) {
         slot->poisoned = 1;
         return 0;
     }
@@ -171,7 +170,8 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
         for (unsigned block = first_block; block < last_block; block++)
             mark_block(slot, block);
     }
-    if (end > slot->max_end) slot->max_end = end;
+    if (end > slot->max_end)
+        slot->max_end = end;
     if (!offset && !slot->has_first) {
         slot->has_first = 1;
         slot->first_header_bytes = header;
@@ -190,21 +190,20 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
             return 0;
         }
     }
-    if (!slot->has_first || !slot->has_last) return 0;
-    for (unsigned block = 0;
-         block < ((unsigned)slot->payload_end + 7U) / 8U; block++)
-        if (!block_received(slot, block)) return 0;
+    if (!slot->has_first || !slot->has_last)
+        return 0;
+    for (unsigned block = 0; block < ((unsigned)slot->payload_end + 7U) / 8U; block++)
+        if (!block_received(slot, block))
+            return 0;
 
-    memmove(slot->frame + ETH_HEADER + slot->first_header_bytes,
-            slot->frame + FRAG_DATA_START, slot->payload_end);
-    memcpy(slot->frame, slot->first_header,
-           ETH_HEADER + slot->first_header_bytes);
+    memmove(slot->frame + ETH_HEADER + slot->first_header_bytes, slot->frame + FRAG_DATA_START,
+            slot->payload_end);
+    memcpy(slot->frame, slot->first_header, ETH_HEADER + slot->first_header_bytes);
     uint8_t *complete_ip = slot->frame + ETH_HEADER;
     write16(complete_ip + 2, slot->first_header_bytes + slot->payload_end);
     write16(complete_ip + 6, 0); /* The reassembled datagram is not a fragment. */
     write16(complete_ip + 10, 0);
-    write16(complete_ip + 10,
-            header_checksum(complete_ip, slot->first_header_bytes));
+    write16(complete_ip + 10, header_checksum(complete_ip, slot->first_header_bytes));
     result->frame = slot->frame;
     result->length = ETH_HEADER + slot->first_header_bytes + slot->payload_end;
     result->slot = (unsigned)(slot - slots);
@@ -213,34 +212,33 @@ int ipv4_frag_push(const uint8_t *frame, size_t length, uint32_t generation,
 
 void ipv4_frag_release(unsigned slot)
 {
-    if (slot < IPV4_FRAG_SLOTS) slots[slot].active = 0;
+    if (slot < IPV4_FRAG_SLOTS)
+        slots[slot].active = 0;
 }
 
 void ipv4_frag_clear_generation(uint32_t generation)
 {
     for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++)
-        if (slots[i].generation == generation) slots[i].active = 0;
+        if (slots[i].generation == generation)
+            slots[i].active = 0;
 }
 
-void ipv4_frag_expire(int (*generation_valid)(uint32_t),
-                      ipv4_frag_timeout_fn report)
+void ipv4_frag_expire(int (*generation_valid)(uint32_t), ipv4_frag_timeout_fn report)
 {
     uint64_t now = hpet_counter_now();
     for (unsigned i = 0; i < IPV4_FRAG_SLOTS; i++) {
         fragment_slot_t *slot = &slots[i];
-        if (!slot->active) continue;
-        int valid = generation_valid && generation_valid(slot->generation);
-        if (valid &&
-            hpet_elapsed_ms(slot->created_at, now) < FRAG_LIFETIME_MS)
+        if (!slot->active)
             continue;
-        if (valid && slot->has_first &&
-            !slot->poisoned && report) {
+        int valid = generation_valid && generation_valid(slot->generation);
+        if (valid && hpet_elapsed_ms(slot->created_at, now) < FRAG_LIFETIME_MS)
+            continue;
+        if (valid && slot->has_first && !slot->poisoned && report) {
             uint8_t first[ETH_HEADER + IPV4_MAX_HEADER + 8];
             size_t quoted = slot->first_header_bytes + slot->first_quote_bytes;
-            memcpy(first, slot->first_header,
-                   ETH_HEADER + slot->first_header_bytes);
-            memcpy(first + ETH_HEADER + slot->first_header_bytes,
-                   slot->frame + FRAG_DATA_START, slot->first_quote_bytes);
+            memcpy(first, slot->first_header, ETH_HEADER + slot->first_header_bytes);
+            memcpy(first + ETH_HEADER + slot->first_header_bytes, slot->frame + FRAG_DATA_START,
+                   slot->first_quote_bytes);
             report(first, quoted, slot->generation);
         }
         slot->active = 0;

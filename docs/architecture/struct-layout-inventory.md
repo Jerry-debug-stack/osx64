@@ -4,7 +4,7 @@
 本表按源码声明自动清点并逐批人工复核。`固定布局` 表示声明带 `packed`；`设备相关`、`用户接口` 仍须逐项确认真实布局约束。
 行号是清点时的定位辅助，字段整理后可变化；以路径和结构体名为准。每批同时整理对应模块代码风格。
 
-当前共 310 处声明；任务、每 CPU 状态、内存、文件系统、AHCI 和 xHCI 已逐批复核。其余按模块逐步处理；
+当前共 310 处声明；任务、每 CPU 状态、内存、文件系统、AHCI、USB 和网络栈已逐批复核。其余按模块逐步处理；
 “已审：保留布局”表示确认字段顺序不应随风格整改而变化，不代表这些结构体没有其他语义问题。
 
 | 位置 | 结构体 | 初步分类 | 进度 |
@@ -138,8 +138,8 @@
 | `include/multiboot.h:57` | `framebuffer_color_info` | 内部结构 | 待审 |
 | `include/multiboot.h:88` | `MultibootMmapEntry` | 固定布局 | 待审 |
 | `include/multiboot.h:102` | `MultibootModList` | 固定布局 | 待审 |
-| `include/net/ipv4_frag.h:7` | `ipv4_reassembled` | 内部结构 | 待审 |
-| `include/net/net.h:13` | `net_device` | 内部结构 | 待审 |
+| `include/net/ipv4_frag.h:7` | `ipv4_reassembled` | 内部结构 | 已整理 |
+| `include/net/net.h:13` | `net_device` | 内部结构 | 已整理 |
 | `include/os_timer.h:20` | `posix_timer` | 内部结构 | 已审：保留布局 |
 | `include/os_timer.h:35` | `os_timespec` | 用户 ABI | 已审：保留布局 |
 | `include/os_timer.h:40` | `os_itimerspec` | 用户 ABI | 已审：保留布局 |
@@ -153,16 +153,16 @@
 | `include/task.h:108` | `pcb` | 首字段受汇编约束 | 已整理 |
 | `include/task.h:189` | `fpu` | FPU 对齐 | 已审：保留布局 |
 | `include/task.h:204` | `task_start` | 汇编布局 | 已审：保留布局 |
-| `include/unet.h:9` | `udp_peer` | 内部结构 | 待审 |
-| `include/unet.h:55` | `net_icmp_error` | 内部结构 | 待审 |
-| `include/unet.h:65` | `net_tcp_status` | 内部结构 | 待审 |
-| `include/unet.h:95` | `net_ipv4_config` | 内部结构 | 待审 |
-| `include/unet.h:104` | `net_interface_info` | 内部结构 | 待审 |
-| `include/unet.h:118` | `net_if_address` | 内部结构 | 待审 |
-| `include/unet.h:123` | `net_if_route` | 内部结构 | 待审 |
-| `include/unet.h:129` | `net_if_config` | 内部结构 | 待审 |
-| `include/unet.h:137` | `net_if_info` | 内部结构 | 待审 |
-| `include/unet.h:144` | `net_route_result` | 内部结构 | 待审 |
+| `include/unet.h:9` | `udp_peer` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:55` | `net_icmp_error` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:65` | `net_tcp_status` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:95` | `net_ipv4_config` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:104` | `net_interface_info` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:118` | `net_if_address` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:123` | `net_if_route` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:129` | `net_if_config` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:137` | `net_if_info` | 内部结构 | 已审：保留布局 |
+| `include/unet.h:144` | `net_route_result` | 内部结构 | 已审：保留布局 |
 | `include/upoll.h:6` | `os_pollfd` | 内部结构 | 待审 |
 | `include/usocket.h:26` | `os_sockaddr_in` | 内部结构 | 待审 |
 | `include/usocket.h:33` | `os_timeval` | 内部结构 | 待审 |
@@ -217,25 +217,25 @@
 | `src/machine/xhci.c:60` | `xhci_controller_state` | 设备相关 | 已整理 |
 | `src/machine/xhci.c:1245` | `xhci_bot_control_context` | 设备相关 | 已整理 |
 | `src/mm/mmap.c:16` | `vm_shared_mapping` | 内部结构 | 已整理 |
-| `src/net/ipv4_frag.c:19` | `fragment_slot` | 内部结构 | 待审 |
-| `src/net/net.c:78` | `net_control_frame` | 内部结构 | 待审 |
-| `src/net/net.c:84` | `net_control_ring` | 内部结构 | 待审 |
-| `src/net/net.c:94` | `net_if_state` | 内部结构 | 待审 |
-| `src/net/net.c:109` | `arp_entry` | 内部结构 | 待审 |
-| `src/net/net.c:121` | `redirect_route` | 内部结构 | 待审 |
-| `src/net/net.c:127` | `probe` | 内部结构 | 待审 |
-| `src/net/net.c:136` | `udp_datagram` | 内部结构 | 待审 |
-| `src/net/net.c:145` | `udp_sent` | 内部结构 | 待审 |
-| `src/net/net.c:153` | `udp_socket` | 内部结构 | 待审 |
-| `src/net/net.c:169` | `udp_path_mtu` | 内部结构 | 待审 |
-| `src/net/net.c:183` | `tcp_tx_state` | 内部结构 | 待审 |
-| `src/net/net.c:192` | `tcp_socket` | 内部结构 | 待审 |
-| `src/net/net.c:242` | `posix_socket` | 内部结构 | 待审 |
-| `src/net/net.c:280` | `tcp_time_wait` | 内部结构 | 待审 |
-| `src/net/net.c:292` | `echo` | 内部结构 | 待审 |
-| `src/net/net.c:685` | `route_choice` | 内部结构 | 待审 |
-| `src/net/net.c:1671` | `tcp_syn_options` | 内部结构 | 待审 |
-| `src/net/net.c:1724` | `tcp_sack_block` | 内部结构 | 待审 |
+| `src/net/ipv4_frag.c:19` | `fragment_slot` | 内部结构 | 已整理 |
+| `src/net/net.c:78` | `net_control_frame` | 内部结构 | 已整理 |
+| `src/net/net.c:84` | `net_control_ring` | 内部结构 | 已整理 |
+| `src/net/net.c:94` | `net_if_state` | 内部结构 | 已整理 |
+| `src/net/net.c:109` | `arp_entry` | 内部结构 | 已整理 |
+| `src/net/net.c:121` | `redirect_route` | 内部结构 | 已整理 |
+| `src/net/net.c:127` | `probe` | 内部结构 | 已整理 |
+| `src/net/net.c:136` | `udp_datagram` | 内部结构 | 已整理 |
+| `src/net/net.c:145` | `udp_sent` | 内部结构 | 已整理 |
+| `src/net/net.c:153` | `udp_socket` | 内部结构 | 已整理 |
+| `src/net/net.c:169` | `udp_path_mtu` | 内部结构 | 已整理 |
+| `src/net/net.c:183` | `tcp_tx_state` | 内部结构 | 已整理 |
+| `src/net/net.c:192` | `tcp_socket` | 内部结构 | 已整理 |
+| `src/net/net.c:242` | `posix_socket` | 内部结构 | 已整理 |
+| `src/net/net.c:280` | `tcp_time_wait` | 内部结构 | 已整理 |
+| `src/net/net.c:292` | `echo` | 内部结构 | 已整理 |
+| `src/net/net.c:685` | `route_choice` | 内部结构 | 已整理 |
+| `src/net/net.c:1671` | `tcp_syn_options` | 内部结构 | 已整理 |
+| `src/net/net.c:1724` | `tcp_sack_block` | 内部结构 | 已整理 |
 | `src/task/signal.c:18` | `user_signal_frame` | 信号帧布局 | 已审：保留布局 |
 | `src/view/view.c:35` | `screen_damage_t` | 内部结构 | 待审 |
 | `src/view/view.c:52` | `font_file_t` | 内部结构 | 待审 |
@@ -259,16 +259,16 @@
 | `usr/include/uext2.h:237` | `ext2_dir_entry_2` | 固定布局 | 已审：保留布局 |
 | `usr/include/uext2.h:248` | `ext2_dir_entry` | 固定布局 | 已审：保留布局 |
 | `usr/include/uinput.h:7` | `input_line_reader` | 用户接口 | 待审 |
-| `usr/include/unet.h:9` | `udp_peer` | 用户接口 | 待审 |
-| `usr/include/unet.h:55` | `net_icmp_error` | 用户接口 | 待审 |
-| `usr/include/unet.h:65` | `net_tcp_status` | 用户接口 | 待审 |
-| `usr/include/unet.h:95` | `net_ipv4_config` | 用户接口 | 待审 |
-| `usr/include/unet.h:104` | `net_interface_info` | 用户接口 | 待审 |
-| `usr/include/unet.h:118` | `net_if_address` | 用户接口 | 待审 |
-| `usr/include/unet.h:123` | `net_if_route` | 用户接口 | 待审 |
-| `usr/include/unet.h:129` | `net_if_config` | 用户接口 | 待审 |
-| `usr/include/unet.h:137` | `net_if_info` | 用户接口 | 待审 |
-| `usr/include/unet.h:144` | `net_route_result` | 用户接口 | 待审 |
+| `usr/include/unet.h:9` | `udp_peer` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:55` | `net_icmp_error` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:65` | `net_tcp_status` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:95` | `net_ipv4_config` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:104` | `net_interface_info` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:118` | `net_if_address` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:123` | `net_if_route` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:129` | `net_if_config` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:137` | `net_if_info` | 用户接口 | 已审：保留布局 |
+| `usr/include/unet.h:144` | `net_route_result` | 用户接口 | 已审：保留布局 |
 | `usr/include/upoll.h:6` | `os_pollfd` | 用户接口 | 待审 |
 | `usr/include/usocket.h:26` | `os_sockaddr_in` | 用户接口 | 待审 |
 | `usr/include/usocket.h:33` | `os_timeval` | 用户接口 | 待审 |
