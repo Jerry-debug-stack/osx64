@@ -48,7 +48,8 @@ static void lock_wake(void)
 static flock_entry_t *flock_find(struct file *owner, inode_t *inode)
 {
     list_head_t *pos;
-    list_for_each(pos, &flock_list) {
+    list_for_each(pos, &flock_list)
+    {
         flock_entry_t *entry = container_of(pos, flock_entry_t, list);
         if (entry->owner == owner && entry->inode == inode)
             return entry;
@@ -59,7 +60,8 @@ static flock_entry_t *flock_find(struct file *owner, inode_t *inode)
 static bool flock_conflict(struct file *owner, inode_t *inode, bool exclusive)
 {
     list_head_t *pos;
-    list_for_each(pos, &flock_list) {
+    list_for_each(pos, &flock_list)
+    {
         flock_entry_t *entry = container_of(pos, flock_entry_t, list);
         if (entry->owner == owner || entry->inode != inode)
             continue;
@@ -104,14 +106,16 @@ int flock_do(struct file *file, int operation)
                 kfree(entry);
             }
             spin_unlock(&lock_wq.lock);
-            if (fresh) kfree(fresh);
+            if (fresh)
+                kfree(fresh);
             lock_wake();
             return 0;
         }
 
         if (entry && entry->exclusive == exclusive) {
             spin_unlock(&lock_wq.lock);
-            if (fresh) kfree(fresh);
+            if (fresh)
+                kfree(fresh);
             return 0;
         }
 
@@ -129,20 +133,23 @@ int flock_do(struct file *file, int operation)
             }
             entry->exclusive = exclusive;
             spin_unlock(&lock_wq.lock);
-            if (fresh) kfree(fresh);
+            if (fresh)
+                kfree(fresh);
             lock_wake();
             return 0;
         }
 
         if (nonblock) {
             spin_unlock(&lock_wq.lock);
-            if (fresh) kfree(fresh);
+            if (fresh)
+                kfree(fresh);
             return OS_ERR_AGAIN;
         }
 
         bool interrupted = sleep_on_interruptible_locked(&lock_wq);
         if (interrupted) {
-            if (fresh) kfree(fresh);
+            if (fresh)
+                kfree(fresh);
             return OS_ERR_INTERRUPTED;
         }
     }
@@ -154,7 +161,8 @@ void flock_release_file(struct file *file)
         return;
     spin_lock(&lock_wq.lock);
     list_head_t *pos, *next;
-    list_for_each_safe(pos, next, &flock_list) {
+    list_for_each_safe(pos, next, &flock_list)
+    {
         flock_entry_t *entry = container_of(pos, flock_entry_t, list);
         if (entry->owner == file) {
             list_del_init(&entry->list);
@@ -167,31 +175,30 @@ void flock_release_file(struct file *file)
 
 /* ---- POSIX record locks ---------------------------------------------- */
 
-static bool range_overlap(uint64_t a_start, uint64_t a_end,
-                          uint64_t b_start, uint64_t b_end)
+static bool range_overlap(uint64_t a_start, uint64_t a_end, uint64_t b_start, uint64_t b_end)
 {
     return a_start < b_end && b_start < a_end;
 }
 
-static int normalize_lock(struct file *file, const struct flock *fl,
-                          uint64_t *start, uint64_t *end, bool *exclusive)
+static int normalize_lock(struct file *file, const struct flock *fl, uint64_t *start, uint64_t *end,
+                          bool *exclusive)
 {
     if (!file || !file->inode || !fl)
         return OS_ERR_INVALID;
 
     int64_t base;
     switch (fl->l_whence) {
-    case SEEK_SET:
-        base = 0;
-        break;
-    case SEEK_CUR:
-        base = (int64_t)file->pos;
-        break;
-    case SEEK_END:
-        base = (int64_t)file->inode->size;
-        break;
-    default:
-        return OS_ERR_INVALID;
+        case SEEK_SET:
+            base = 0;
+            break;
+        case SEEK_CUR:
+            base = (int64_t)file->pos;
+            break;
+        case SEEK_END:
+            base = (int64_t)file->inode->size;
+            break;
+        default:
+            return OS_ERR_INVALID;
     }
 
     __int128 raw_start = (__int128)base + (__int128)fl->l_start;
@@ -219,28 +226,29 @@ static int normalize_lock(struct file *file, const struct flock *fl,
         return OS_ERR_INVALID;
 
     switch (fl->l_type) {
-    case F_RDLCK:
-        *exclusive = false;
-        break;
-    case F_WRLCK:
-        *exclusive = true;
-        break;
-    case F_UNLCK:
-        *exclusive = false;
-        break;
-    default:
-        return OS_ERR_INVALID;
+        case F_RDLCK:
+            *exclusive = false;
+            break;
+        case F_WRLCK:
+            *exclusive = true;
+            break;
+        case F_UNLCK:
+            *exclusive = false;
+            break;
+        default:
+            return OS_ERR_INVALID;
     }
     *start = first;
     *end = last;
     return 0;
 }
 
-static bool posix_conflict(struct pcb *owner, inode_t *inode,
-                           uint64_t start, uint64_t end, bool exclusive)
+static bool posix_conflict(struct pcb *owner, inode_t *inode, uint64_t start, uint64_t end,
+                           bool exclusive)
 {
     list_head_t *pos;
-    list_for_each(pos, &posix_list) {
+    list_for_each(pos, &posix_list)
+    {
         posix_lock_t *lock = container_of(pos, posix_lock_t, list);
         if (lock->owner == owner || lock->inode != inode)
             continue;
@@ -252,8 +260,8 @@ static bool posix_conflict(struct pcb *owner, inode_t *inode,
     return false;
 }
 
-static posix_lock_t *posix_new(struct pcb *owner, inode_t *inode,
-                               uint64_t start, uint64_t end, bool exclusive)
+static posix_lock_t *posix_new(struct pcb *owner, inode_t *inode, uint64_t start, uint64_t end,
+                               bool exclusive)
 {
     posix_lock_t *lock = kmalloc(sizeof(*lock));
     if (!lock)
@@ -269,11 +277,11 @@ static posix_lock_t *posix_new(struct pcb *owner, inode_t *inode,
 
 /* Remove all of owner's locks overlapping [start,end), splitting the
  * non-overlapping left and right pieces.  The table lock is held. */
-static int posix_remove_overlap(struct pcb *owner, inode_t *inode,
-                                uint64_t start, uint64_t end)
+static int posix_remove_overlap(struct pcb *owner, inode_t *inode, uint64_t start, uint64_t end)
 {
     list_head_t *pos, *next;
-    list_for_each_safe(pos, next, &posix_list) {
+    list_for_each_safe(pos, next, &posix_list)
+    {
         posix_lock_t *lock = container_of(pos, posix_lock_t, list);
         if (lock->owner != owner || lock->inode != inode)
             continue;
@@ -282,16 +290,15 @@ static int posix_remove_overlap(struct pcb *owner, inode_t *inode,
 
         posix_lock_t *left = NULL, *right = NULL;
         if (lock->start < start) {
-            left = posix_new(owner, inode, lock->start, start,
-                             lock->exclusive);
+            left = posix_new(owner, inode, lock->start, start, lock->exclusive);
             if (!left)
                 return OS_ERR_NO_MEMORY;
         }
         if (lock->end > end) {
-            right = posix_new(owner, inode, end, lock->end,
-                              lock->exclusive);
+            right = posix_new(owner, inode, end, lock->end, lock->exclusive);
             if (!right) {
-                if (left) kfree(left);
+                if (left)
+                    kfree(left);
                 return OS_ERR_NO_MEMORY;
             }
         }
@@ -311,20 +318,22 @@ static void posix_merge_owner(struct pcb *owner, inode_t *inode)
     do {
         changed = false;
         list_head_t *pos;
-        list_for_each(pos, &posix_list) {
+        list_for_each(pos, &posix_list)
+        {
             posix_lock_t *a = container_of(pos, posix_lock_t, list);
             if (a->owner != owner || a->inode != inode)
                 continue;
             list_head_t *other;
             for (other = pos->next; other != &posix_list; other = other->next) {
                 posix_lock_t *b = container_of(other, posix_lock_t, list);
-                if (b->owner != owner || b->inode != inode ||
-                    b->exclusive != a->exclusive)
+                if (b->owner != owner || b->inode != inode || b->exclusive != a->exclusive)
                     continue;
                 if (a->start > b->end || b->start > a->end)
                     continue;
-                if (a->start > b->start) a->start = b->start;
-                if (a->end < b->end) a->end = b->end;
+                if (a->start > b->start)
+                    a->start = b->start;
+                if (a->end < b->end)
+                    a->end = b->end;
                 list_del_init(&b->list);
                 kfree(b);
                 changed = true;
@@ -336,9 +345,8 @@ static void posix_merge_owner(struct pcb *owner, inode_t *inode)
     } while (changed);
 }
 
-static int install_record_lock(struct pcb *owner, struct file *file,
-                               uint64_t start, uint64_t end, bool exclusive,
-                               bool unlock)
+static int install_record_lock(struct pcb *owner, struct file *file, uint64_t start, uint64_t end,
+                               bool exclusive, bool unlock)
 {
     inode_t *inode = file->inode;
     posix_lock_t *fresh = NULL;
@@ -349,7 +357,8 @@ static int install_record_lock(struct pcb *owner, struct file *file,
     }
     int error = posix_remove_overlap(owner, inode, start, end);
     if (error) {
-        if (fresh) kfree(fresh);
+        if (fresh)
+            kfree(fresh);
         return error;
     }
     if (fresh)
@@ -369,18 +378,15 @@ static void fill_user_flock(struct flock *out, const posix_lock_t *conflict)
     out->l_type = conflict->exclusive ? F_WRLCK : F_RDLCK;
     out->l_whence = SEEK_SET;
     out->l_start = (long)conflict->start;
-    out->l_len = conflict->end == UINT64_MAX ?
-                 0 : (long)(conflict->end - conflict->start);
+    out->l_len = conflict->end == UINT64_MAX ? 0 : (long)(conflict->end - conflict->start);
     out->l_pid = (short)(conflict->owner ? conflict->owner->pid : 0);
 }
 
-int fcntl_lock_do(struct file *file, int command, uintptr_t user,
-                  struct pcb *owner)
+int fcntl_lock_do(struct file *file, int command, uintptr_t user, struct pcb *owner)
 {
     if (!lock_ready || !file || !file->inode || !owner || !user)
         return OS_ERR_INVALID;
-    if (!user_buffer_accessible(owner->cr3, (const void *)user,
-                                sizeof(struct flock), true))
+    if (!user_buffer_accessible(owner->cr3, (const void *)user, sizeof(struct flock), true))
         return OS_ERR_BAD_ADDRESS;
 
     struct flock request;
@@ -396,7 +402,8 @@ int fcntl_lock_do(struct file *file, int command, uintptr_t user,
         spin_lock(&lock_wq.lock);
         list_head_t *pos;
         posix_lock_t *conflict = NULL;
-        list_for_each(pos, &posix_list) {
+        list_for_each(pos, &posix_list)
+        {
             posix_lock_t *lock = container_of(pos, posix_lock_t, list);
             if (lock->owner == owner || lock->inode != file->inode)
                 continue;
@@ -423,8 +430,7 @@ int fcntl_lock_do(struct file *file, int command, uintptr_t user,
             return error;
         }
         if (!posix_conflict(owner, file->inode, start, end, exclusive)) {
-            error = install_record_lock(owner, file, start, end,
-                                        exclusive, false);
+            error = install_record_lock(owner, file, start, end, exclusive, false);
             spin_unlock(&lock_wq.lock);
             lock_wake();
             return error;
@@ -445,7 +451,8 @@ void posix_lock_close(struct pcb *owner, struct file *file)
         return;
     spin_lock(&lock_wq.lock);
     list_head_t *pos, *next;
-    list_for_each_safe(pos, next, &posix_list) {
+    list_for_each_safe(pos, next, &posix_list)
+    {
         posix_lock_t *lock = container_of(pos, posix_lock_t, list);
         if (lock->owner == owner && lock->inode == file->inode) {
             list_del_init(&lock->list);

@@ -19,6 +19,8 @@ typedef struct dirent {
     char     d_name[];   // 文件名
 } dirent_t;
 
+_Static_assert(offsetof(dirent_t, d_name) == 11, "directory entry user ABI layout");
+
 typedef struct utimespec {
     uint64_t tv_sec;  // 秒
     uint64_t   tv_nsec; // 纳秒
@@ -68,6 +70,9 @@ typedef struct stat {
     uint32_t ctime_nsec;
     uint32_t _pad1;
 } stat_t;
+
+_Static_assert(sizeof(stat_t) == 120, "stat user ABI layout");
+_Static_assert(offsetof(stat_t, atime_sec) == 64, "stat timestamp ABI offset");
 
 uint64_t time(void);
 int open(const char *path, int flags, int mode);

@@ -47,12 +47,11 @@ int sys_poll(os_pollfd_t *user_fds, uint32_t count, int timeout_ms)
     if (count && !user_buffer_accessible(task->cr3, user_fds, bytes, true))
         return OS_ERR_BAD_ADDRESS;
     os_pollfd_t fds[NR_OPEN_DEFAULT];
-    if (count) memcpy(fds, user_fds, bytes);
+    if (count)
+        memcpy(fds, user_fds, bytes);
     uint64_t now = hpet_time_ns();
-    uint64_t delta = timeout_ms < 0 ? UINT64_MAX :
-                     (uint64_t)timeout_ms * 1000000ULL;
-    uint64_t deadline = delta == UINT64_MAX || UINT64_MAX - now < delta ?
-                        UINT64_MAX : now + delta;
+    uint64_t delta = timeout_ms < 0 ? UINT64_MAX : (uint64_t)timeout_ms * 1000000ULL;
+    uint64_t deadline = delta == UINT64_MAX || UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
     for (;;) {
         uint64_t seen = irq_event_sequence(&poll_event);
         int ready_count = 0;
@@ -65,22 +64,22 @@ int sys_poll(os_pollfd_t *user_fds, uint32_t count, int timeout_ms)
                     result = OS_POLLNVAL;
                 else {
                     unsigned mask = file_ready(file);
-                    result = (short)(mask & ((unsigned short)fds[i].events |
-                                 OS_POLLERR | OS_POLLHUP | OS_POLLNVAL));
+                    result = (short)(mask & ((unsigned short)fds[i].events | OS_POLLERR |
+                                             OS_POLLHUP | OS_POLLNVAL));
                 }
             }
             fds[i].revents = result;
-            if (result) ready_count++;
+            if (result)
+                ready_count++;
         }
-        if (ready_count || !timeout_ms ||
-            (deadline != UINT64_MAX && hpet_time_ns() >= deadline)) {
+        if (ready_count || !timeout_ms || (deadline != UINT64_MAX && hpet_time_ns() >= deadline)) {
             if (count && copy_to_user(user_fds, fds, bytes) < 0)
                 return OS_ERR_BAD_ADDRESS;
             return ready_count;
         }
-        wait_result_t result = irq_event_wait_until(&poll_event, &seen,
-                                                    deadline);
-        if (result == WAIT_INTERRUPTED) return OS_ERR_INTERRUPTED;
+        wait_result_t result = irq_event_wait_until(&poll_event, &seen, deadline);
+        if (result == WAIT_INTERRUPTED)
+            return OS_ERR_INTERRUPTED;
         /* Recheck even after timeout: an event at the deadline wins. */
     }
 }

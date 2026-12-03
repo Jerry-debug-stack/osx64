@@ -37,7 +37,8 @@ static uint64_t next_ino = 1;
 static void snapshot_task_name(char *dest, size_t capacity, const char *name)
 {
     size_t i = 0;
-    if (!name) name = "?";
+    if (!name)
+        name = "?";
     while (i + 1 < capacity && name[i]) {
         dest[i] = name[i];
         i++;
@@ -45,16 +46,25 @@ static void snapshot_task_name(char *dest, size_t capacity, const char *name)
     dest[i] = '\0';
 }
 
-static int deny_create(UNUSED inode_t *dir, UNUSED dentry_t *dentry,
-                       UNUSED int mode) { return OS_ERR_READ_ONLY; }
-static int deny_unlink(UNUSED inode_t *dir, UNUSED dentry_t *dentry) { return OS_ERR_READ_ONLY; }
+static int deny_create(UNUSED inode_t *dir, UNUSED dentry_t *dentry, UNUSED int mode)
+{
+    return OS_ERR_READ_ONLY;
+}
+static int deny_unlink(UNUSED inode_t *dir, UNUSED dentry_t *dentry)
+{
+    return OS_ERR_READ_ONLY;
+}
 static int deny_rename(UNUSED inode_t *old_dir, UNUSED dentry_t *old_dentry,
-                       UNUSED inode_t *new_dir, UNUSED const char *name) { return OS_ERR_READ_ONLY; }
+                       UNUSED inode_t *new_dir, UNUSED const char *name)
+{
+    return OS_ERR_READ_ONLY;
+}
 static int sysfs_setattr(inode_t *inode, iattr_t *change)
 {
     sysfs_attr_t *attr = inode->private_data;
-    if (attr && (attr->clock_kind == 3 || attr->file_cache_kind == 1 ||
-                 attr->file_cache_kind == 2 || attr->file_cache_kind == 11) &&
+    if (attr &&
+        (attr->clock_kind == 3 || attr->file_cache_kind == 1 || attr->file_cache_kind == 2 ||
+         attr->file_cache_kind == 11) &&
         change->ia_valid == ATTR_SIZE && change->ia_size == 0)
         return 0; /* Shell output redirection opens with O_TRUNC. */
     return OS_ERR_READ_ONLY;
@@ -90,22 +100,24 @@ static int sysfs_open(inode_t *inode, file_t *file)
 {
     sysfs_attr_t *attr = inode->private_data;
     if (attr && attr->clock_kind == 3)
-        return (file->flags & O_ACCMODE) == O_WRONLY &&
-               !(file->flags & O_APPEND) ? 0 : OS_ERR_READ_ONLY;
-    if (attr && (attr->file_cache_kind == 1 || attr->file_cache_kind == 2 ||
-                 attr->file_cache_kind == 11)) {
+        return (file->flags & O_ACCMODE) == O_WRONLY && !(file->flags & O_APPEND)
+                   ? 0
+                   : OS_ERR_READ_ONLY;
+    if (attr &&
+        (attr->file_cache_kind == 1 || attr->file_cache_kind == 2 || attr->file_cache_kind == 11)) {
         int access = file->flags & O_ACCMODE;
         if (access == O_RDONLY)
             return 0;
-        return (access == O_WRONLY || access == O_RDWR) &&
-               !(file->flags & O_APPEND) ? 0 : OS_ERR_READ_ONLY;
+        return (access == O_WRONLY || access == O_RDWR) && !(file->flags & O_APPEND)
+                   ? 0
+                   : OS_ERR_READ_ONLY;
     }
-    return (file->flags & O_ACCMODE) == O_RDONLY &&
-           !(file->flags & (O_TRUNC | O_APPEND)) ? 0 : OS_ERR_READ_ONLY;
+    return (file->flags & O_ACCMODE) == O_RDONLY && !(file->flags & (O_TRUNC | O_APPEND))
+               ? 0
+               : OS_ERR_READ_ONLY;
 }
 
-static ssize_t sysfs_read(file_t *file, char *buf, size_t count,
-                          int64_t *ppos)
+static ssize_t sysfs_read(file_t *file, char *buf, size_t count, int64_t *ppos)
 {
     if (!count)
         return 0;
@@ -127,19 +139,44 @@ static ssize_t sysfs_read(file_t *file, char *buf, size_t count,
         block_cache_get_stats(&stats);
         uint64_t value;
         switch (attr->block_cache_kind) {
-        case 1: value = block_cache_get_mode(); break;
-        case 2: value = BLOCK_CACHE_DATA_LIMIT_BYTES; break;
-        case 3: value = BLOCK_CACHE_DIRTY_LIMIT_BYTES; break;
-        case 4: value = stats.bytes; break;
-        case 5: value = stats.dirty_bytes; break;
-        case 6: value = stats.hits; break;
-        case 7: value = stats.misses; break;
-        case 8: value = stats.writeback_blocks; break;
-        case 9: value = stats.writeback_errors; break;
-        case 10: value = stats.writeback_commands; break;
-        case 11: value = stats.read_fill_blocks; break;
-        case 12: value = stats.read_fill_commands; break;
-        default: return OS_ERR_BAD_FORMAT;
+            case 1:
+                value = block_cache_get_mode();
+                break;
+            case 2:
+                value = BLOCK_CACHE_DATA_LIMIT_BYTES;
+                break;
+            case 3:
+                value = BLOCK_CACHE_DIRTY_LIMIT_BYTES;
+                break;
+            case 4:
+                value = stats.bytes;
+                break;
+            case 5:
+                value = stats.dirty_bytes;
+                break;
+            case 6:
+                value = stats.hits;
+                break;
+            case 7:
+                value = stats.misses;
+                break;
+            case 8:
+                value = stats.writeback_blocks;
+                break;
+            case 9:
+                value = stats.writeback_errors;
+                break;
+            case 10:
+                value = stats.writeback_commands;
+                break;
+            case 11:
+                value = stats.read_fill_blocks;
+                break;
+            case 12:
+                value = stats.read_fill_commands;
+                break;
+            default:
+                return OS_ERR_BAD_FORMAT;
         }
         text_size = sprintf(clock_text, "%lu\n", sizeof(clock_text), value);
         text = clock_text;
@@ -150,22 +187,43 @@ static ssize_t sysfs_read(file_t *file, char *buf, size_t count,
         uint64_t bypass_budget = 0, bypass_large = 0;
         uint64_t load_failures = 0, invalidations = 0;
         file_cache_get_limits(&total, &single);
-        file_cache_get_stats(&value, &files, &hits, &misses,
-                             &bypass_budget, &bypass_large,
+        file_cache_get_stats(&value, &files, &hits, &misses, &bypass_budget, &bypass_large,
                              &load_failures, &invalidations);
         switch (attr->file_cache_kind) {
-        case 1: value = total; break;
-        case 2: value = single; break;
-        case 3: /* value already bytes */ break;
-        case 4: value = files; break;
-        case 5: value = hits; break;
-        case 6: value = misses; break;
-        case 7: value = bypass_budget; break;
-        case 8: value = bypass_large; break;
-        case 9: value = load_failures; break;
-        case 10: value = invalidations; break;
-        case 11: value = 0; break;
-        default: return OS_ERR_BAD_FORMAT;
+            case 1:
+                value = total;
+                break;
+            case 2:
+                value = single;
+                break;
+            case 3: /* value already bytes */
+                break;
+            case 4:
+                value = files;
+                break;
+            case 5:
+                value = hits;
+                break;
+            case 6:
+                value = misses;
+                break;
+            case 7:
+                value = bypass_budget;
+                break;
+            case 8:
+                value = bypass_large;
+                break;
+            case 9:
+                value = load_failures;
+                break;
+            case 10:
+                value = invalidations;
+                break;
+            case 11:
+                value = 0;
+                break;
+            default:
+                return OS_ERR_BAD_FORMAT;
         }
         text_size = sprintf(clock_text, "%lu\n", sizeof(clock_text), value);
         text = clock_text;
@@ -180,13 +238,14 @@ static ssize_t sysfs_read(file_t *file, char *buf, size_t count,
         state_text[1] = '\n';
         text = state_text;
     } else if (attr->memory_free) {
-        text_size = sprintf(memory_text, "%lu\n", sizeof(memory_text),
-                            mm_free_pages_snapshot() * 4096);
+        text_size =
+            sprintf(memory_text, "%lu\n", sizeof(memory_text), mm_free_pages_snapshot() * 4096);
         text = memory_text;
     } else if (attr->clock_kind) {
         uint64_t seconds;
         if (attr->clock_kind == 2) {
-            if (cmos_read_epoch_seconds(&seconds)) return OS_ERR_IO;
+            if (cmos_read_epoch_seconds(&seconds))
+                return OS_ERR_IO;
         } else {
             seconds = get_time();
         }
@@ -197,23 +256,20 @@ static ssize_t sysfs_read(file_t *file, char *buf, size_t count,
             return OS_ERR_BAD_FORMAT;
         CPU_ITEM *cpu = &cpus->items[attr->cpu_id];
         uint64_t now = hpet_time_ns();
-        uint64_t armed = __atomic_load_n(&cpu->armed_deadline_ns,
-                                          __ATOMIC_ACQUIRE);
+        uint64_t armed = __atomic_load_n(&cpu->armed_deadline_ns, __ATOMIC_ACQUIRE);
         int head_type = -1;
         uint64_t head_deadline = 0, head_period = 0;
         int head_pid = 0;
         char head_name[32] = "-";
         spin_lock(&cpu->timer_list.lock);
         if (cpu->timer_list.list.next != &cpu->timer_list.list) {
-            timer_t *head = container_of(cpu->timer_list.list.next,
-                                         timer_t, list_item);
+            timer_t *head = container_of(cpu->timer_list.list.next, timer_t, list_item);
             head_type = (int)head->timer_type;
             head_deadline = head->deadline_ns;
             head_period = head->period_ns;
             if (head->task) {
                 head_pid = head->task->pid;
-                snapshot_task_name(head_name, sizeof(head_name),
-                                   head->task->name);
+                snapshot_task_name(head_name, sizeof(head_name), head->task->name);
             }
         }
         spin_unlock(&cpu->timer_list.lock);
@@ -226,70 +282,65 @@ static ssize_t sysfs_read(file_t *file, char *buf, size_t count,
         if (current) {
             current_pid = current->pid;
             current_state = (int)current->state;
-            snapshot_task_name(current_name, sizeof(current_name),
-                               current->name);
+            snapshot_task_name(current_name, sizeof(current_name), current->name);
         }
         spin_unlock(&cpu->ready_list.lock);
         text_size = sprintf(timer_text,
-            "now_ns %lu\narmed_deadline_ns %lu\narmed_remaining_ns %ld\n"
-            "head_type %d\nhead_deadline_ns %lu\nhead_remaining_ns %ld\n"
-            "head_period_ns %lu\nhead_task_pid %d\nhead_task_name %s\n"
-            "current_pid %d\ncurrent_state %d\ncurrent_name %s\n"
-            "type0 %lu\ntype1 %lu\ntype2 %lu\ntype3 %lu\n"
-            "type4 %lu\ntype5 %lu\ntype6 %lu\ntype7 %lu\n"
-            "early %lu\ntsc_hz %lu\n"
-            "load_pull_count %lu\nload_pull_tasks %lu\n",
-            sizeof(timer_text), now, armed,
-            (long)(armed >= now ? armed - now : 0),
-            head_type, head_deadline,
-            (long)(head_deadline >= now ? head_deadline - now : 0),
-            head_period, head_pid, head_name,
-            current_pid, current_state, current_name,
-            __atomic_load_n(&cpu->timer_type_count[0], __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->timer_type_count[1], __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->timer_type_count[2], __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->timer_type_count[3], __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->timer_type_count[4], __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->timer_type_count[5], __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->timer_type_count[6], __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->timer_type_count[7], __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->timer_early_count, __ATOMIC_RELAXED),
-            cpu->tsc_hz,
-            __atomic_load_n(&cpu->load_pull_count, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->load_pull_tasks, __ATOMIC_RELAXED));
+                            "now_ns %lu\narmed_deadline_ns %lu\narmed_remaining_ns %ld\n"
+                            "head_type %d\nhead_deadline_ns %lu\nhead_remaining_ns %ld\n"
+                            "head_period_ns %lu\nhead_task_pid %d\nhead_task_name %s\n"
+                            "current_pid %d\ncurrent_state %d\ncurrent_name %s\n"
+                            "type0 %lu\ntype1 %lu\ntype2 %lu\ntype3 %lu\n"
+                            "type4 %lu\ntype5 %lu\ntype6 %lu\ntype7 %lu\n"
+                            "early %lu\ntsc_hz %lu\n"
+                            "load_pull_count %lu\nload_pull_tasks %lu\n",
+                            sizeof(timer_text), now, armed, (long)(armed >= now ? armed - now : 0),
+                            head_type, head_deadline,
+                            (long)(head_deadline >= now ? head_deadline - now : 0), head_period,
+                            head_pid, head_name, current_pid, current_state, current_name,
+                            __atomic_load_n(&cpu->timer_type_count[0], __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->timer_type_count[1], __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->timer_type_count[2], __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->timer_type_count[3], __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->timer_type_count[4], __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->timer_type_count[5], __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->timer_type_count[6], __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->timer_type_count[7], __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->timer_early_count, __ATOMIC_RELAXED), cpu->tsc_hz,
+                            __atomic_load_n(&cpu->load_pull_count, __ATOMIC_RELAXED),
+                            __atomic_load_n(&cpu->load_pull_tasks, __ATOMIC_RELAXED));
         text = timer_text;
     } else if (attr->cpu_irq_stats) {
         if (attr->cpu_id >= cpus->total_num)
             return OS_ERR_BAD_FORMAT;
         CPU_ITEM *cpu = &cpus->items[attr->cpu_id];
-        text_size = sprintf(irq_text,
-            "timer %lu\nidle_timer %lu\nkeyboard %lu\nahci %lu\n"
-            "net %lu\nipi_sent %lu\nipi_received %lu\nipi_failed %lu\n"
-            "io_preemptions %lu\nidle_wakeups %lu\n"
-            "ahci_samples %lu\nahci_sample_ticks %lu\n"
-            "net_samples %lu\nnet_sample_ticks %lu\n"
-            "wakeup_samples %lu\nwakeup_ticks %lu\n"
-            "wakeup_max_ticks %lu\nhpet_hz %lu\n",
-            sizeof(irq_text),
-            __atomic_load_n(&cpu->irq_timer_count, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->irq_idle_ticks, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->irq_keyboard_count, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->irq_ahci_count, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->irq_net_count, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->resched_ipi_sent, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->resched_ipi_received, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->resched_ipi_failed, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->io_preemptions, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->idle_wakeups, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->irq_ahci_samples, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->irq_ahci_sample_ticks, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->irq_net_samples, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->irq_net_sample_ticks, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->io_wakeup_samples, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->io_wakeup_latency_ticks, __ATOMIC_RELAXED),
-            __atomic_load_n(&cpu->io_wakeup_latency_max_ticks,
-                            __ATOMIC_RELAXED),
-            hpet_counter_frequency_hz());
+        text_size =
+            sprintf(irq_text,
+                    "timer %lu\nidle_timer %lu\nkeyboard %lu\nahci %lu\n"
+                    "net %lu\nipi_sent %lu\nipi_received %lu\nipi_failed %lu\n"
+                    "io_preemptions %lu\nidle_wakeups %lu\n"
+                    "ahci_samples %lu\nahci_sample_ticks %lu\n"
+                    "net_samples %lu\nnet_sample_ticks %lu\n"
+                    "wakeup_samples %lu\nwakeup_ticks %lu\n"
+                    "wakeup_max_ticks %lu\nhpet_hz %lu\n",
+                    sizeof(irq_text), __atomic_load_n(&cpu->irq_timer_count, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->irq_idle_ticks, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->irq_keyboard_count, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->irq_ahci_count, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->irq_net_count, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->resched_ipi_sent, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->resched_ipi_received, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->resched_ipi_failed, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->io_preemptions, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->idle_wakeups, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->irq_ahci_samples, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->irq_ahci_sample_ticks, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->irq_net_samples, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->irq_net_sample_ticks, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->io_wakeup_samples, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->io_wakeup_latency_ticks, __ATOMIC_RELAXED),
+                    __atomic_load_n(&cpu->io_wakeup_latency_max_ticks, __ATOMIC_RELAXED),
+                    hpet_counter_frequency_hz());
         text = irq_text;
     }
     if (pos >= text_size)
@@ -302,8 +353,7 @@ static ssize_t sysfs_read(file_t *file, char *buf, size_t count,
     return remaining;
 }
 
-static ssize_t sysfs_write(file_t *file, const char __user *buf, size_t count,
-                           int64_t *ppos)
+static ssize_t sysfs_write(file_t *file, const char __user *buf, size_t count, int64_t *ppos)
 {
     sysfs_attr_t *attr = file->inode->private_data;
     if (attr && (attr->file_cache_kind == 1 || attr->file_cache_kind == 2)) {
@@ -321,7 +371,10 @@ static ssize_t sysfs_write(file_t *file, const char __user *buf, size_t count,
             return OS_ERR_INVALID;
         uint64_t total, single;
         file_cache_get_limits(&total, &single);
-        if (attr->file_cache_kind == 1) total = value; else single = value;
+        if (attr->file_cache_kind == 1)
+            total = value;
+        else
+            single = value;
         int result = file_cache_set_limits(total, single);
         if (result)
             return result;
@@ -337,23 +390,27 @@ static ssize_t sysfs_write(file_t *file, const char __user *buf, size_t count,
             value = value * 10 + (uint64_t)(buf[used] - '0');
             used++;
         }
-        if (!used) return OS_ERR_INVALID;
-        if (value) file_cache_invalidate_all();
+        if (!used)
+            return OS_ERR_INVALID;
+        if (value)
+            file_cache_invalidate_all();
         *ppos += count;
         return count;
     }
-    if (!attr || attr->clock_kind != 3) return OS_ERR_READ_ONLY;
+    if (!attr || attr->clock_kind != 3)
+        return OS_ERR_READ_ONLY;
     /* The shell's echo writes the value and trailing newline separately. */
     if (*ppos == 1 && count == 1 && buf[0] == '\n') {
         *ppos = 2;
         return 1;
     }
-    if (*ppos != 0 || (count != 1 && count != 2) || buf[0] != '1' ||
-        (count == 2 && buf[1] != '\n'))
+    if (*ppos != 0 || (count != 1 && count != 2) || buf[0] != '1' || (count == 2 && buf[1] != '\n'))
         return OS_ERR_INVALID;
     int result = cmos_write_epoch_seconds(get_time());
-    if (result == -2) return OS_ERR_INVALID;
-    if (result) return OS_ERR_IO;
+    if (result == -2)
+        return OS_ERR_INVALID;
+    if (result)
+        return OS_ERR_IO;
     *ppos += count;
     return count;
 }
@@ -362,7 +419,8 @@ static int sysfs_readdir(file_t *file, struct dirent *dirp, unsigned int count)
 {
     dentry_t *child;
     uint64_t cursor = (uint64_t)file->pos;
-    list_for_each_entry(child, &file->dentry->child_list, child_list_item) {
+    list_for_each_entry(child, &file->dentry->children, sibling_link)
+    {
         if (child->inode->ino < cursor)
             continue;
         size_t length = strlen(child->name) + 1;
@@ -393,8 +451,7 @@ static file_operations_t sysfs_attr_ops = {
     .write = sysfs_write,
 };
 
-static inode_t *sysfs_new_inode(super_block_t *sb, uint32_t mode,
-                                sysfs_attr_t *attr, size_t size)
+static inode_t *sysfs_new_inode(super_block_t *sb, uint32_t mode, sysfs_attr_t *attr, size_t size)
 {
     inode_t *inode = kmalloc(sizeof(*inode));
     if (!inode)
@@ -442,9 +499,8 @@ struct super_operations sysfs_super_ops = {
 
 /* Called with namespace_lock held for writing. The returned dentry keeps its
  * registration reference, and also keeps the sysfs mount busy. */
-static dentry_t *sysfs_add_locked(dentry_t *parent, const char *name,
-                                  uint32_t mode, sysfs_attr_t *attr,
-                                  size_t size)
+static dentry_t *sysfs_add_locked(dentry_t *parent, const char *name, uint32_t mode,
+                                  sysfs_attr_t *attr, size_t size)
 {
     inode_t *inode = sysfs_new_inode(sysfs_sb, mode, attr, size);
     if (!inode) {
@@ -466,8 +522,7 @@ static dentry_t *sysfs_add_dir_locked(dentry_t *parent, const char *name)
     return sysfs_add_locked(parent, name, S_IFDIR | 0555, NULL, 0);
 }
 
-static dentry_t *sysfs_add_text_locked(dentry_t *parent, const char *name,
-                                       const char *text)
+static dentry_t *sysfs_add_text_locked(dentry_t *parent, const char *name, const char *text)
 {
     size_t length = strlen(text);
     if (length >= sizeof(((sysfs_attr_t *)0)->text))
@@ -502,25 +557,22 @@ static dentry_t *sysfs_add_cpu_timer_locked(dentry_t *parent, uint8_t cpu_id)
     return sysfs_add_locked(parent, "timer", S_IFREG | 0444, attr, 512);
 }
 
-static dentry_t *sysfs_add_file_cache_locked(dentry_t *parent,
-                                            const char *name,
-                                            uint8_t kind)
+static dentry_t *sysfs_add_file_cache_locked(dentry_t *parent, const char *name, uint8_t kind)
 {
     sysfs_attr_t *attr = kmalloc(sizeof(*attr));
     if (!attr)
         return NULL;
     memset(attr, 0, sizeof(*attr));
     attr->file_cache_kind = kind;
-    return sysfs_add_locked(parent, name,
-                            S_IFREG | (kind == 1 || kind == 2 ? 0644 : 0444),
-                            attr, 32);
+    return sysfs_add_locked(parent, name, S_IFREG | (kind == 1 || kind == 2 ? 0644 : 0444), attr,
+                            32);
 }
 
-static dentry_t *sysfs_add_block_cache_locked(dentry_t *parent,
-                                             const char *name, uint8_t kind)
+static dentry_t *sysfs_add_block_cache_locked(dentry_t *parent, const char *name, uint8_t kind)
 {
     sysfs_attr_t *attr = kmalloc(sizeof(*attr));
-    if (!attr) return NULL;
+    if (!attr)
+        return NULL;
     memset(attr, 0, sizeof(*attr));
     attr->block_cache_kind = kind;
     return sysfs_add_locked(parent, name, S_IFREG | 0444, attr, 32);
@@ -535,33 +587,31 @@ static dentry_t *sysfs_add_cpu_irq_locked(dentry_t *parent, uint8_t cpu_id)
     attr->cpu_irq_stats = 1;
     attr->cpu_id = cpu_id;
     /* Dynamic snapshot: reads end at the current text length. */
-    return sysfs_add_locked(parent, "interrupts", S_IFREG | 0444,
-                            attr, 768);
+    return sysfs_add_locked(parent, "interrupts", S_IFREG | 0444, attr, 768);
 }
 
 static dentry_t *sysfs_add_memory_free_locked(dentry_t *parent)
 {
     sysfs_attr_t *attr = kmalloc(sizeof(*attr));
-    if (!attr) return NULL;
+    if (!attr)
+        return NULL;
     memset(attr, 0, sizeof(*attr));
     attr->memory_free = 1;
     /* Dynamic attributes have no stable fstat size; read computes EOF. */
     return sysfs_add_locked(parent, "free_bytes", S_IFREG | 0444, attr, 0);
 }
 
-static dentry_t *sysfs_add_clock_locked(dentry_t *parent, const char *name,
-                                       uint8_t kind)
+static dentry_t *sysfs_add_clock_locked(dentry_t *parent, const char *name, uint8_t kind)
 {
     sysfs_attr_t *attr = kmalloc(sizeof(*attr));
-    if (!attr) return NULL;
+    if (!attr)
+        return NULL;
     memset(attr, 0, sizeof(*attr));
     attr->clock_kind = kind;
-    return sysfs_add_locked(parent, name,
-                            S_IFREG | (kind == 3 ? 0200 : 0444), attr, 0);
+    return sysfs_add_locked(parent, name, S_IFREG | (kind == 3 ? 0200 : 0444), attr, 0);
 }
 
-static void sysfs_cpu_identity(char vendor[16], char brand[52],
-                               uint32_t *family, uint32_t *model,
+static void sysfs_cpu_identity(char vendor[16], char brand[52], uint32_t *family, uint32_t *model,
                                uint32_t *stepping)
 {
     uint64_t a, b, c, d;
@@ -575,25 +625,27 @@ static void sysfs_cpu_identity(char vendor[16], char brand[52],
     uint32_t signature = (uint32_t)a;
     uint32_t base_family = (signature >> 8) & 15;
     uint32_t base_model = (signature >> 4) & 15;
-    *family = base_family == 15 ? base_family + ((signature >> 20) & 255)
-                                 : base_family;
-    *model = base_family == 6 || base_family == 15
-           ? base_model + (((signature >> 16) & 15) << 4) : base_model;
+    *family = base_family == 15 ? base_family + ((signature >> 20) & 255) : base_family;
+    *model = base_family == 6 || base_family == 15 ? base_model + (((signature >> 16) & 15) << 4)
+                                                   : base_model;
     *stepping = signature & 15;
     brand[0] = 0;
     cpuid(0x80000000, &a, &b, &c, &d);
-    if ((uint32_t)a < 0x80000004) return;
+    if ((uint32_t)a < 0x80000004)
+        return;
     for (uint32_t leaf = 0x80000002; leaf <= 0x80000004; leaf++) {
         cpuid(leaf, &a, &b, &c, &d);
-        uint32_t words[4] = {(uint32_t)a, (uint32_t)b,
-                             (uint32_t)c, (uint32_t)d};
+        uint32_t words[4] = {(uint32_t)a, (uint32_t)b, (uint32_t)c, (uint32_t)d};
         memcpy(brand + (leaf - 0x80000002) * 16, words, 16);
     }
     brand[48] = 0;
     unsigned start = 0, end = 0;
-    while (end < 48 && brand[end]) end++;
-    while (start < end && brand[start] == ' ') start++;
-    while (end > start && brand[end - 1] == ' ') end--;
+    while (end < 48 && brand[end])
+        end++;
+    while (start < end && brand[start] == ' ')
+        start++;
+    while (end > start && brand[end - 1] == ' ')
+        end--;
     for (unsigned i = 0; i < end - start; i++) {
         char ch = brand[start + i];
         brand[i] = ch >= 32 && ch <= 126 ? ch : '?';
@@ -604,15 +656,14 @@ static void sysfs_cpu_identity(char vendor[16], char brand[52],
 static dentry_t *sysfs_find_child_locked(dentry_t *parent, const char *name)
 {
     dentry_t *child;
-    list_for_each_entry(child, &parent->child_list, child_list_item)
-        if (strcmp(child->name, name) == 0)
-            return child;
+    list_for_each_entry(child, &parent->children,
+                        sibling_link) if (strcmp(child->name, name) == 0) return child;
     return NULL;
 }
 
 static void sysfs_remove_node_locked(dentry_t *node)
 {
-    list_del_init(&node->child_list_item);
+    list_del_init(&node->sibling_link);
     dentry_delete(node);
     sb_put(sysfs_sb);
 }
@@ -620,8 +671,9 @@ static void sysfs_remove_node_locked(dentry_t *node)
 static void sysfs_remove_dir_locked(dentry_t *dir)
 {
     list_head_t *pos, *next;
-    list_for_each_safe(pos, next, &dir->child_list) {
-        dentry_t *child = container_of(pos, dentry_t, child_list_item);
+    list_for_each_safe(pos, next, &dir->children)
+    {
+        dentry_t *child = container_of(pos, dentry_t, sibling_link);
         sysfs_remove_node_locked(child);
     }
     sysfs_remove_node_locked(dir);
@@ -652,8 +704,7 @@ static void sysfs_hex(char text[32], uint32_t value, unsigned digits)
     text[digits + 3] = '\0';
 }
 
-static void sysfs_pci_name(char name[8], uint8_t bus, uint8_t slot,
-                            uint8_t function)
+static void sysfs_pci_name(char name[8], uint8_t bus, uint8_t slot, uint8_t function)
 {
     static const char hex[] = "0123456789abcdef";
     name[0] = hex[bus >> 4];
@@ -681,8 +732,7 @@ int sysfs_populate_boot_info(void)
     dentry_t *usb = sysfs_add_dir_locked(sysfs_sb->root, "usb");
     dentry_t *file_cache = sysfs_add_dir_locked(sysfs_sb->root, "file_cache");
     dentry_t *block_cache = sysfs_add_dir_locked(sysfs_sb->root, "block_cache");
-    (void)sysfs_add_text_locked(sysfs_sb->root, "build",
-                                __DATE__ " " __TIME__ "\n");
+    (void)sysfs_add_text_locked(sysfs_sb->root, "build", __DATE__ " " __TIME__ "\n");
     int result = -1;
     if (!cpu || !memory || !clock || !block || !pci || !usb || !block_cache)
         goto out;
@@ -703,8 +753,7 @@ int sysfs_populate_boot_info(void)
         !sysfs_add_clock_locked(clock, "rtc_seconds", 2) ||
         !sysfs_add_clock_locked(clock, "rtc_sync", 3))
         goto out;
-    if (!file_cache ||
-        !sysfs_add_file_cache_locked(file_cache, "limit_bytes", 1) ||
+    if (!file_cache || !sysfs_add_file_cache_locked(file_cache, "limit_bytes", 1) ||
         !sysfs_add_file_cache_locked(file_cache, "single_file_limit_bytes", 2) ||
         !sysfs_add_file_cache_locked(file_cache, "bytes", 3) ||
         !sysfs_add_file_cache_locked(file_cache, "files", 4) ||
@@ -729,21 +778,27 @@ int sysfs_populate_boot_info(void)
     uint32_t family, model, stepping;
     sysfs_cpu_identity(vendor, brand, &family, &model, &stepping);
     sprintf(line, "%s\n", sizeof(line), vendor);
-    if (!sysfs_add_text_locked(cpu, "vendor", line)) goto out;
+    if (!sysfs_add_text_locked(cpu, "vendor", line))
+        goto out;
     if (brand[0]) {
         sprintf(line, "%s\n", sizeof(line), brand);
-        if (!sysfs_add_text_locked(cpu, "model_name", line)) goto out;
+        if (!sysfs_add_text_locked(cpu, "model_name", line))
+            goto out;
     }
     sysfs_decimal(number, family);
-    if (!sysfs_add_text_locked(cpu, "family", number)) goto out;
+    if (!sysfs_add_text_locked(cpu, "family", number))
+        goto out;
     sysfs_decimal(number, model);
-    if (!sysfs_add_text_locked(cpu, "model", number)) goto out;
+    if (!sysfs_add_text_locked(cpu, "model", number))
+        goto out;
     sysfs_decimal(number, stepping);
-    if (!sysfs_add_text_locked(cpu, "stepping", number)) goto out;
+    if (!sysfs_add_text_locked(cpu, "stepping", number))
+        goto out;
     uint64_t a, b, c, d;
     cpuid(1, &a, &b, &c, &d);
     sysfs_decimal(number, !!(c & (1ULL << 30)));
-    if (!sysfs_add_text_locked(cpu, "rdrand", number)) goto out;
+    if (!sysfs_add_text_locked(cpu, "rdrand", number))
+        goto out;
     cpuid(0, &a, &b, &c, &d);
     if (a >= 7) {
         cpuid(7, &a, &b, &c, &d);
@@ -751,7 +806,8 @@ int sysfs_populate_boot_info(void)
     } else {
         sysfs_decimal(number, 0);
     }
-    if (!sysfs_add_text_locked(cpu, "rdseed", number)) goto out;
+    if (!sysfs_add_text_locked(cpu, "rdseed", number))
+        goto out;
     for (uint32_t i = 0; i < cpus->total_num; i++) {
         sysfs_decimal(number, i);
         number[strlen(number) - 1] = '\0';
@@ -760,13 +816,15 @@ int sysfs_populate_boot_info(void)
             !sysfs_add_cpu_timer_locked(cpu_dir, i))
             goto out;
         sysfs_decimal(number, cpus->physic_apic_id[i]);
-        if (!sysfs_add_text_locked(cpu_dir, "apic_id", number)) goto out;
+        if (!sysfs_add_text_locked(cpu_dir, "apic_id", number))
+            goto out;
     }
     sysfs_decimal(number, mm.boot_usable_pages * 4096);
     if (!sysfs_add_text_locked(memory, "boot_usable_bytes", number))
         goto out;
     if (!sysfs_add_text_locked(memory, "total_bytes", number) ||
-        !sysfs_add_memory_free_locked(memory)) goto out;
+        !sysfs_add_memory_free_locked(memory))
+        goto out;
     result = 0;
 out:
     write_unlock(&vfs_mgr.namespace_lock);
@@ -795,12 +853,9 @@ int sysfs_block_register_locked(block_device_t *dev)
     if (!sysfs_add_text_locked(dir, "blocks", number))
         goto rollback;
     if (dev->type == BLOCK_DISK && dev->bus != BLOCK_BUS_UNKNOWN) {
-        if (!sysfs_add_text_locked(dir, "bus",
-                                   dev->bus == BLOCK_BUS_AHCI ? "ahci\n" :
-                                   "usb\n"))
+        if (!sysfs_add_text_locked(dir, "bus", dev->bus == BLOCK_BUS_AHCI ? "ahci\n" : "usb\n"))
             goto rollback;
-        sysfs_pci_name(controller, dev->pci_address >> 16,
-                       (dev->pci_address >> 11) & 31,
+        sysfs_pci_name(controller, dev->pci_address >> 16, (dev->pci_address >> 11) & 31,
                        (dev->pci_address >> 8) & 7);
         controller[7] = '\n';
         controller[8] = 0;
@@ -826,18 +881,22 @@ int sysfs_block_register_locked(block_device_t *dev)
         if (dev->serial[0]) {
             char serial[sizeof(dev->serial) + 2];
             sprintf(serial, "%s\n", sizeof(serial), dev->serial);
-            if (!sysfs_add_text_locked(dir, "serial", serial)) goto rollback;
+            if (!sysfs_add_text_locked(dir, "serial", serial))
+                goto rollback;
         }
         if (dev->firmware[0]) {
             char firmware[sizeof(dev->firmware) + 2];
             sprintf(firmware, "%s\n", sizeof(firmware), dev->firmware);
-            if (!sysfs_add_text_locked(dir, "firmware", firmware)) goto rollback;
+            if (!sysfs_add_text_locked(dir, "firmware", firmware))
+                goto rollback;
         }
         if (dev->bus == BLOCK_BUS_USB) {
             sysfs_hex(number, dev->vendor_id, 4);
-            if (!sysfs_add_text_locked(dir, "vendor_id", number)) goto rollback;
+            if (!sysfs_add_text_locked(dir, "vendor_id", number))
+                goto rollback;
             sysfs_hex(number, dev->product_id, 4);
-            if (!sysfs_add_text_locked(dir, "product_id", number)) goto rollback;
+            if (!sysfs_add_text_locked(dir, "product_id", number))
+                goto rollback;
             if (dev->usb_speed_kbps) {
                 sysfs_decimal(number, dev->usb_speed_kbps);
                 if (!sysfs_add_text_locked(dir, "speed_kbps", number))
@@ -848,19 +907,22 @@ int sysfs_block_register_locked(block_device_t *dev)
     if (!sysfs_add_state_locked(dir, dev))
         goto rollback;
     if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_USB) {
-        if (!sysfs_usb_disks_dir ||
-            sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name)) {
+        if (!sysfs_usb_disks_dir || sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name)) {
             error = !sysfs_usb_disks_dir ? OS_ERR_UNAVAILABLE : OS_ERR_EXISTS;
             goto rollback;
         }
         dentry_t *usb = sysfs_add_dir_locked(sysfs_usb_disks_dir, dev->name);
-        if (!usb) goto rollback;
+        if (!usb)
+            goto rollback;
         sysfs_hex(number, dev->vendor_id, 4);
-        if (!sysfs_add_text_locked(usb, "vendor_id", number)) goto usb_rollback;
+        if (!sysfs_add_text_locked(usb, "vendor_id", number))
+            goto usb_rollback;
         sysfs_hex(number, dev->product_id, 4);
-        if (!sysfs_add_text_locked(usb, "product_id", number)) goto usb_rollback;
+        if (!sysfs_add_text_locked(usb, "product_id", number))
+            goto usb_rollback;
         sysfs_decimal(number, dev->usb_speed_kbps);
-        if (!sysfs_add_text_locked(usb, "speed_kbps", number)) goto usb_rollback;
+        if (!sysfs_add_text_locked(usb, "speed_kbps", number))
+            goto usb_rollback;
         if (!sysfs_add_text_locked(usb, "type", "storage\n"))
             goto usb_rollback;
         if (!sysfs_add_text_locked(usb, "controller", controller))
@@ -871,8 +933,7 @@ int sysfs_block_register_locked(block_device_t *dev)
     }
     return 0;
 usb_rollback:
-    sysfs_remove_dir_locked(sysfs_find_child_locked(sysfs_usb_disks_dir,
-                                                   dev->name));
+    sysfs_remove_dir_locked(sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name));
 rollback:
     sysfs_remove_dir_locked(dir);
     return error;
@@ -885,20 +946,18 @@ int sysfs_block_unregister_locked(block_device_t *dev)
     dentry_t *dir = sysfs_find_child_locked(sysfs_block_dir, dev->name);
     if (!dir)
         return -1;
-    if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_USB &&
-        sysfs_usb_disks_dir) {
-        dentry_t *usb = sysfs_find_child_locked(sysfs_usb_disks_dir,
-                                               dev->name);
-        if (usb) sysfs_remove_dir_locked(usb);
+    if (dev->type == BLOCK_DISK && dev->bus == BLOCK_BUS_USB && sysfs_usb_disks_dir) {
+        dentry_t *usb = sysfs_find_child_locked(sysfs_usb_disks_dir, dev->name);
+        if (usb)
+            sysfs_remove_dir_locked(usb);
     }
     sysfs_remove_dir_locked(dir);
     return 0;
 }
 
-int sysfs_pci_register(uint8_t bus, uint8_t slot, uint8_t function,
-                       uint16_t vendor, uint16_t device, uint32_t class_code,
-                       uint8_t revision, uint16_t subsystem_vendor,
-                       uint16_t subsystem_device, bool has_subsystem)
+int sysfs_pci_register(uint8_t bus, uint8_t slot, uint8_t function, uint16_t vendor,
+                       uint16_t device, uint32_t class_code, uint8_t revision,
+                       uint16_t subsystem_vendor, uint16_t subsystem_device, bool has_subsystem)
 {
     if (!sysfs_pci_dir || slot >= 32 || function >= 8)
         return -1;
@@ -933,17 +992,25 @@ int sysfs_pci_register(uint8_t bus, uint8_t slot, uint8_t function,
         if (!sysfs_add_text_locked(dir, "subsystem_device", value))
             goto rollback;
     }
-    if ((class_code >> 16) == 0x0c &&
-        ((class_code >> 8) & 0xff) == 0x03 &&
+    if ((class_code >> 16) == 0x0c && ((class_code >> 8) & 0xff) == 0x03 &&
         sysfs_usb_controllers_dir) {
         dentry_t *usb = sysfs_add_dir_locked(sysfs_usb_controllers_dir, name);
-        if (!usb) goto rollback;
+        if (!usb)
+            goto rollback;
         const char *interface = "unknown\n";
         switch (class_code & 0xff) {
-        case 0x00: interface = "uhci\n"; break;
-        case 0x10: interface = "ohci\n"; break;
-        case 0x20: interface = "ehci\n"; break;
-        case 0x30: interface = "xhci\n"; break;
+            case 0x00:
+                interface = "uhci\n";
+                break;
+            case 0x10:
+                interface = "ohci\n";
+                break;
+            case 0x20:
+                interface = "ehci\n";
+                break;
+            case 0x30:
+                interface = "xhci\n";
+                break;
         }
         if (!sysfs_add_text_locked(usb, "interface", interface)) {
             sysfs_remove_dir_locked(usb);

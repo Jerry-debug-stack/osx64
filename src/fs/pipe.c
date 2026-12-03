@@ -23,13 +23,15 @@ void fifo_inode_cleanup(inode_t *inode)
     }
 }
 
-static int pipe_delete(struct inode *dir){
+static int pipe_delete(struct inode *dir)
+{
     if (dir->private_data)
         kfree(dir->private_data);
     return 0;
 }
 
-static pipe_t *new_pipe(bool named){
+static pipe_t *new_pipe(bool named)
+{
     pipe_t *new = kmalloc(sizeof(pipe_t));
     if (!new)
         return NULL;
@@ -50,8 +52,7 @@ static pipe_t *pipe_state(inode_t *inode)
 {
     if (!inode)
         return NULL;
-    return inode->fifo_data ? (pipe_t *)inode->fifo_data :
-                              (pipe_t *)inode->private_data;
+    return inode->fifo_data ? (pipe_t *)inode->fifo_data : (pipe_t *)inode->private_data;
 }
 
 ssize_t pipe_read(struct file *file, char *buf, size_t len, UNUSED int64_t *ppos)
@@ -130,15 +131,13 @@ ssize_t pipe_write(struct file *file, const char __user *buf, size_t len, UNUSED
                 newly_written = 0;
                 if (__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_NONBLOCK) {
                     spin_unlock(&pipe->lock);
-                    result = (count + copied) ? (int)(count + copied) :
-                                               OS_ERR_AGAIN;
+                    result = (count + copied) ? (int)(count + copied) : OS_ERR_AGAIN;
                     goto out;
                 }
                 spin_lock(&pipe->write_wq.lock);
                 spin_unlock(&pipe->lock);
                 if (sleep_on_interruptible_locked(&pipe->write_wq)) {
-                    result = (count + copied) ? (int)(count + copied) :
-                                               OS_ERR_INTERRUPTED;
+                    result = (count + copied) ? (int)(count + copied) : OS_ERR_INTERRUPTED;
                     goto out;
                 }
                 spin_lock(&pipe->lock);
@@ -223,8 +222,7 @@ static int fifo_open(struct inode *inode, struct file *file)
         /* A writer that opens and closes before this task is scheduled must
          * still satisfy the blocking open.  Checking only writers == 0 would
          * make that reader sleep forever. */
-        while (pipe->writers == 0 && !nonblock &&
-               pipe->writer_generation == wait_generation) {
+        while (pipe->writers == 0 && !nonblock && pipe->writer_generation == wait_generation) {
             spin_lock(&pipe->open_wq.lock);
             spin_unlock(&pipe->lock);
             if (sleep_on_interruptible_locked(&pipe->open_wq)) {
@@ -248,8 +246,7 @@ static int fifo_open(struct inode *inode, struct file *file)
         pipe->writer_generation++;
         file->fifo_counted = true;
         uint32_t wait_generation = pipe->reader_generation;
-        while (pipe->readers == 0 && !nonblock &&
-               pipe->reader_generation == wait_generation) {
+        while (pipe->readers == 0 && !nonblock && pipe->reader_generation == wait_generation) {
             spin_lock(&pipe->open_wq.lock);
             spin_unlock(&pipe->lock);
             if (sleep_on_interruptible_locked(&pipe->open_wq)) {
@@ -276,31 +273,32 @@ static int fifo_open(struct inode *inode, struct file *file)
     return OS_ERR_INVALID;
 }
 
-static inode_operations_t pipe_inode_ops = {
-    .create = NULL,
-    .delete = pipe_delete,
-    .lookup = NULL,
-    .mkdir = NULL,
-    .rename = NULL,
-    .rmdir = NULL,
-    .setattr = NULL,
-    .unlink = NULL  
-};
+static inode_operations_t pipe_inode_ops = {.create = NULL,
+                                            .delete = pipe_delete,
+                                            .lookup = NULL,
+                                            .mkdir = NULL,
+                                            .rename = NULL,
+                                            .rmdir = NULL,
+                                            .setattr = NULL,
+                                            .unlink = NULL};
 
 static unsigned pipe_poll(struct file *file)
 {
     pipe_t *pipe = pipe_state(file->inode);
-    if (!pipe) return OS_POLLERR;
+    if (!pipe)
+        return OS_POLLERR;
     unsigned ready = 0;
     int access = __atomic_load_n(&file->flags, __ATOMIC_ACQUIRE) & O_ACCMODE;
     spin_lock(&pipe->lock);
     if (access != O_WRONLY) {
         if (pipe->buf_head != pipe->buf_tail || !pipe->writers)
             ready |= OS_POLLIN;
-        if (!pipe->writers) ready |= OS_POLLHUP;
+        if (!pipe->writers)
+            ready |= OS_POLLHUP;
     }
     if (access != O_RDONLY) {
-        if (!pipe->readers) ready |= OS_POLLERR;
+        if (!pipe->readers)
+            ready |= OS_POLLERR;
         else if ((pipe->buf_head + 1) % PIPE_BUFSIZE != pipe->buf_tail)
             ready |= OS_POLLOUT;
     }
@@ -308,34 +306,30 @@ static unsigned pipe_poll(struct file *file)
     return ready;
 }
 
-static file_operations_t pipe_file_ops = {
-    .fsync = NULL,
-    .open = NULL,
-    .read = pipe_read,
-    .readdir = NULL,
-    .release = pipe_release,
-    .poll = pipe_poll,
-    .write = pipe_write
-};
+static file_operations_t pipe_file_ops = {.fsync = NULL,
+                                          .open = NULL,
+                                          .read = pipe_read,
+                                          .readdir = NULL,
+                                          .release = pipe_release,
+                                          .poll = pipe_poll,
+                                          .write = pipe_write};
 
-file_operations_t fifo_file_ops = {
-    .fsync = NULL,
-    .open = fifo_open,
-    .read = pipe_read,
-    .readdir = NULL,
-    .release = pipe_release,
-    .poll = pipe_poll,
-    .write = pipe_write
-};
+file_operations_t fifo_file_ops = {.fsync = NULL,
+                                   .open = fifo_open,
+                                   .read = pipe_read,
+                                   .readdir = NULL,
+                                   .release = pipe_release,
+                                   .poll = pipe_poll,
+                                   .write = pipe_write};
 
-
-static inode_t *pipe_new_inode(pipe_t *pipe){
+static inode_t *pipe_new_inode(pipe_t *pipe)
+{
     if (!pipe)
         return NULL;
     inode_t *new = kmalloc(sizeof(inode_t));
     if (!new)
         return NULL;
-    
+
     new->ino = 0;
     new->data_cache = NULL;
     new->size = 0;
@@ -350,17 +344,17 @@ static inode_t *pipe_new_inode(pipe_t *pipe){
 
     mutex_init(&new->i_data_lock);
     rwlock_init(&new->i_meta_lock);
-    
-    atomic_set(&new->refcount,2);
-    atomic_set(&new->link_count,1);
+
+    atomic_set(&new->refcount, 2);
+    atomic_set(&new->link_count, 1);
     INIT_LIST_HEAD(&new->lru_node);
     return new;
 }
 
-int sys_pipe(int pipe_buf[2]){
+int sys_pipe(int pipe_buf[2])
+{
     pcb_t *current = get_current();
-    if (!user_buffer_accessible(current->cr3, pipe_buf,
-                                2 * sizeof(*pipe_buf), true))
+    if (!user_buffer_accessible(current->cr3, pipe_buf, 2 * sizeof(*pipe_buf), true))
         return OS_ERR_BAD_ADDRESS;
     int a = fd_alloc(current);
     if (a < 0)
@@ -388,7 +382,7 @@ int sys_pipe(int pipe_buf[2]){
     mutex_init(&file1->lock);
     file1->pos = 0;
     file1->private_data = NULL;
-    atomic_set(&file1->refcount,1);
+    atomic_set(&file1->refcount, 1);
     file_t *file2 = kmalloc(sizeof(file_t));
     if (!file2)
         goto out_file1;
@@ -399,7 +393,7 @@ int sys_pipe(int pipe_buf[2]){
     mutex_init(&file2->lock);
     file2->pos = 0;
     file2->private_data = NULL;
-    atomic_set(&file2->refcount,1);
+    atomic_set(&file2->refcount, 1);
 
     file1->fifo_counted = true;
     file2->fifo_counted = true;

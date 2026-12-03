@@ -12,8 +12,7 @@ int locks_init(void);
 int flock_do(struct file *file, int operation);
 
 /* POSIX byte-range advisory lock.  user points at struct flock. */
-int fcntl_lock_do(struct file *file, int command, uintptr_t user,
-                  struct pcb *owner);
+int fcntl_lock_do(struct file *file, int command, uintptr_t user, struct pcb *owner);
 
 /* Release on final file close (flock) or any fd close (record locks). */
 void flock_release_file(struct file *file);

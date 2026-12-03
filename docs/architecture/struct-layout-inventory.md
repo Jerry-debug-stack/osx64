@@ -24,26 +24,26 @@
 | `include/fs/ext2.h:228` | `ext2_inode` | 固定布局 | 待审 |
 | `include/fs/ext2.h:272` | `ext2_dir_entry_2` | 固定布局 | 待审 |
 | `include/fs/ext2.h:286` | `ext2_dir_entry` | 固定布局 | 待审 |
-| `include/fs/fcntl.h:30` | `flock` | 内部结构 | 待审 |
-| `include/fs/fcntl.h:58` | `dirent` | 内部结构 | 待审 |
-| `include/fs/fs.h:19` | `inode` | 内部结构 | 待审 |
-| `include/fs/fs.h:57` | `dentry` | 内部结构 | 待审 |
-| `include/fs/fs.h:76` | `super_block` | 内部结构 | 待审 |
-| `include/fs/fs.h:88` | `file` | 内部结构 | 待审 |
-| `include/fs/fs.h:101` | `fd_entry` | 内部结构 | 待审 |
-| `include/fs/fs.h:114` | `k_timespec` | 内部结构 | 待审 |
-| `include/fs/fs.h:119` | `iattr` | 内部结构 | 待审 |
-| `include/fs/fs.h:134` | `super_operations` | 内部结构 | 待审 |
-| `include/fs/fs.h:145` | `inode_operations` | 内部结构 | 待审 |
-| `include/fs/fs.h:168` | `file_operations` | 内部结构 | 待审 |
-| `include/fs/fs.h:198` | `vfs_manager` | 内部结构 | 待审 |
-| `include/fs/fs.h:210` | `stat` | 内部结构 | 待审 |
-| `include/fs/pipe.h:9` | `pipe` | 内部结构 | 待审 |
+| `include/fs/fcntl.h:30` | `flock` | 用户 ABI | 已审：保留布局 |
+| `include/fs/fcntl.h:58` | `dirent` | 用户 ABI | 已审：保留布局 |
+| `include/fs/fs.h:19` | `inode` | 内部结构 | 已整理 |
+| `include/fs/fs.h:57` | `dentry` | 内部结构 | 已整理 |
+| `include/fs/fs.h:76` | `super_block` | 内部结构 | 已整理 |
+| `include/fs/fs.h:88` | `file` | 内部结构 | 已整理 |
+| `include/fs/fs.h:101` | `fd_entry` | 内部结构 | 已审：保留布局 |
+| `include/fs/fs.h:114` | `k_timespec` | 内部结构 | 已审：保留布局 |
+| `include/fs/fs.h:119` | `iattr` | 内部结构 | 已审：保留布局 |
+| `include/fs/fs.h:134` | `super_operations` | 内部结构 | 已审：保留布局 |
+| `include/fs/fs.h:145` | `inode_operations` | 内部结构 | 已审：保留布局 |
+| `include/fs/fs.h:168` | `file_operations` | 内部结构 | 已审：保留布局 |
+| `include/fs/fs.h:198` | `vfs_manager` | 内部结构 | 已整理 |
+| `include/fs/fs.h:210` | `stat` | 用户 ABI | 已审：保留布局 |
+| `include/fs/pipe.h:9` | `pipe` | 内部结构 | 已整理 |
 | `include/fs/pty.h:23` | `line_discipline` | 内部结构 | 待审 |
 | `include/fs/pty.h:41` | `pty_pair` | 内部结构 | 待审 |
-| `include/fs/ramfs.h:7` | `ramfs_node` | 内部结构 | 待审 |
-| `include/fs/ramfs.h:26` | `ramfs_dirent` | 内部结构 | 待审 |
-| `include/fs/ramfs.h:34` | `ramfs_sb_info` | 内部结构 | 待审 |
+| `include/fs/ramfs.h:7` | `ramfs_node` | 内部结构 | 已整理 |
+| `include/fs/ramfs.h:26` | `ramfs_dirent` | 内部结构 | 已整理 |
+| `include/fs/ramfs.h:34` | `ramfs_sb_info` | 内部结构 | 已整理 |
 | `include/lib/atomic.h:6` | `atomic_t` | 内部结构 | 待审 |
 | `include/lib/atomic.h:104` | `atomic_64_t` | 内部结构 | 待审 |
 | `include/lib/bitmap.h:7` | `bitmap_t` | 内部结构 | 待审 |
@@ -189,9 +189,9 @@
 | `src/fs/gpt.c:13` | `gpt_header_t` | 固定布局 | 已审：保留布局 |
 | `src/fs/gpt.c:22` | `gpt_entry_prefix_t` | 固定布局 | 已审：保留布局 |
 | `src/fs/gpt.c:27` | `gpt_part_desc_t` | 内部结构 | 已审：保留布局 |
-| `src/fs/locks.c:16` | `flock_entry` | 内部结构 | 待审 |
-| `src/fs/locks.c:23` | `posix_lock` | 内部结构 | 待审 |
-| `src/fs/sysfs.c:18` | `sysfs_attr` | 内部结构 | 待审 |
+| `src/fs/locks.c:16` | `flock_entry` | 内部结构 | 已审：保留布局 |
+| `src/fs/locks.c:23` | `posix_lock` | 内部结构 | 已审：保留布局 |
+| `src/fs/sysfs.c:18` | `sysfs_attr` | 内部结构 | 已审：保留布局 |
 | `src/lib/klog.c:22` | `klog_record_t` | 内部结构 | 待审 |
 | `src/lib/klog.c:32` | `klog_reader_t` | 内部结构 | 待审 |
 | `src/lib/lock.c:97` | `wait_queue_entry` | 内部结构 | 待审 |
@@ -247,12 +247,12 @@
 | `usr/gzip/gzip.c:12` | `gzip_input` | 内部结构 | 待审 |
 | `usr/gzip/gzip.c:18` | `gzip_output` | 内部结构 | 待审 |
 | `usr/include/dirent_iter.h:9` | `dirent_iter` | 用户接口 | 待审 |
-| `usr/include/sysapi.h:15` | `dirent` | 用户接口 | 待审 |
+| `usr/include/sysapi.h:15` | `dirent` | 用户 ABI | 已审：保留布局 |
 | `usr/include/sysapi.h:22` | `utimespec` | 用户 ABI | 已审：保留布局 |
 | `usr/include/sysapi.h:27` | `os_timespec` | 用户 ABI | 已审：保留布局 |
 | `usr/include/sysapi.h:32` | `os_itimerspec` | 用户 ABI | 已审：保留布局 |
 | `usr/include/sysapi.h:37` | `os_itimerval` | 用户 ABI | 已审：保留布局 |
-| `usr/include/sysapi.h:44` | `stat` | 用户接口 | 待审 |
+| `usr/include/sysapi.h:44` | `stat` | 用户 ABI | 已审：保留布局 |
 | `usr/include/uext2.h:119` | `ext2_super_block` | 固定布局 | 待审 |
 | `usr/include/uext2.h:182` | `ext2_group_desc` | 固定布局 | 待审 |
 | `usr/include/uext2.h:197` | `ext2_inode` | 固定布局 | 待审 |

@@ -23,20 +23,18 @@ static int devfs_rename(UNUSED struct inode *old_dir, UNUSED struct dentry *old_
 static int devfs_setattr(UNUSED struct inode *inode, UNUSED struct iattr *attr);
 static int devfs_delete(UNUSED struct inode *inode);
 
-static int devfs_root_open(UNUSED inode_t *inode,UNUSED file_t *file);
+static int devfs_root_open(UNUSED inode_t *inode, UNUSED file_t *file);
 static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned int count);
 
 // 根 inode 的 inode_operations
-struct inode_operations devfs_root_iops = {
-    .lookup = devfs_lookup,
-    .create = devfs_create,
-    .unlink = devfs_unlink,
-    .mkdir  = devfs_mkdir,
-    .rmdir  = devfs_rmdir,
-    .rename = devfs_rename,
-    .setattr = devfs_setattr,
-    .delete = devfs_delete
-};
+struct inode_operations devfs_root_iops = {.lookup = devfs_lookup,
+                                           .create = devfs_create,
+                                           .unlink = devfs_unlink,
+                                           .mkdir = devfs_mkdir,
+                                           .rmdir = devfs_rmdir,
+                                           .rename = devfs_rename,
+                                           .setattr = devfs_setattr,
+                                           .delete = devfs_delete};
 
 /* Block nodes release their device only when the final inode reference ends. */
 struct inode_operations devfs_block_iops = {
@@ -50,14 +48,12 @@ struct inode_operations devfs_block_iops = {
     .delete = block_devfs_inode_delete,
 };
 
-struct file_operations devfs_root_file_ops = {
-    .open = devfs_root_open,
-    .readdir = devfs_root_readdir,
-    .read = NULL,
-    .write = NULL,
-    .fsync = NULL,
-    .release = NULL
-};
+struct file_operations devfs_root_file_ops = {.open = devfs_root_open,
+                                              .readdir = devfs_root_readdir,
+                                              .read = NULL,
+                                              .write = NULL,
+                                              .fsync = NULL,
+                                              .release = NULL};
 
 // 超级块操作
 static inode_t *devfs_read_root_inode(struct super_block *sb, int *error)
@@ -70,26 +66,27 @@ static inode_t *devfs_read_root_inode(struct super_block *sb, int *error)
     sb->private_data = NULL;
     // 创建根目录 inode
     inode_t *inode = (inode_t *)kmalloc(sizeof(inode_t));
-    if (!inode) return NULL;
+    if (!inode)
+        return NULL;
     memset(inode, 0, sizeof(inode_t));
     inode->data_cache = NULL;
     inode->ino = 1;
-    inode->mode = S_IFDIR | 0555;  // 只读目录
+    inode->mode = S_IFDIR | 0555; // 只读目录
     inode->sb = sb;
     atomic_set(&inode->refcount, 1);
-    atomic_set(&inode->link_count,1);
+    atomic_set(&inode->link_count, 1);
     inode->inode_ops = &devfs_root_iops;
-    inode->default_file_ops = &devfs_root_file_ops;  // 目录没有文件操作
+    inode->default_file_ops = &devfs_root_file_ops; // 目录没有文件操作
     rwlock_init(&inode->i_meta_lock);
     mutex_init(&inode->i_data_lock);
     INIT_LIST_HEAD(&inode->lru_node);
-    devfs_sb = sb;  // 保存全局引用
+    devfs_sb = sb; // 保存全局引用
     return inode;
 }
 
 static int devfs_write_super(UNUSED struct super_block *sb)
 {
-    return 0;  // 无写回
+    return 0; // 无写回
 }
 
 static int devfs_sync_fs(UNUSED struct super_block *sb)
@@ -152,11 +149,13 @@ static int devfs_delete(UNUSED struct inode *inode)
     return 0;
 }
 
-static int devfs_root_open(UNUSED inode_t *inode,UNUSED file_t *file) {
+static int devfs_root_open(UNUSED inode_t *inode, UNUSED file_t *file)
+{
     return 0;
 }
 
-static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned int count){
+static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned int count)
+{
     dentry_t *dentry = file->dentry;
     uint64_t cursor = (uint64_t)file->pos;
 
@@ -164,16 +163,16 @@ static int devfs_root_readdir(struct file *file, struct dirent *dirp, unsigned i
     struct dirent *ud = (void *)buf;
 
     dentry_t *child;
-    list_for_each_entry(child,&dentry->child_list,child_list_item){
-        if (child->inode->ino >= cursor){
+    list_for_each_entry(child, &dentry->children, sibling_link)
+    {
+        if (child->inode->ino >= cursor) {
             ud->d_ino = child->inode->ino;
             ud->d_type = (child->flags & DENTRY_CHARACTER_DEV) ? DT_CHR : DT_BLK;
             size_t namelen = strlen(child->name) + 1;
-            if (namelen > sizeof(buf) - sizeof(*ud) ||
-                sizeof(*ud) + namelen > count)
+            if (namelen > sizeof(buf) - sizeof(*ud) || sizeof(*ud) + namelen > count)
                 return OS_ERR_INVALID;
             ud->d_reclen = (uint16_t)(sizeof(*ud) + namelen);
-            memcpy(ud->d_name,child->name,namelen);
+            memcpy(ud->d_name, child->name, namelen);
             memcpy(dirp, ud, ud->d_reclen);
             file->pos = child->inode->ino + 1;
             return ud->d_reclen;
