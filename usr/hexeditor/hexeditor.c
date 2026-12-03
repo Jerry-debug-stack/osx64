@@ -12,18 +12,20 @@
 #define BUF_SIZE 256
 
 // 全局状态
-static char filename[256];          // 当前文件名
-static int fd = -1;                  // 文件描述符
+static char filename[256];             // 当前文件名
+static int fd = -1;                    // 文件描述符
 static unsigned char buffer[BUF_SIZE]; // 当前窗口数据
 static off_t current_offset;           // 当前窗口起始字节偏移
-static size_t valid_bytes;            // 当前窗口中实际存在的字节
-static int dirty;                     // 是否已修改
+static size_t valid_bytes;             // 当前窗口中实际存在的字节
+static int dirty;                      // 是否已修改
 
 // 读取一行用户输入（动态分配，调用者需free）
-static char *read_line(void) {
+static char *read_line(void)
+{
     static input_line_reader_t reader = {.fd = 0};
     char *line = (char *)malloc(BUF_SIZE);
-    if (!line) return NULL;
+    if (!line)
+        return NULL;
     for (;;) {
         int ret = input_line_next(&reader, line, BUF_SIZE);
         if (ret == INPUT_LINE_INVALID || ret == INPUT_LINE_TTY_OVERFLOW) {
@@ -38,8 +40,10 @@ static char *read_line(void) {
 }
 
 // 将当前缓冲区内容写回文件
-static int save_current(void) {
-    if (!dirty) return 0;
+static int save_current(void)
+{
+    if (!dirty)
+        return 0;
 
     // 定位到窗口起始位置
     if (lseek(fd, current_offset, SEEK_SET) < 0) {
@@ -49,8 +53,7 @@ static int save_current(void) {
 
     ssize_t written = u_write_all(fd, (const char *)buffer, valid_bytes);
     if (written != (ssize_t)valid_bytes) {
-        printf("Write error: only %ld of %lu bytes written\n",
-               written, (unsigned long)valid_bytes);
+        printf("Write error: only %ld of %lu bytes written\n", written, (unsigned long)valid_bytes);
         return -1;
     }
 
@@ -60,13 +63,15 @@ static int save_current(void) {
 }
 
 // 跳转到指定偏移，重新加载窗口
-static int jump_to(off_t offset) {
+static int jump_to(off_t offset)
+{
     if (offset < 0 || offset > INT64_MAX - BUF_SIZE) {
         printf("Offset outside supported range\n");
         return -1;
     }
     // 如果当前窗口已修改，先保存
-    if (dirty && save_current()) return -1;
+    if (dirty && save_current())
+        return -1;
 
     // 定位并读取新数据
     unsigned char next[BUF_SIZE];
@@ -94,25 +99,26 @@ static int jump_to(off_t offset) {
 }
 
 // 修改窗口内的一个字节
-static void change_byte(off_t addr, uint8_t val) {
+static void change_byte(off_t addr, uint8_t val)
+{
     if (addr < current_offset || addr - current_offset >= BUF_SIZE) {
-        printf("Address 0x%lx is outside current window [0x%lx, 0x%lx)\n",
-               (uint64_t)addr, (uint64_t)current_offset,
-               (uint64_t)(current_offset + BUF_SIZE));
+        printf("Address 0x%lx is outside current window [0x%lx, 0x%lx)\n", (uint64_t)addr,
+               (uint64_t)current_offset, (uint64_t)(current_offset + BUF_SIZE));
         return;
     }
 
     int idx = addr - current_offset;
     buffer[idx] = val;
-    if ((size_t)idx >= valid_bytes) valid_bytes = (size_t)idx + 1;
+    if ((size_t)idx >= valid_bytes)
+        valid_bytes = (size_t)idx + 1;
     dirty = 1;
     printf("Byte at 0x%lx set to 0x%x\n", (uint64_t)addr, val);
 }
 
 // 打印当前窗口（十六进制与ASCII）
-static void print_window(void) {
-    printf("\nOffset: 0x%lx  (dirty: %s)\n", (uint64_t)current_offset,
-           dirty ? "yes" : "no");
+static void print_window(void)
+{
+    printf("\nOffset: 0x%lx  (dirty: %s)\n", (uint64_t)current_offset, dirty ? "yes" : "no");
     printf("        ");
     for (int col = 0; col < 16; col++) {
         printf(" %x", col);
@@ -153,11 +159,14 @@ static void print_window(void) {
 }
 
 // 处理命令
-static void handle_command(const char *line) {
-    if (!line) return;
+static void handle_command(const char *line)
+{
+    if (!line)
+        return;
 
     // 跳过前导空白
-    while (isspace((unsigned char)*line)) line++;
+    while (isspace((unsigned char)*line))
+        line++;
     if (*line == '\0') {
         return;
     }
@@ -177,38 +186,35 @@ static void handle_command(const char *line) {
     cmd[cmd_len] = '\0';
 
     if (strcmp(cmd, "q") == 0) {
-        if (dirty && save_current()) return;
+        if (dirty && save_current())
+            return;
         close(fd);
         exit(0);
-    }
-    else if (strcmp(cmd, "w") == 0) {
+    } else if (strcmp(cmd, "w") == 0) {
         save_current();
-    }
-    else if (strcmp(cmd, "p") == 0) {
+    } else if (strcmp(cmd, "p") == 0) {
         print_window();
-    }
-    else if (strcmp(cmd, "j") == 0) {
+    } else if (strcmp(cmd, "j") == 0) {
         if (sscanf(line, "j %li", &addr) == 1) {
-            if (jump_to(addr) == 0) print_window();
+            if (jump_to(addr) == 0)
+                print_window();
         } else {
             printf("Usage: j <addr>\n");
         }
-    }
-    else if (strcmp(cmd, "c") == 0) {
-        if (sscanf(line, "c %li %i", &addr, &val) == 2 &&
-            val >= 0 && val <= 255) {
+    } else if (strcmp(cmd, "c") == 0) {
+        if (sscanf(line, "c %li %i", &addr, &val) == 2 && val >= 0 && val <= 255) {
             change_byte(addr, (uint8_t)val);
         } else {
             printf("Usage: c <addr> <val>\n");
         }
-    }
-    else {
+    } else {
         printf("Unknown command: %s\n", cmd);
     }
 }
 
-int main(char *argv[]) {
-    const char *fname = "test.bin";   // 默认文件名
+int main(char *argv[])
+{
+    const char *fname = "test.bin"; // 默认文件名
     if (argv && argv[0]) {
         fname = (const char *)argv[0];
     }

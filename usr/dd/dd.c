@@ -11,8 +11,8 @@
  * instead count logical blocks, whose size comes from fstat().
  * 返回 0 成功，-1 失败。
  */
-static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
-                      size_t len, char *scratch) {
+static int read_bytes(int fd, size_t block_size, off_t offset, void *buf, size_t len, char *scratch)
+{
     char *ptr = (char *)buf;
     size_t remaining = len;
     off_t cur_off = offset;
@@ -26,9 +26,9 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
             if (!sector_off && remaining >= block_size) {
                 size_t blocks = remaining / block_size;
                 size_t limit = BLOCK_BATCH_BYTES / block_size;
-                if (blocks > limit) blocks = limit;
-                if (lseek(fd, sector, SEEK_SET) < 0 ||
-                    read(fd, ptr, blocks) != (ssize_t)blocks) {
+                if (blocks > limit)
+                    blocks = limit;
+                if (lseek(fd, sector, SEEK_SET) < 0 || read(fd, ptr, blocks) != (ssize_t)blocks) {
                     dprintf(2, "dd: block-device read error\n");
                     return -1;
                 }
@@ -86,8 +86,9 @@ static int read_bytes(int fd, size_t block_size, off_t offset, void *buf,
  * 块设备的 read/write 长度和 lseek 位置以设备逻辑块为单位。
  * 返回 0 成功，-1 失败。
  */
-static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
-                       size_t len, char *scratch) {
+static int write_bytes(int fd, size_t block_size, off_t offset, void *buf, size_t len,
+                       char *scratch)
+{
     char *ptr = (char *)buf;
     size_t remaining = len;
     off_t cur_off = offset;
@@ -101,9 +102,9 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
             if (!sector_off && remaining >= block_size) {
                 size_t blocks = remaining / block_size;
                 size_t limit = BLOCK_BATCH_BYTES / block_size;
-                if (blocks > limit) blocks = limit;
-                if (lseek(fd, sector, SEEK_SET) < 0 ||
-                    write(fd, ptr, blocks) != (ssize_t)blocks) {
+                if (blocks > limit)
+                    blocks = limit;
+                if (lseek(fd, sector, SEEK_SET) < 0 || write(fd, ptr, blocks) != (ssize_t)blocks) {
                     dprintf(2, "dd: block-device write error\n");
                     return -1;
                 }
@@ -167,20 +168,21 @@ static int write_bytes(int fd, size_t block_size, off_t offset, void *buf,
     return 0;
 }
 
-#define CHUNK_SIZE (1024 * 1024)  /* 1MB 缓冲区 */
+#define CHUNK_SIZE (1024 * 1024) /* 1MB 缓冲区 */
 
-int main(char *argv[]) {
-    if (argv == NULL || argv[0] == NULL || argv[1] == NULL || argv[2] == NULL ||
-        argv[3] == NULL || argv[4] == NULL || argv[5] != NULL) {
+int main(char *argv[])
+{
+    if (argv == NULL || argv[0] == NULL || argv[1] == NULL || argv[2] == NULL || argv[3] == NULL ||
+        argv[4] == NULL || argv[5] != NULL) {
         dprintf(2, "usage: dd input output write_offset read_offset length\n");
         exit(2);
     }
 
-    char *input_file  = argv[0];
+    char *input_file = argv[0];
     char *output_file = argv[1];
     char *write_off_str = argv[2];
-    char *read_off_str  = argv[3];
-    char *len_str       = argv[4];
+    char *read_off_str = argv[3];
+    char *len_str = argv[4];
 
     off_t write_offset;
     off_t read_offset;
@@ -216,12 +218,14 @@ int main(char *argv[]) {
     struct stat st_in, st_out;
     if (fstat(infd, &st_in) < 0) {
         dprintf(2, "dd: cannot stat input\n");
-        close(infd); close(outfd);
+        close(infd);
+        close(outfd);
         exit(1);
     }
     if (fstat(outfd, &st_out) < 0) {
         dprintf(2, "dd: cannot stat output\n");
-        close(infd); close(outfd);
+        close(infd);
+        close(outfd);
         exit(1);
     }
 
@@ -232,39 +236,42 @@ int main(char *argv[]) {
     if ((in_is_blk && in_block_size != 512 && in_block_size != 4096) ||
         (out_is_blk && out_block_size != 512 && out_block_size != 4096)) {
         dprintf(2, "dd: unsupported device block size\n");
-        close(infd); close(outfd);
+        close(infd);
+        close(outfd);
         exit(1);
     }
 
     if (length < 0) {
         length = (off_t)st_in.file_size * st_in.block_size;
-        if (length < 0) {  /* 防止溢出导致的负数 */
+        if (length < 0) { /* 防止溢出导致的负数 */
             dprintf(2, "dd: output file size too large\n");
-            close(infd); close(outfd);
+            close(infd);
+            close(outfd);
             exit(1);
         }
     }
-    printf("length:%ld\n",length);
+    printf("length:%ld\n", length);
 
     if (length == 0) {
         /* 没有数据要复制，直接成功退出 */
-        close(infd); close(outfd);
+        close(infd);
+        close(outfd);
         exit(0);
     }
 
     /* 分配固定大小的缓冲区（只分配一次，循环复用） */
-    size_t scratch_size = in_block_size > out_block_size ?
-                          in_block_size : out_block_size;
+    size_t scratch_size = in_block_size > out_block_size ? in_block_size : out_block_size;
     char *buffer = (char *)malloc(CHUNK_SIZE + scratch_size);
     if (buffer == NULL) {
         dprintf(2, "dd: out of memory\n");
-        close(infd); close(outfd);
+        close(infd);
+        close(outfd);
         exit(1);
     }
 
     char *scratch = buffer + CHUNK_SIZE;
     off_t remaining = length;
-    off_t read_pos  = read_offset;
+    off_t read_pos = read_offset;
     off_t write_pos = write_offset;
 
     while (remaining > 0) {
@@ -273,19 +280,22 @@ int main(char *argv[]) {
         /* 从输入文件读取一个块 */
         if (read_bytes(infd, in_block_size, read_pos, buffer, chunk, scratch) < 0) {
             dprintf(2, "dd: read failed at byte offset %ld\n", (long long)read_pos);
-            free(buffer); close(infd); close(outfd);
+            free(buffer);
+            close(infd);
+            close(outfd);
             exit(1);
         }
 
         /* 写入输出文件 */
-        if (write_bytes(outfd, out_block_size, write_pos, buffer, chunk,
-                        scratch) < 0) {
+        if (write_bytes(outfd, out_block_size, write_pos, buffer, chunk, scratch) < 0) {
             dprintf(2, "dd: write failed at byte offset %ld\n", (long long)write_pos);
-            free(buffer); close(infd); close(outfd);
+            free(buffer);
+            close(infd);
+            close(outfd);
             exit(1);
         }
 
-        read_pos  += chunk;
+        read_pos += chunk;
         write_pos += chunk;
         remaining -= chunk;
     }
