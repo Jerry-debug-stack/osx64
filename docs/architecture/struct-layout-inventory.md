@@ -39,8 +39,8 @@
 | `include/fs/fs.h:198` | `vfs_manager` | 内部结构 | 已整理 |
 | `include/fs/fs.h:210` | `stat` | 用户 ABI | 已审：保留布局 |
 | `include/fs/pipe.h:9` | `pipe` | 内部结构 | 已整理 |
-| `include/fs/pty.h:23` | `line_discipline` | 内部结构 | 待审 |
-| `include/fs/pty.h:41` | `pty_pair` | 内部结构 | 待审 |
+| `include/fs/pty.h:23` | `line_discipline` | 内部结构 | 已整理 |
+| `include/fs/pty.h:41` | `pty_pair` | 内部结构 | 已整理 |
 | `include/fs/ramfs.h:7` | `ramfs_node` | 内部结构 | 已整理 |
 | `include/fs/ramfs.h:26` | `ramfs_dirent` | 内部结构 | 已整理 |
 | `include/fs/ramfs.h:34` | `ramfs_sb_info` | 内部结构 | 已整理 |
@@ -81,7 +81,7 @@
 | `include/machine/disk/ahci.h:395` | `ahci_device_t` | 设备相关 | 已整理 |
 | `include/machine/disk/ahci.h:413` | `ahci_manager_t` | 设备相关 | 已整理 |
 | `include/machine/disk/diskoperation.h:4` | `DiskOperation` | 设备相关 | 待审 |
-| `include/machine/keyboard.h:45` | `kbd_status_t` | 设备相关 | 待审 |
+| `include/machine/keyboard.h:45` | `kbd_status_t` | 设备相关 | 已整理 |
 | `include/machine/usb/config.h:12` | `usb_bot_interface` | 设备相关 | 已整理 |
 | `include/machine/usb/config.h:21` | `usb_hub_interface` | 设备相关 | 已整理 |
 | `include/machine/usb/config.h:29` | `usb_hub_descriptor` | 设备相关 | 已整理 |
@@ -166,10 +166,10 @@
 | `include/upoll.h:6` | `os_pollfd` | 内部结构 | 待审 |
 | `include/usocket.h:26` | `os_sockaddr_in` | 内部结构 | 待审 |
 | `include/usocket.h:33` | `os_timeval` | 内部结构 | 待审 |
-| `include/uterminal.h:40` | `termios` | 内部结构 | 待审 |
-| `include/uterminal.h:47` | `tty_size` | 内部结构 | 待审 |
+| `include/uterminal.h:40` | `termios` | 内部结构 | 已审：保留布局 |
+| `include/uterminal.h:47` | `tty_size` | 内部结构 | 已审：保留布局 |
 | `include/uwidth.h:8` | `os_width_range_t` | 内部结构 | 待审 |
-| `include/view/view.h:17` | `screen_t` | 内部结构 | 待审 |
+| `include/view/view.h:17` | `screen_t` | 内部结构 | 已整理 |
 | `src/boot_multiboot2.c:15` | `mb2_header` | 内部结构 | 待审 |
 | `src/boot_multiboot2.c:20` | `mb2_tag` | 内部结构 | 待审 |
 | `src/boot_multiboot2.c:25` | `mb2_mmap_entry` | 固定布局 | 待审 |
@@ -237,8 +237,8 @@
 | `src/net/net.c:1671` | `tcp_syn_options` | 内部结构 | 已整理 |
 | `src/net/net.c:1724` | `tcp_sack_block` | 内部结构 | 已整理 |
 | `src/task/signal.c:18` | `user_signal_frame` | 信号帧布局 | 已审：保留布局 |
-| `src/view/view.c:35` | `screen_damage_t` | 内部结构 | 待审 |
-| `src/view/view.c:52` | `font_file_t` | 内部结构 | 待审 |
+| `src/view/view.c:35` | `screen_damage_t` | 内部结构 | 已整理 |
+| `src/view/view.c:52` | `font_file_t` | 字体文件布局 | 已审：保留布局 |
 | `usr/base/locktest.c:9` | `flock_native` | 内部结构 | 待审 |
 | `usr/base/textutil.h:8` | `text_line_reader` | 内部结构 | 待审 |
 | `usr/ed/ed.c:12` | `line` | 内部结构 | 待审 |
@@ -272,8 +272,8 @@
 | `usr/include/upoll.h:6` | `os_pollfd` | 用户接口 | 待审 |
 | `usr/include/usocket.h:26` | `os_sockaddr_in` | 用户接口 | 待审 |
 | `usr/include/usocket.h:33` | `os_timeval` | 用户接口 | 待审 |
-| `usr/include/uterminal.h:40` | `termios` | 用户接口 | 待审 |
-| `usr/include/uterminal.h:47` | `tty_size` | 用户接口 | 待审 |
+| `usr/include/uterminal.h:40` | `termios` | 用户接口 | 已审：保留布局 |
+| `usr/include/uterminal.h:47` | `tty_size` | 用户接口 | 已审：保留布局 |
 | `usr/include/uwidth.h:8` | `os_width_range_t` | 用户接口 | 待审 |
 | `usr/lua/lua_os.c:16` | `file_reader_t` | 内部结构 | 待审 |
 | `usr/lua/lua_os.c:23` | `string_reader_t` | 内部结构 | 待审 |

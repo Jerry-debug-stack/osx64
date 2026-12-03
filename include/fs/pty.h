@@ -13,22 +13,24 @@ struct pcb;
 /* 0-7: display, 8: COM1. 9-31: dynamically claimed remote PTYs.
  * The cap bounds memory use even if every PTY slot has been used once. */
 #define PTY_LOCAL_COUNT 9
-#define PTY_COUNT       32
-#define PTY_BUFSIZE     4096
+#define PTY_COUNT 32
+#define PTY_BUFSIZE 4096
 #define PTY_INPUT_BUFSIZE 16384
 
-#define LINE_MAX        TTY_CANONICAL_LINE_MAX
+#define LINE_MAX TTY_CANONICAL_LINE_MAX
 #define LINE_QUEUE_SIZE 128
 
 struct line_discipline {
-    char line_buf[LINE_MAX];         // 当前编辑行
-    int line_pos;                    // 当前行长度
-    bool line_overflow;              // 超长行丢弃至下一个换行
-    bool raw_overflow;               // raw input was lost; report before data
-    bool queue_overflow;             // completed lines were lost
-    bool literal_next;               // VLNEXT: quote the next byte
+    /* Current canonical edit and overflow state. */
+    char line_buf[LINE_MAX]; // 当前编辑行
+    int line_pos;            // 当前行长度
+    bool line_overflow;      // 超长行丢弃至下一个换行
+    bool raw_overflow;       // raw input was lost; report before data
+    bool queue_overflow;     // completed lines were lost
+    bool literal_next;       // VLNEXT: quote the next byte
+    /* Completed records remain owned by this queue until consumed. */
     char *completed_lines[LINE_QUEUE_SIZE]; // 已完成行队列（指针）
-    bool completed_eof[LINE_QUEUE_SIZE]; // EOF is a one-shot read event
+    bool completed_eof[LINE_QUEUE_SIZE];    // EOF is a one-shot read event
     size_t completed_lengths[LINE_QUEUE_SIZE];
     size_t completed_offsets[LINE_QUEUE_SIZE];
     int completed_head;
@@ -39,15 +41,16 @@ struct line_discipline {
 };
 
 typedef struct pty_pair {
+    /* Slot ownership, foreground group and terminal mode. */
     int index;
-    bool allocated;                 // 是否已分配（主设备至少打开过一次）
-    int master_ref;                  // 主设备打开计数
-    int slave_ref;                   // 从设备打开计数
+    bool allocated; // 是否已分配（主设备至少打开过一次）
+    int master_ref; // 主设备打开计数
+    int slave_ref;  // 从设备打开计数
     uint64_t mode_version;
     int foreground_pgid;
     uint16_t rows;
     uint16_t columns;
-    // master -> slave 缓冲区
+    /* Master-to-slave and slave-to-master byte rings. */
     char m2s_buf[PTY_INPUT_BUFSIZE];
     uint32_t m2s_head;
     uint32_t m2s_tail;
@@ -56,6 +59,7 @@ typedef struct pty_pair {
     uint32_t s2m_head;
     uint32_t s2m_tail;
     bool s2m_previous_cr;
+    /* Lock, line discipline and blocked endpoint waiters. */
     spinlock_t lock;
     struct line_discipline ldisc;
     wait_queue_t wq_s_r;

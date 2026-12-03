@@ -138,7 +138,7 @@ static void uart_write_locked(const char *buf, size_t len, bool translate_lf)
     if (!uart_ready || !buf)
         return;
     uint64_t flags;
-    __asm__ volatile("pushfq; pop %0" : "=r"(flags) :: "memory");
+    __asm__ volatile("pushfq; pop %0" : "=r"(flags)::"memory");
     if (!__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)) {
         spin_lock(&uart_tx_lock);
         uart_write_unlocked(buf, len, translate_lf);

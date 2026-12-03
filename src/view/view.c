@@ -13,11 +13,11 @@
 #define HARDWARE
 
 #ifdef HARDWARE
-    #define SCREEN_WIDTH  800
-    #define SCREEN_HEIGHT 600
+#define SCREEN_WIDTH 800
+#define SCREEN_HEIGHT 600
 #else
-    #define SCREEN_WIDTH  1280
-    #define SCREEN_HEIGHT 720
+#define SCREEN_WIDTH 1280
+#define SCREEN_HEIGHT 720
 #endif
 
 #define CHAR_X 8
@@ -50,10 +50,13 @@ screen_t system_screen;
 int current_tty;
 
 typedef struct {
+    /* On-disk font header; offset[] is indexed by BMP code point. */
     uint32_t magic, count, bytes, glyphs;
     uint32_t offset[65536];
     uint8_t data[];
 } font_file_t;
+
+_Static_assert(sizeof(font_file_t) == 16 + 65536 * sizeof(uint32_t), "font header layout");
 
 static font_file_t *unicode_font;
 static uint32_t unicode_font_bytes;
@@ -61,40 +64,50 @@ static uint32_t unicode_font_bytes;
 void screen_load_font(void)
 {
     int fd = sys_open("/run/os/share/fonts/unifont-bmp.bin", O_RDONLY, 0);
-    if (fd < 0) return;
+    if (fd < 0)
+        return;
     stat_t st;
-    if (kernel_fstat(fd, &st) < 0 || !S_ISREG(st.mode) ||
-        st.file_size < sizeof(font_file_t) || st.file_size > 4 * 1024 * 1024) {
+    if (kernel_fstat(fd, &st) < 0 || !S_ISREG(st.mode) || st.file_size < sizeof(font_file_t) ||
+        st.file_size > 4 * 1024 * 1024) {
         sys_close(fd);
         return;
     }
     font_file_t *font = kmalloc((uint32_t)st.file_size);
-    if (!font) { sys_close(fd); return; }
+    if (!font) {
+        sys_close(fd);
+        return;
+    }
     size_t done = 0;
     while (done < st.file_size) {
         ssize_t n = kernel_read(fd, (char *)font + done, st.file_size - done);
-        if (n <= 0) break;
+        if (n <= 0)
+            break;
         done += (size_t)n;
     }
     sys_close(fd);
-    bool valid = done == st.file_size && font->magic == 0x31424655u &&
-                 font->count == 65536 && font->glyphs >= 40000 &&
-                 font->bytes == st.file_size - sizeof(font_file_t);
+    bool valid = done == st.file_size && font->magic == 0x31424655u && font->count == 65536 &&
+                 font->glyphs >= 40000 && font->bytes == st.file_size - sizeof(font_file_t);
     if (valid) {
         for (uint32_t cp = 0; cp < 65536; cp++) {
             uint32_t off = font->offset[cp];
-            if (!off) continue;
-            if (off > font->bytes) { valid = false; break; }
+            if (!off)
+                continue;
+            if (off > font->bytes) {
+                valid = false;
+                break;
+            }
             uint32_t pos = off - 1;
             uint8_t width = font->data[pos];
-            if ((width != 1 && width != 2) ||
-                (uint64_t)pos + 1 + width * 16 > font->bytes) {
+            if ((width != 1 && width != 2) || (uint64_t)pos + 1 + width * 16 > font->bytes) {
                 valid = false;
                 break;
             }
         }
     }
-    if (!valid) { kfree(font); return; }
+    if (!valid) {
+        kfree(font);
+        return;
+    }
     unicode_font_bytes = font->bytes;
     __atomic_store_n(&unicode_font, font, __ATOMIC_RELEASE);
     wb_printf("[ FONT ] Unifont BMP loaded (%u glyphs)\n", font->glyphs);
@@ -102,42 +115,38 @@ void screen_load_font(void)
 
 static bool is_rgb888_layout(const uint8_t *fields)
 {
-    return fields[0] == 16 && fields[1] == 8 &&
-           fields[2] == 8 && fields[3] == 8 &&
+    return fields[0] == 16 && fields[1] == 8 && fields[2] == 8 && fields[3] == 8 &&
            fields[4] == 0 && fields[5] == 8;
 }
 
-void init_view(MULTIBOOT_INFO* info)
+void init_view(MULTIBOOT_INFO *info)
 {
     const uint8_t *color_fields = (const uint8_t *)&info->framebuffer;
     // The spec starts RGB fields at byte 110; GRUB's aligned union uses byte 112.
-    bool rgb888 = is_rgb888_layout(color_fields) ||
-                  is_rgb888_layout(color_fields + 2);
+    bool rgb888 = is_rgb888_layout(color_fields) || is_rgb888_layout(color_fields + 2);
     // The console uses 32-bit 8:8:8 RGB pixels in an 800x600 drawing area.
     if (!(info->flags & MULTIBOOT_INFO_FRAMEBUFFER_INFO) ||
-        info->framebuffer_type != MULTIBOOT_FRAMEBUFFER_TYPE_RGB ||
-        info->framebuffer_bpp != 32 ||
-        info->framebuffer_width < SCREEN_WIDTH ||
-        info->framebuffer_height < SCREEN_HEIGHT ||
+        info->framebuffer_type != MULTIBOOT_FRAMEBUFFER_TYPE_RGB || info->framebuffer_bpp != 32 ||
+        info->framebuffer_width < SCREEN_WIDTH || info->framebuffer_height < SCREEN_HEIGHT ||
         info->framebuffer_pitch < (uint64_t)info->framebuffer_width * 4 ||
-        info->framebuffer_pitch > MAX_FRAMEBUFFER_PITCH ||
-        info->framebuffer_pitch % 4 || !rgb888) {
-        panic("unsupported Multiboot framebuffer flags=%#x type=%u bpp=%u width=%u height=%u pitch=%u colors=%u,%u,%u,%u,%u,%u,%u,%u",
-              info->flags, info->framebuffer_type, info->framebuffer_bpp,
-              info->framebuffer_width, info->framebuffer_height, info->framebuffer_pitch,
-              color_fields[0], color_fields[1], color_fields[2], color_fields[3],
-              color_fields[4], color_fields[5], color_fields[6], color_fields[7]);
+        info->framebuffer_pitch > MAX_FRAMEBUFFER_PITCH || info->framebuffer_pitch % 4 || !rgb888) {
+        panic("unsupported Multiboot framebuffer flags=%#x type=%u bpp=%u width=%u height=%u "
+              "pitch=%u colors=%u,%u,%u,%u,%u,%u,%u,%u",
+              info->flags, info->framebuffer_type, info->framebuffer_bpp, info->framebuffer_width,
+              info->framebuffer_height, info->framebuffer_pitch, color_fields[0], color_fields[1],
+              color_fields[2], color_fields[3], color_fields[4], color_fields[5], color_fields[6],
+              color_fields[7]);
     }
-    size_t mapped_size = (SCREEN_HEIGHT - 1) * (size_t)info->framebuffer_pitch +
-                         SCREEN_WIDTH * sizeof(uint32_t);
+    size_t mapped_size =
+        (SCREEN_HEIGHT - 1) * (size_t)info->framebuffer_pitch + SCREEN_WIDTH * sizeof(uint32_t);
     if (!info->framebuffer_addr || info->framebuffer_addr > UINT64_MAX - mapped_size) {
         panic("invalid framebuffer address %#lx", info->framebuffer_addr);
     }
     // 初始化系统显存屏幕
-    system_screen.vbuffer = (uint32_t*)io_remap(info->framebuffer_addr, mapped_size);
+    system_screen.vbuffer = (uint32_t *)io_remap(info->framebuffer_addr, mapped_size);
     if (!system_screen.vbuffer) {
-        panic("framebuffer mapping failed addr=%#lx bytes=%lu",
-              info->framebuffer_addr, (uint64_t)mapped_size);
+        panic("framebuffer mapping failed addr=%#lx bytes=%lu", info->framebuffer_addr,
+              (uint64_t)mapped_size);
     }
     system_screen.stride_pixels = info->framebuffer_pitch / 4;
     system_screen.disp_c_x = 0;
@@ -181,7 +190,8 @@ void init_view(MULTIBOOT_INFO* info)
     __atomic_store_n(&current_tty, 0, __ATOMIC_RELAXED);
 }
 
-static void print_rect(screen_t *scr, uint32_t position, uint16_t x_size, uint16_t y_size, uint32_t color)
+static void print_rect(screen_t *scr, uint32_t position, uint16_t x_size, uint16_t y_size,
+                       uint32_t color)
 {
     for (uint32_t i = 0; i < y_size; i++) {
         for (uint32_t j = 0; j < x_size; j++) {
@@ -212,8 +222,7 @@ static void screen_clear(screen_t *scr, uint32_t color_back)
 
 static void screen_moveup(screen_t *scr)
 {
-    memmove(scr->cell_width[0], scr->cell_width[1],
-            (VIEW_ROWS - 1) * VIEW_COLUMNS);
+    memmove(scr->cell_width[0], scr->cell_width[1], (VIEW_ROWS - 1) * VIEW_COLUMNS);
     memset(scr->cell_width[VIEW_ROWS - 1], 0, VIEW_COLUMNS);
     const uint32_t last_line_y = (SCREEN_HEIGHT / CHAR_Y - 1) * CHAR_Y;
     for (uint32_t y = 0; y < last_line_y; y++) {
@@ -223,8 +232,7 @@ static void screen_moveup(screen_t *scr)
             dst[x] = src[x];
     }
     for (uint32_t y = last_line_y; y < SCREEN_HEIGHT; y++)
-        memset(scr->vbuffer + y * scr->stride_pixels, 0,
-               SCREEN_WIDTH * sizeof(uint32_t));
+        memset(scr->vbuffer + y * scr->stride_pixels, 0, SCREEN_WIDTH * sizeof(uint32_t));
 }
 
 static bool next_line(screen_t *scr)
@@ -262,20 +270,18 @@ static void back_space(screen_t *scr)
     } else {
         scr->disp_c_x--;
     }
-    scr->disp_position = scr->disp_c_y * CHAR_Y * scr->stride_pixels +
-                         scr->disp_c_x * CHAR_X;
+    scr->disp_position = scr->disp_c_y * CHAR_Y * scr->stride_pixels + scr->disp_c_x * CHAR_X;
 }
 
-static void erase_cell(screen_t *scr, uint16_t x, uint16_t y,
-                       uint32_t color_back)
+static void erase_cell(screen_t *scr, uint16_t x, uint16_t y, uint32_t color_back)
 {
     uint8_t kind = scr->cell_width[y][x];
     uint16_t left = kind == 3 && x ? x - 1 : x;
     uint16_t width = scr->cell_width[y][left] == 2 ? 2 : 1;
     for (uint16_t i = 0; i < width; i++) {
         scr->cell_width[y][left + i] = 0;
-        print_rect(scr, y * CHAR_Y * scr->stride_pixels +
-                   (left + i) * CHAR_X, CHAR_X, CHAR_Y, color_back);
+        print_rect(scr, y * CHAR_Y * scr->stride_pixels + (left + i) * CHAR_X, CHAR_X, CHAR_Y,
+                   color_back);
     }
 }
 
@@ -283,12 +289,11 @@ static void repair_wide_row(screen_t *scr, uint16_t y, uint32_t color_back)
 {
     for (uint16_t x = 0; x < VIEW_COLUMNS; x++) {
         uint8_t kind = scr->cell_width[y][x];
-        if ((kind == 2 && (x + 1 == VIEW_COLUMNS ||
-                           scr->cell_width[y][x + 1] != 3)) ||
+        if ((kind == 2 && (x + 1 == VIEW_COLUMNS || scr->cell_width[y][x + 1] != 3)) ||
             (kind == 3 && (x == 0 || scr->cell_width[y][x - 1] != 2))) {
             scr->cell_width[y][x] = 0;
-            print_rect(scr, y * CHAR_Y * scr->stride_pixels + x * CHAR_X,
-                       CHAR_X, CHAR_Y, color_back);
+            print_rect(scr, y * CHAR_Y * scr->stride_pixels + x * CHAR_X, CHAR_X, CHAR_Y,
+                       color_back);
         }
     }
 }
@@ -310,13 +315,15 @@ static bool print_char(screen_t *scr, uint32_t ch, uint32_t color_back, uint32_t
         return false;
     } else {
         int width = os_char_width(ch);
-        if (width < 1) return false;
+        if (width < 1)
+            return false;
         bool scrolled = false;
         if (width == 2 && scr->disp_c_x == VIEW_COLUMNS - 1)
             scrolled = next_line(scr);
         uint16_t x = scr->disp_c_x, y = scr->disp_c_y;
         erase_cell(scr, x, y, color_back);
-        if (width == 2) erase_cell(scr, x + 1, y, color_back);
+        if (width == 2)
+            erase_cell(scr, x + 1, y, color_back);
         const uint8_t *glyph = NULL;
         int glyph_width = 1;
         font_file_t *font = __atomic_load_n(&unicode_font, __ATOMIC_ACQUIRE);
@@ -327,14 +334,12 @@ static bool print_char(screen_t *scr, uint32_t ch, uint32_t color_back, uint32_t
                 glyph_width = font->data[off - 1];
             }
         }
-        uint8_t fallback = ch < sizeof(font_ascii) / sizeof(font_ascii[0]) ?
-                           (uint8_t)ch : '?';
+        uint8_t fallback = ch < sizeof(font_ascii) / sizeof(font_ascii[0]) ? (uint8_t)ch : '?';
         for (uint8_t i = 0; i < CHAR_Y; i++) {
-            uint16_t bits = glyph ?
-                (glyph_width == 2 ? ((uint16_t)glyph[2 * i] << 8) |
-                                    glyph[2 * i + 1] :
-                                    (uint16_t)glyph[i] << 8) :
-                (uint16_t)font_ascii[fallback][i] << 8;
+            uint16_t bits =
+                glyph ? (glyph_width == 2 ? ((uint16_t)glyph[2 * i] << 8) | glyph[2 * i + 1]
+                                          : (uint16_t)glyph[i] << 8)
+                      : (uint16_t)font_ascii[fallback][i] << 8;
             for (uint8_t j = 0; j < width * CHAR_X; j++) {
                 bool on = (bits >> (15 - j)) & 1;
                 scr->vbuffer[scr->disp_position + i * scr->stride_pixels + j] =
@@ -342,18 +347,18 @@ static bool print_char(screen_t *scr, uint32_t ch, uint32_t color_back, uint32_t
             }
         }
         scr->cell_width[y][x] = width;
-        if (width == 2) scr->cell_width[y][x + 1] = 3;
+        if (width == 2)
+            scr->cell_width[y][x + 1] = 3;
         for (int i = 0; i < width; i++)
             scrolled |= move_to_next_pos(scr);
         return scrolled;
     }
 }
 
-static bool screen_feed(screen_t *scr, uint32_t ch,
-                        uint32_t color_back, uint32_t color_fore,
+static bool screen_feed(screen_t *scr, uint32_t ch, uint32_t color_back, uint32_t color_fore,
                         screen_damage_t *damage)
 {
-    *damage = (screen_damage_t){ .kind = SCREEN_UNCHANGED };
+    *damage = (screen_damage_t){.kind = SCREEN_UNCHANGED};
     if (scr->csi_state == 1) {
         scr->csi_state = 0;
         if (ch == '[') {
@@ -392,8 +397,7 @@ static bool screen_feed(screen_t *scr, uint32_t ch,
             scr->csi_state = 0;
             return false;
         }
-        if (ch == '?' && !scr->csi_private && !scr->csi_has_digit[0] &&
-            !scr->csi_index) {
+        if (ch == '?' && !scr->csi_private && !scr->csi_has_digit[0] && !scr->csi_index) {
             scr->csi_private = true;
             return false;
         }
@@ -413,7 +417,8 @@ static bool screen_feed(screen_t *scr, uint32_t ch,
         /* DECSCUSR and several other CSI sequences use an intermediate
          * space (for example CSI 2 SP q).  It is not an incomplete private
          * marker; ignore it and keep collecting the final byte. */
-        if (ch == ' ') return false;
+        if (ch == ' ')
+            return false;
         if (ch < 0x40) {
             scr->csi_state = 3;
             return false;
@@ -436,43 +441,48 @@ static bool screen_feed(screen_t *scr, uint32_t ch,
             return false;
         }
         if (ch == 'q') {
-            if (scr->csi_param[0] == 2) scr->cursor_block = true;
-            else if (scr->csi_param[0] == 4) scr->cursor_block = false;
+            if (scr->csi_param[0] == 2)
+                scr->cursor_block = true;
+            else if (scr->csi_param[0] == 4)
+                scr->cursor_block = false;
             return false;
         }
         if (ch == 'H' || ch == 'f') {
             uint16_t row = scr->csi_has_digit[0] ? scr->csi_param[0] : 1;
             uint16_t col = scr->csi_has_digit[1] ? scr->csi_param[1] : 1;
-            if (!row) row = 1;
-            if (!col) col = 1;
-            if (row > SCREEN_HEIGHT / CHAR_Y) row = SCREEN_HEIGHT / CHAR_Y;
-            if (col > SCREEN_WIDTH / CHAR_X) col = SCREEN_WIDTH / CHAR_X;
+            if (!row)
+                row = 1;
+            if (!col)
+                col = 1;
+            if (row > SCREEN_HEIGHT / CHAR_Y)
+                row = SCREEN_HEIGHT / CHAR_Y;
+            if (col > SCREEN_WIDTH / CHAR_X)
+                col = SCREEN_WIDTH / CHAR_X;
             set_position(scr, col - 1, row - 1);
-        } else if (ch == 'A' || ch == 'B' || ch == 'C' || ch == 'D' ||
-                   ch == 'G') {
+        } else if (ch == 'A' || ch == 'B' || ch == 'C' || ch == 'D' || ch == 'G') {
             uint16_t steps = scr->csi_param[0] ? scr->csi_param[0] : 1;
             uint16_t row = scr->disp_c_y;
             uint16_t col = scr->disp_c_x;
             if (ch == 'A')
                 row = steps > row ? 0 : row - steps;
             else if (ch == 'B')
-                row = steps > SCREEN_HEIGHT / CHAR_Y - 1 - row ?
-                      SCREEN_HEIGHT / CHAR_Y - 1 : row + steps;
+                row = steps > SCREEN_HEIGHT / CHAR_Y - 1 - row ? SCREEN_HEIGHT / CHAR_Y - 1
+                                                               : row + steps;
             else if (ch == 'C')
-                col = steps > SCREEN_WIDTH / CHAR_X - 1 - col ?
-                      SCREEN_WIDTH / CHAR_X - 1 : col + steps;
+                col = steps > SCREEN_WIDTH / CHAR_X - 1 - col ? SCREEN_WIDTH / CHAR_X - 1
+                                                              : col + steps;
             else if (ch == 'D')
                 col = steps > col ? 0 : col - steps;
             else
-                col = steps > SCREEN_WIDTH / CHAR_X ?
-                      SCREEN_WIDTH / CHAR_X - 1 : steps - 1;
+                col = steps > SCREEN_WIDTH / CHAR_X ? SCREEN_WIDTH / CHAR_X - 1 : steps - 1;
             set_position(scr, col, row);
         } else if (ch == '@' || ch == 'P') {
             uint16_t columns = SCREEN_WIDTH / CHAR_X;
             uint16_t count = scr->csi_param[0] ? scr->csi_param[0] : 1;
             uint16_t x = scr->disp_c_x;
             uint16_t y = scr->disp_c_y;
-            if (count > columns - x) count = columns - x;
+            if (count > columns - x)
+                count = columns - x;
             uint8_t *cells = scr->cell_width[y];
             if (ch == '@') {
                 memmove(cells + x + count, cells + x, columns - x - count);
@@ -489,19 +499,18 @@ static bool screen_feed(screen_t *scr, uint32_t ch,
                         memmove(scr->vbuffer + base + col * CHAR_X,
                                 scr->vbuffer + base + (col - count) * CHAR_X,
                                 CHAR_X * sizeof(uint32_t));
-                    print_rect(scr, base + x * CHAR_X,
-                               count * CHAR_X, 1, color_back);
+                    print_rect(scr, base + x * CHAR_X, count * CHAR_X, 1, color_back);
                 } else {
                     for (uint16_t col = x; col + count < columns; col++)
                         memmove(scr->vbuffer + base + col * CHAR_X,
                                 scr->vbuffer + base + (col + count) * CHAR_X,
                                 CHAR_X * sizeof(uint32_t));
-                    print_rect(scr, base + (columns - count) * CHAR_X,
-                               count * CHAR_X, 1, color_back);
+                    print_rect(scr, base + (columns - count) * CHAR_X, count * CHAR_X, 1,
+                               color_back);
                 }
             }
             repair_wide_row(scr, y, color_back);
-            *damage = (screen_damage_t){ SCREEN_ROW, 0, y };
+            *damage = (screen_damage_t){SCREEN_ROW, 0, y};
         } else if (ch == 'J') {
             if (scr->csi_param[0] == 2) {
                 screen_clear(scr, color_back);
@@ -512,18 +521,15 @@ static bool screen_feed(screen_t *scr, uint32_t ch,
                 uint16_t row = scr->disp_c_y;
                 if (scr->cell_width[row][scr->disp_c_x] == 3)
                     erase_cell(scr, scr->disp_c_x, row, color_back);
-                memset(scr->cell_width[row] + scr->disp_c_x, 0,
-                       columns - scr->disp_c_x);
+                memset(scr->cell_width[row] + scr->disp_c_x, 0, columns - scr->disp_c_x);
                 for (uint16_t y = row + 1; y < rows; y++)
                     memset(scr->cell_width[y], 0, columns);
-                *damage = (screen_damage_t){ SCREEN_TAIL, scr->disp_c_x, row };
-                print_rect(scr, row * CHAR_Y * scr->stride_pixels +
-                           scr->disp_c_x * CHAR_X,
-                           (columns - scr->disp_c_x) * CHAR_X,
-                           CHAR_Y, color_back);
+                *damage = (screen_damage_t){SCREEN_TAIL, scr->disp_c_x, row};
+                print_rect(scr, row * CHAR_Y * scr->stride_pixels + scr->disp_c_x * CHAR_X,
+                           (columns - scr->disp_c_x) * CHAR_X, CHAR_Y, color_back);
                 for (uint16_t y = row + 1; y < rows; y++)
-                    print_rect(scr, y * CHAR_Y * scr->stride_pixels,
-                               SCREEN_WIDTH, CHAR_Y, color_back);
+                    print_rect(scr, y * CHAR_Y * scr->stride_pixels, SCREEN_WIDTH, CHAR_Y,
+                               color_back);
             }
         } else if (ch == 'K') {
             uint16_t row = scr->disp_c_y;
@@ -531,13 +537,12 @@ static bool screen_feed(screen_t *scr, uint32_t ch,
             if (scr->cell_width[row][start] == 3)
                 erase_cell(scr, start, row, color_back);
             if (scr->csi_param[0] == 0 || scr->csi_param[0] == 2)
-                memset(scr->cell_width[row] + start, 0,
-                       VIEW_COLUMNS - start);
+                memset(scr->cell_width[row] + start, 0, VIEW_COLUMNS - start);
             if (scr->csi_param[0] == 0 || scr->csi_param[0] == 2)
                 print_rect(scr, row * CHAR_Y * scr->stride_pixels + start * CHAR_X,
                            SCREEN_WIDTH - start * CHAR_X, CHAR_Y, color_back);
             if (scr->csi_param[0] == 0 || scr->csi_param[0] == 2)
-                *damage = (screen_damage_t){ SCREEN_ROW, 0, row };
+                *damage = (screen_damage_t){SCREEN_ROW, 0, row};
         }
         return false;
     }
@@ -551,10 +556,9 @@ static bool screen_feed(screen_t *scr, uint32_t ch,
     if (scrolled || ch == NEXT_PAGE)
         damage->kind = SCREEN_ALL;
     else if (ch == BACK_SPACE)
-        *damage = (screen_damage_t){ SCREEN_ROW, 0, scr->disp_c_y };
+        *damage = (screen_damage_t){SCREEN_ROW, 0, scr->disp_c_y};
     else if (ch != NEXT_LINE && ch != '\r')
-        *damage = (screen_damage_t){ ch >= 127 || wide_before ? SCREEN_ROW :
-                                     SCREEN_CELL, x, y };
+        *damage = (screen_damage_t){ch >= 127 || wide_before ? SCREEN_ROW : SCREEN_CELL, x, y};
     if (ch >= 127 && x == VIEW_COLUMNS - 1)
         damage->kind = SCREEN_ALL;
     return scrolled;
@@ -562,9 +566,8 @@ static bool screen_feed(screen_t *scr, uint32_t ch,
 
 /* The framebuffer is a write-only rendering target.  Parse control bytes
  * once into the RAM TTY, then copy only the pixels changed by that byte. */
-static void screen_copy_rect(screen_t *dst, const screen_t *src,
-                             uint32_t x, uint32_t y, uint32_t width,
-                             uint32_t height)
+static void screen_copy_rect(screen_t *dst, const screen_t *src, uint32_t x, uint32_t y,
+                             uint32_t width, uint32_t height)
 {
     for (uint32_t row = y; row < y + height; row++) {
         uint32_t *dst_row = dst->vbuffer + row * dst->stride_pixels + x;
@@ -574,21 +577,17 @@ static void screen_copy_rect(screen_t *dst, const screen_t *src,
     }
 }
 
-static void screen_copy_damage(screen_t *dst, const screen_t *src,
-                               screen_damage_t damage)
+static void screen_copy_damage(screen_t *dst, const screen_t *src, screen_damage_t damage)
 {
     if (damage.kind == SCREEN_CELL) {
-        screen_copy_rect(dst, src, damage.x * CHAR_X, damage.y * CHAR_Y,
-                         CHAR_X, CHAR_Y);
+        screen_copy_rect(dst, src, damage.x * CHAR_X, damage.y * CHAR_Y, CHAR_X, CHAR_Y);
     } else if (damage.kind == SCREEN_ROW) {
-        screen_copy_rect(dst, src, 0, damage.y * CHAR_Y,
-                         SCREEN_WIDTH, CHAR_Y);
+        screen_copy_rect(dst, src, 0, damage.y * CHAR_Y, SCREEN_WIDTH, CHAR_Y);
     } else if (damage.kind == SCREEN_TAIL) {
         uint32_t x = damage.x * CHAR_X, y = damage.y * CHAR_Y;
         screen_copy_rect(dst, src, x, y, SCREEN_WIDTH - x, CHAR_Y);
         if (y + CHAR_Y < SCREEN_HEIGHT)
-            screen_copy_rect(dst, src, 0, y + CHAR_Y, SCREEN_WIDTH,
-                             SCREEN_HEIGHT - y - CHAR_Y);
+            screen_copy_rect(dst, src, 0, y + CHAR_Y, SCREEN_WIDTH, SCREEN_HEIGHT - y - CHAR_Y);
     }
 }
 
@@ -627,8 +626,7 @@ static void screen_cursor_overlay(screen_t *dst, const screen_t *src)
     for (uint32_t y = 0; y < rows; y++)
         for (uint32_t x = 0; x < CHAR_X; x++)
             dst->vbuffer[dst_position + y * dst->stride_pixels + x] =
-                src->vbuffer[src_position + y * src->stride_pixels + x] ^
-                0x00ffffff;
+                src->vbuffer[src_position + y * src->stride_pixels + x] ^ 0x00ffffff;
     dst->cursor_drawn = true;
 }
 
@@ -654,7 +652,8 @@ void screen_cursor_tick(void)
         cursor_blink_deadline_ns = now + 500000000ULL;
         return;
     }
-    if (now < cursor_blink_deadline_ns) return;
+    if (now < cursor_blink_deadline_ns)
+        return;
     cursor_blink_deadline_ns = now + 500000000ULL;
 
     int idx = __atomic_load_n(&current_tty, __ATOMIC_ACQUIRE);
@@ -692,26 +691,27 @@ void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t 
                 scr->utf8_bytes[scr->utf8_length++] = byte;
                 if (scr->utf8_length == scr->utf8_expected) {
                     uint32_t cp;
-                    cps[count++] = os_utf8_decode(scr->utf8_bytes,
-                        scr->utf8_expected, &cp) ? cp : 0xfffd;
+                    cps[count++] =
+                        os_utf8_decode(scr->utf8_bytes, scr->utf8_expected, &cp) ? cp : 0xfffd;
                     scr->utf8_expected = scr->utf8_length = 0;
                 }
-                if (!count) continue;
+                if (!count)
+                    continue;
             } else {
                 cps[count++] = 0xfffd;
                 scr->utf8_expected = scr->utf8_length = 0;
             }
         }
-        if (!count || (count == 1 && cps[0] == 0xfffd &&
-                       (byte & 0xc0) != 0x80)) {
-            if (byte < 0x80) cps[count++] = byte;
-            else if ((byte >= 0xc2 && byte <= 0xdf) ||
-                     (byte >= 0xe0 && byte <= 0xef) ||
+        if (!count || (count == 1 && cps[0] == 0xfffd && (byte & 0xc0) != 0x80)) {
+            if (byte < 0x80)
+                cps[count++] = byte;
+            else if ((byte >= 0xc2 && byte <= 0xdf) || (byte >= 0xe0 && byte <= 0xef) ||
                      (byte >= 0xf0 && byte <= 0xf4)) {
                 scr->utf8_bytes[0] = byte;
                 scr->utf8_length = 1;
                 scr->utf8_expected = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
-            } else cps[count++] = 0xfffd;
+            } else
+                cps[count++] = 0xfffd;
         }
         for (unsigned int n = 0; n < count; n++) {
             screen_damage_t damage;
@@ -735,16 +735,18 @@ void screen_print(screen_t *scr, const char *str, uint32_t color_back, uint32_t 
     spin_unlock(&scr->lock);
 }
 
-void color_print(const char* str, uint32_t color_back, uint32_t color_fore)
+void color_print(const char *str, uint32_t color_back, uint32_t color_fore)
 {
-    screen_print(&tty_screens[__atomic_load_n(&current_tty, __ATOMIC_ACQUIRE)],
-                 str, color_back, color_fore);
+    screen_print(&tty_screens[__atomic_load_n(&current_tty, __ATOMIC_ACQUIRE)], str, color_back,
+                 color_fore);
 }
 
 void screen_switch(int idx)
 {
-    if (idx < 0 || idx >= MAX_TTYS) return;
-    if (!tty_screens[idx].vbuffer) return; // 未初始化
+    if (idx < 0 || idx >= MAX_TTYS)
+        return;
+    if (!tty_screens[idx].vbuffer)
+        return; // 未初始化
 
     screen_t *src = &tty_screens[idx];
     screen_t *dst = &system_screen;
