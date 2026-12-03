@@ -19,7 +19,7 @@ void shell_path_default(shell_path_t *path);
 int shell_path_parse(const char *data, size_t length, shell_path_t *path);
 int shell_path_load(shell_path_t *path);
 /* 0 = resolved, -1 = not found, -2 = resulting path too long. */
-int shell_path_resolve(const shell_path_t *path, const char *command,
-                       char *result, size_t result_size);
+int shell_path_resolve(const shell_path_t *path, const char *command, char *result,
+                       size_t result_size);
 
 #endif

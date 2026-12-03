@@ -31,11 +31,13 @@ typedef struct shell_command {
 } shell_command_t;
 
 typedef struct shell_line {
+    /* Parsed tokens point into storage for this physical line. */
     shell_command_t commands[SHELL_MAX_COMMANDS];
     int count;
     /* The lexer records variable references for expansion during execution. */
     char storage[SHELL_COMMAND_MAX * 2 + 1];
     unsigned int used;
+    /* Expansion gets separate storage so the original parse stays valid. */
     shell_command_t expanded_commands[SHELL_MAX_COMMANDS];
     char expanded_storage[SHELL_EXPANDED_MAX];
     size_t expanded_used;

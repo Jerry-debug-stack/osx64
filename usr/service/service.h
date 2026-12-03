@@ -32,7 +32,6 @@ int svc_name_valid(const char *name);
 int svc_id_valid(const char *id);
 /* 0: accepted; negative OS_ERR_* on manager or transport failure.
  * A manager rejection leaves its explanation in reply. */
-int svc_request(const char *verb, const char *arg, char *reply,
-                size_t capacity);
+int svc_request(const char *verb, const char *arg, char *reply, size_t capacity);
 
 #endif
