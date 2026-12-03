@@ -4,7 +4,7 @@
 本表按源码声明自动清点并逐批人工复核。`固定布局` 表示声明带 `packed`；`设备相关`、`用户接口` 仍须逐项确认真实布局约束。
 行号是清点时的定位辅助，字段整理后可变化；以路径和结构体名为准。每批同时整理对应模块代码风格。
 
-当前共 310 处声明；任务、每 CPU 状态和内存管理已完成首批复核。其余按模块逐步处理；
+当前共 310 处声明；任务、每 CPU 状态、内存、文件系统、AHCI 和 xHCI 已逐批复核。其余按模块逐步处理；
 “已审：保留布局”表示确认字段顺序不应随风格整改而变化，不代表这些结构体没有其他语义问题。
 
 | 位置 | 结构体 | 初步分类 | 进度 |
@@ -82,9 +82,9 @@
 | `include/machine/disk/ahci.h:413` | `ahci_manager_t` | 设备相关 | 已整理 |
 | `include/machine/disk/diskoperation.h:4` | `DiskOperation` | 设备相关 | 待审 |
 | `include/machine/keyboard.h:45` | `kbd_status_t` | 设备相关 | 待审 |
-| `include/machine/usb/config.h:12` | `usb_bot_interface` | 设备相关 | 待审 |
-| `include/machine/usb/config.h:21` | `usb_hub_interface` | 设备相关 | 待审 |
-| `include/machine/usb/config.h:29` | `usb_hub_descriptor` | 设备相关 | 待审 |
+| `include/machine/usb/config.h:12` | `usb_bot_interface` | 设备相关 | 已整理 |
+| `include/machine/usb/config.h:21` | `usb_hub_interface` | 设备相关 | 已整理 |
+| `include/machine/usb/config.h:29` | `usb_hub_descriptor` | 设备相关 | 已整理 |
 | `include/machine/usb/ehci.h:98` | `ehci_qtd` | 固定布局 | 待审 |
 | `include/machine/usb/ehci.h:132` | `ehci_qh` | 固定布局 | 待审 |
 | `include/machine/usb/ehci.h:182` | `ehci_periodic_qh` | 设备相关 | 待审 |
@@ -111,19 +111,19 @@
 | `include/machine/usb/uhci.h:316` | `usb_config_descriptor_t` | 固定布局 | 待审 |
 | `include/machine/usb/uhci.h:328` | `usb_interface_descriptor_t` | 固定布局 | 待审 |
 | `include/machine/usb/uhci.h:341` | `usb_endpoint_descriptor_t` | 固定布局 | 待审 |
-| `include/machine/usb/xhci.h:51` | `xhci_caps` | 设备相关 | 待审 |
-| `include/machine/usb/xhci.h:64` | `xhci_port_protocol` | 设备相关 | 待审 |
-| `include/machine/usb/xhci.h:70` | `xhci_probe_result` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_device.h:12` | `xhci_device_dma` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_device.h:54` | `xhci_ep0_transfer` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_device.h:63` | `xhci_bulk_transfer` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_device.h:71` | `xhci_hub_interrupt_transfer` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_dma.h:9` | `xhci_dma_pages` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_dma.h:20` | `xhci_dma_state` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_ring.h:39` | `xhci_trb` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_ring.h:45` | `xhci_command_ring` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_ring.h:54` | `xhci_erst_entry` | 设备相关 | 待审 |
-| `include/machine/usb/xhci_ring.h:60` | `xhci_event_ring` | 设备相关 | 待审 |
+| `include/machine/usb/xhci.h:51` | `xhci_caps` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci.h:64` | `xhci_port_protocol` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci.h:70` | `xhci_probe_result` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci_device.h:12` | `xhci_device_dma` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci_device.h:54` | `xhci_ep0_transfer` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci_device.h:63` | `xhci_bulk_transfer` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci_device.h:71` | `xhci_hub_interrupt_transfer` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci_dma.h:9` | `xhci_dma_pages` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci_dma.h:20` | `xhci_dma_state` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci_ring.h:39` | `xhci_trb` | 设备相关 | 已审：保留布局 |
+| `include/machine/usb/xhci_ring.h:45` | `xhci_command_ring` | 设备相关 | 已整理 |
+| `include/machine/usb/xhci_ring.h:54` | `xhci_erst_entry` | 设备相关 | 已审：保留布局 |
+| `include/machine/usb/xhci_ring.h:60` | `xhci_event_ring` | 设备相关 | 已整理 |
 | `include/mm/mmap.h:14` | `vm_region` | 内部结构 | 已审：保留布局 |
 | `include/mm/page_pool.h:15` | `PhysicAreaItem` | 内部结构 | 已整理 |
 | `include/mm/page_pool.h:29` | `Heap` | 内部结构 | 已整理 |
@@ -213,9 +213,9 @@
 | `src/machine/time.c:25` | `timed_sleep` | 设备相关 | 已审：保留布局 |
 | `src/machine/time.c:694` | `utimespec` | 用户 ABI | 已审：保留布局 |
 | `src/machine/uhci.c:57` | `uhci_bounce` | 设备相关 | 待审 |
-| `src/machine/xhci.c:32` | `xhci_port_attachment` | 设备相关 | 待审 |
-| `src/machine/xhci.c:60` | `xhci_controller_state` | 设备相关 | 待审 |
-| `src/machine/xhci.c:1245` | `xhci_bot_control_context` | 设备相关 | 待审 |
+| `src/machine/xhci.c:32` | `xhci_port_attachment` | 设备相关 | 已整理 |
+| `src/machine/xhci.c:60` | `xhci_controller_state` | 设备相关 | 已整理 |
+| `src/machine/xhci.c:1245` | `xhci_bot_control_context` | 设备相关 | 已整理 |
 | `src/mm/mmap.c:16` | `vm_shared_mapping` | 内部结构 | 已整理 |
 | `src/net/ipv4_frag.c:19` | `fragment_slot` | 内部结构 | 待审 |
 | `src/net/net.c:78` | `net_control_frame` | 内部结构 | 待审 |

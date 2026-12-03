@@ -1,6 +1,7 @@
 #ifndef OS_USB_XHCI_RING_H
 #define OS_USB_XHCI_RING_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* One 4 KiB command ring segment: 255 command TRBs and one Link TRB. */
@@ -57,6 +58,11 @@ typedef struct xhci_erst_entry {
     uint32_t reserved;
 } xhci_erst_entry_t;
 
+/* These entries are consumed directly by the xHCI controller. */
+_Static_assert(sizeof(xhci_trb_t) == 16, "xHCI TRB layout");
+_Static_assert(offsetof(xhci_trb_t, control) == 12, "xHCI TRB control offset");
+_Static_assert(sizeof(xhci_erst_entry_t) == 16, "xHCI ERST entry layout");
+
 typedef struct xhci_event_ring {
     xhci_trb_t *trbs;
     uint64_t physical;
@@ -65,18 +71,17 @@ typedef struct xhci_event_ring {
 } xhci_event_ring_t;
 
 /* Caller owns an aligned DMA page and keeps it alive until the HC is halted. */
-int xhci_command_ring_init(xhci_command_ring_t *ring, xhci_trb_t *page,
-                           uint64_t physical, int dma_64bit);
+int xhci_command_ring_init(xhci_command_ring_t *ring, xhci_trb_t *page, uint64_t physical,
+                           int dma_64bit);
 /* Returns the physical address that a Command Completion Event must report. */
-int xhci_command_ring_enqueue(xhci_command_ring_t *ring,
-                              const xhci_trb_t *command, uint64_t *physical);
+int xhci_command_ring_enqueue(xhci_command_ring_t *ring, const xhci_trb_t *command,
+                              uint64_t *physical);
 /* Completions are consumed in submission order; unexpected pointers fail. */
 int xhci_command_ring_retire(xhci_command_ring_t *ring, uint64_t physical);
 
 /* The ERST allocation must cover at least 64 bytes, even for one entry. */
-int xhci_event_ring_init(xhci_event_ring_t *ring, xhci_trb_t *page,
-                         uint64_t physical, xhci_erst_entry_t *erst,
-                         uint64_t erst_physical, int dma_64bit);
+int xhci_event_ring_init(xhci_event_ring_t *ring, xhci_trb_t *page, uint64_t physical,
+                         xhci_erst_entry_t *erst, uint64_t erst_physical, int dma_64bit);
 /* 0 = empty, 1 = event copied, -1 = invalid arguments. */
 int xhci_event_ring_poll(xhci_event_ring_t *ring, xhci_trb_t *event);
 /* First unprocessed event location for the caller's ERDP update. */

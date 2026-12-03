@@ -45,7 +45,7 @@ python3 tests/qemu_serial_dialogue.py \
     --step 'USB_CACHE_CLEAN::' \
     --step '@prompt::umount /mnt' \
     --step '@prompt::reboot -f' \
-    --step '[  VFS  ] root mount successfully::' \
+    --step '[  VFS  ] SYSTEM mounted as /::' \
     --step '@prompt::mount /dev/sdb1 /mnt' \
     --step '@prompt::cat /mnt/cache-test' \
     --step 'usb-cache-persist::umount /mnt' \
