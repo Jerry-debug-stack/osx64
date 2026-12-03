@@ -2,7 +2,6 @@
 #include "machine/pcie/pcie.h"
 #include "machine/pcie/pcie_type0.h"
 #include "machine/disk/ahci.h"
-#include "machine/disk/diskoperation.h"
 #include "machine/disk/disk_hard_ops.h"
 #include "fs/block.h"
 #include "view/view.h"

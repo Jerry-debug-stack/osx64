@@ -7,8 +7,8 @@
 void *memcpy(void *dest, const void *source, size_t length);
 void *memmove(void *dest, const void *src, size_t n);
 int memcmp(const void *a, const void *b, size_t length);
-uint32_t strlen(const char* str);
-uint32_t strcpy(char* dest, char* source);
+uint32_t strlen(const char *str);
+uint32_t strcpy(char *dest, char *source);
 uint8_t strcmp(const char *s1, const char *s2);
 char *kstrdup(const char *s);
 char *strchr(const char *s, int c);

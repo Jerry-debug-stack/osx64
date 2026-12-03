@@ -48,18 +48,22 @@ extern bool multi_core_start;
 static const char *klog_level_name(enum klog_level level)
 {
     switch (level) {
-    case KLOG_DEBUG: return "debug";
-    case KLOG_INFO: return "info";
-    case KLOG_WARN: return "warn";
-    case KLOG_ERROR: return "error";
-    case KLOG_CRITICAL: return "critical";
+        case KLOG_DEBUG:
+            return "debug";
+        case KLOG_INFO:
+            return "info";
+        case KLOG_WARN:
+            return "warn";
+        case KLOG_ERROR:
+            return "error";
+        case KLOG_CRITICAL:
+            return "critical";
     }
     return "unknown";
 }
 
-static void klog_append_record(enum klog_level level, const char *source,
-                               const char *message, size_t length,
-                               bool emergency)
+static void klog_append_record(enum klog_level level, const char *source, const char *message,
+                               size_t length, bool emergency)
 {
     if (!source || !message)
         return;
@@ -67,11 +71,11 @@ static void klog_append_record(enum klog_level level, const char *source,
     uint64_t time_ns = emergency ? 0 : hpet_time_ns();
     uint32_t cpu = 0;
     int pid = 0;
-    if (!emergency &&
-        __atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)) {
+    if (!emergency && __atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)) {
         cpu = get_logic_cpu_id();
         pcb_t *current = get_current();
-        if (current) pid = current->pid;
+        if (current)
+            pid = current->pid;
     }
     char clean[KLOG_MESSAGE_BYTES];
     size_t count = 0;
@@ -110,14 +114,13 @@ static void klog_append_record(enum klog_level level, const char *source,
     /* Do not wake pollers from an arbitrary caller's IRQ/lock context. */
 }
 
-void klog_append(enum klog_level level, const char *source,
-                 const char *message, size_t length)
+void klog_append(enum klog_level level, const char *source, const char *message, size_t length)
 {
     klog_append_record(level, source, message, length, false);
 }
 
-void klog_append_emergency(enum klog_level level, const char *source,
-                           const char *message, size_t length)
+void klog_append_emergency(enum klog_level level, const char *source, const char *message,
+                           size_t length)
 {
     klog_append_record(level, source, message, length, true);
 }
@@ -163,12 +166,13 @@ static int klog_release(UNUSED inode_t *inode, file_t *file)
     return 0;
 }
 
-static ssize_t klog_read(file_t *file, char *buf, size_t length,
-                         UNUSED int64_t *position)
+static ssize_t klog_read(file_t *file, char *buf, size_t length, UNUSED int64_t *position)
 {
     klog_reader_t *reader = file->private_data;
-    if (!reader) return OS_ERR_BAD_FD;
-    if (!length) return 0;
+    if (!reader)
+        return OS_ERR_BAD_FD;
+    if (!length)
+        return 0;
 
     for (;;) {
         uint64_t seen = irq_event_sequence(&klog_read_event);
@@ -188,21 +192,19 @@ static ssize_t klog_read(file_t *file, char *buf, size_t length,
             }
             spin_unlock(&klog_lock);
             if (missed) {
-                reader->pending_length = sprintf(reader->pending,
-                    "[klog] lost %lu records\n", sizeof(reader->pending), missed);
+                reader->pending_length = sprintf(reader->pending, "[klog] lost %lu records\n",
+                                                 sizeof(reader->pending), missed);
             } else if (available) {
-                reader->pending_length = sprintf(reader->pending,
-                    "%lu %lu ms %s cpu=%u pid=%d %s: %s\n",
-                    sizeof(reader->pending), record.sequence,
-                    (uint64_t)(record.time_ns / 1000000ULL),
-                    klog_level_name(record.level), record.cpu, record.pid,
-                    record.source, record.message);
+                reader->pending_length =
+                    sprintf(reader->pending, "%lu %lu ms %s cpu=%u pid=%d %s: %s\n",
+                            sizeof(reader->pending), record.sequence,
+                            (uint64_t)(record.time_ns / 1000000ULL), klog_level_name(record.level),
+                            record.cpu, record.pid, record.source, record.message);
             } else {
                 spin_unlock(&reader->lock);
                 if (file->flags & O_NONBLOCK)
                     return OS_ERR_AGAIN;
-                if (irq_event_wait_until(&klog_read_event, &seen,
-                                         UINT64_MAX) == WAIT_INTERRUPTED)
+                if (irq_event_wait_until(&klog_read_event, &seen, UINT64_MAX) == WAIT_INTERRUPTED)
                     return OS_ERR_INTERRUPTED;
                 continue;
             }
@@ -220,7 +222,8 @@ static ssize_t klog_read(file_t *file, char *buf, size_t length,
 static unsigned klog_poll(file_t *file)
 {
     klog_reader_t *reader = file->private_data;
-    if (!reader) return OS_POLLERR;
+    if (!reader)
+        return OS_POLLERR;
     spin_lock(&reader->lock);
     bool pending = reader->pending_offset < reader->pending_length;
     spin_lock(&klog_lock);
@@ -241,8 +244,7 @@ int klog_dev_init(void)
 {
     if (irq_event_init(&klog_read_event) != 0)
         return OS_ERR_NO_MEMORY;
-    int result = devfs_chr_register("kmsg", 0444, &klog_fops, NULL,
-                                    DENTRY_CHARACTER_DEV, false);
+    int result = devfs_chr_register("kmsg", 0444, &klog_fops, NULL, DENTRY_CHARACTER_DEV, false);
     if (result == 0)
         __atomic_store_n(&klog_notify_ready, true, __ATOMIC_RELEASE);
     return result;

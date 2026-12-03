@@ -95,8 +95,8 @@ void spin_unlock_preempt(spinlock_t *lock)
 
 /* 等待队列节点 */
 typedef struct wait_queue_entry {
-    pcb_t *task;  // 等待的任务
-    list_head_t list;     // 链表节点
+    pcb_t *task;      // 等待的任务
+    list_head_t list; // 链表节点
 } wait_queue_entry_t;
 
 /* 初始化互斥锁 */
@@ -142,8 +142,8 @@ void mutex_unlock(mutex_t *lock)
     spin_lock(&lock->queue_lock);
     __atomic_store_n(&lock->locked, 0, __ATOMIC_RELEASE);
     if (!list_empty(&lock->wait_queue)) {
-        struct wait_queue_entry *wait = list_first_entry(&lock->wait_queue,
-                                                         struct wait_queue_entry, list);
+        struct wait_queue_entry *wait =
+            list_first_entry(&lock->wait_queue, struct wait_queue_entry, list);
         wake_task = wait->task;
         list_del_init(&wait->list);
     }

@@ -16,7 +16,6 @@ uint64_t irq_event_sequence(irq_event_t *event);
 void irq_event_signal_irq(irq_event_t *event);
 void irq_event_signal(irq_event_t *event);
 void irq_event_wait(irq_event_t *event, uint64_t *seen);
-wait_result_t irq_event_wait_until(irq_event_t *event, uint64_t *seen,
-                                   uint64_t deadline_ns);
+wait_result_t irq_event_wait_until(irq_event_t *event, uint64_t *seen, uint64_t deadline_ns);
 
 #endif

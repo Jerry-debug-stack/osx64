@@ -13,21 +13,25 @@ extern bool tty_ready;
 extern bool boot_log_copy;
 extern screen_t tty_screens[MAX_TTYS];
 
-static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list args);
+static uint32_t vsnprintf(char *buf, uint32_t size, const char *fmt, va_list args);
 
 static bool log_text_has(const char *text, size_t length, const char *word)
 {
     size_t word_length = strlen(word);
-    if (word_length > length) return false;
+    if (word_length > length)
+        return false;
     for (size_t i = 0; i <= length - word_length; i++) {
         size_t j = 0;
         while (j < word_length) {
             char ch = text[i + j];
-            if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-            if (ch != word[j]) break;
+            if (ch >= 'A' && ch <= 'Z')
+                ch += 'a' - 'A';
+            if (ch != word[j])
+                break;
             j++;
         }
-        if (j == word_length) return true;
+        if (j == word_length)
+            return true;
     }
     return false;
 }
@@ -40,12 +44,15 @@ static void legacy_log_line(const char *message, size_t length)
     size_t body_length = length;
     if (length > 2 && message[0] == '[') {
         size_t end = 1;
-        while (end < length && end < 24 && message[end] != ']') end++;
+        while (end < length && end < 24 && message[end] != ']')
+            end++;
         if (end < length && message[end] == ']') {
             size_t first = 1;
-            while (first < end && message[first] == ' ') first++;
+            while (first < end && message[first] == ' ')
+                first++;
             size_t last = end;
-            while (last > first && message[last - 1] == ' ') last--;
+            while (last > first && message[last - 1] == ' ')
+                last--;
             size_t size = last - first;
             if (size && size < sizeof(source)) {
                 for (size_t i = 0; i < size; i++) {
@@ -62,12 +69,10 @@ static void legacy_log_line(const char *message, size_t length)
             }
         }
     }
-    if (!strncmp(source, "panic", 5) ||
-        !strncmp(source, "kernel panic", 12)) {
+    if (!strncmp(source, "panic", 5) || !strncmp(source, "kernel panic", 12)) {
         level = KLOG_CRITICAL;
         memcpy(source, "kernel", 7);
-    } else if (!strncmp(source, "error", 5) ||
-               (source[0] == 'k' && !strncmp(body, "ERROR", 5))) {
+    } else if (!strncmp(source, "error", 5) || (source[0] == 'k' && !strncmp(body, "ERROR", 5))) {
         level = KLOG_ERROR;
         if (!strncmp(source, "error", 5))
             memcpy(source, "kernel", 7);
@@ -80,8 +85,7 @@ static void legacy_log_line(const char *message, size_t length)
     /* Old driver messages still carry their severity in prose.  Explicit
      * klogf() callers bypass this compatibility classification. */
     if (level == KLOG_INFO) {
-        if (log_text_has(body, body_length, "failed") ||
-            log_text_has(body, body_length, "error") ||
+        if (log_text_has(body, body_length, "failed") || log_text_has(body, body_length, "error") ||
             log_text_has(body, body_length, "timeout") ||
             log_text_has(body, body_length, "timed out"))
             level = KLOG_ERROR;
@@ -102,14 +106,17 @@ static void legacy_log(const char *message, size_t length)
 {
     size_t start = 0;
     for (size_t i = 0; i < length; i++) {
-        if (message[i] != '\n') continue;
-        if (i > start) legacy_log_line(message + start, i - start);
+        if (message[i] != '\n')
+            continue;
+        if (i > start)
+            legacy_log_line(message + start, i - start);
         start = i + 1;
     }
-    if (start < length) legacy_log_line(message + start, length - start);
+    if (start < length)
+        legacy_log_line(message + start, length - start);
 }
 
-uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore, ...)
+uint32_t color_printf(const char *fmt, uint32_t color_back, uint32_t color_fore, ...)
 {
     char buf[1024];
     va_list args;
@@ -129,7 +136,8 @@ uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore,
     return written;
 }
 
-uint32_t wb_printf(const char* fmt,...){
+uint32_t wb_printf(const char *fmt, ...)
+{
     char buf[1024];
     va_list args;
     va_start(args, fmt);
@@ -156,8 +164,7 @@ void klogf(enum klog_level level, const char *source, const char *fmt, ...)
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     klog_append(level, source, buf, written);
-    if (level != KLOG_DEBUG &&
-        !__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
+    if (level != KLOG_DEBUG && !__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         uart_write(buf, written);
         uart_write("\n", 1);
         if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
@@ -185,7 +192,8 @@ void panic(const char *fmt, ...)
     halt();
 }
 
-uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...){
+uint32_t sprintf(char *buf, const char *fmt, uint32_t size, ...)
+{
     va_list args;
     va_start(args, size);
     uint32_t written = vsnprintf(buf, size, fmt, args);
@@ -195,7 +203,7 @@ uint32_t sprintf(char* buf,const char* fmt,uint32_t size,...){
 
 static const char int64_min[] = "-9223372036854775808";
 
-static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list args)
+static uint32_t vsnprintf(char *buf, uint32_t size, const char *fmt, va_list args)
 {
     if (size == 0)
         return 0;
@@ -217,9 +225,9 @@ static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list arg
                 i++;
                 continue;
             } else if (fmt[i] == 's') {
-                char* str = va_arg(args, char*);
+                char *str = va_arg(args, char *);
                 uint32_t j = 0;
-                if (str == (void*)0) {
+                if (str == (void *)0) {
                     str = "(null)";
                 }
                 while (str[j] != '\0' && pos < size - 1) {

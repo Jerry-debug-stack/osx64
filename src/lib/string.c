@@ -4,14 +4,15 @@
 
 void *memcpy(void *dest, const void *source, size_t length)
 {
-    uint8_t* d = dest;
-    const uint8_t* s = source;
+    uint8_t *d = dest;
+    const uint8_t *s = source;
     for (size_t i = 0; i < length; i++)
         d[i] = s[i];
     return dest;
 }
 
-void *memmove(void *dest, const void *src, size_t n) {
+void *memmove(void *dest, const void *src, size_t n)
+{
     unsigned char *d = dest;
     const unsigned char *s = src;
     if ((uintptr_t)d < (uintptr_t)s) {
@@ -19,7 +20,7 @@ void *memmove(void *dest, const void *src, size_t n) {
             d[i] = s[i];
     } else if ((uintptr_t)d > (uintptr_t)s) {
         for (size_t i = n; i > 0; i--)
-            d[i-1] = s[i-1];
+            d[i - 1] = s[i - 1];
     }
     return dest;
 }
@@ -34,7 +35,7 @@ int memcmp(const void *a, const void *b, size_t length)
     return 0;
 }
 
-uint32_t strlen(const char* str)
+uint32_t strlen(const char *str)
 {
     uint32_t length = 0;
     while (str[length])
@@ -42,7 +43,7 @@ uint32_t strlen(const char* str)
     return length;
 }
 
-uint32_t strcpy(char* dest, char* source)
+uint32_t strcpy(char *dest, char *source)
 {
     uint32_t i = 0;
     while (source[i]) {
@@ -59,25 +60,28 @@ uint8_t strcmp(const char *s1, const char *s2)
         s1++;
         s2++;
     }
-    return *(const unsigned char*)s1 - *(const unsigned char*)s2;
+    return *(const unsigned char *)s1 - *(const unsigned char *)s2;
 }
 
 void *memset(void *dest, int data, size_t size)
 {
-    uint8_t* d = dest;
+    uint8_t *d = dest;
     for (size_t i = 0; i < size; i++)
         d[i] = (uint8_t)data;
     return dest;
 }
 
-char *kstrdup(const char *s) {
+char *kstrdup(const char *s)
+{
     uint32_t len = strlen(s) + 1;
     char *p = kmalloc(len);
-    if (p) memcpy(p, (void*)s, len);
+    if (p)
+        memcpy(p, (void *)s, len);
     return p;
 }
 
-char *strchr(const char *s, int c) {
+char *strchr(const char *s, int c)
+{
     while (*s != '\0') {
         if (*s == (char)c) {
             return (char *)s;
@@ -90,8 +94,9 @@ char *strchr(const char *s, int c) {
     return (void *)0;
 }
 
-char *strrchr(const char *s, int c) {
-    const char *last = (void*)0;
+char *strrchr(const char *s, int c)
+{
+    const char *last = (void *)0;
     char ch = (char)c;
     while (*s) {
         if (*s == ch) {

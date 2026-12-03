@@ -45,9 +45,7 @@ void irq_event_wait(irq_event_t *event, uint64_t *seen)
     io_set_intr(intr);
 }
 
-
-wait_result_t irq_event_wait_until(irq_event_t *event, uint64_t *seen,
-                                   uint64_t deadline_ns)
+wait_result_t irq_event_wait_until(irq_event_t *event, uint64_t *seen, uint64_t deadline_ns)
 {
     uint8_t intr = io_cli();
     spin_lock(&event->wait.lock);
@@ -59,8 +57,7 @@ wait_result_t irq_event_wait_until(irq_event_t *event, uint64_t *seen,
         else if (deadline_ns == UINT64_MAX) {
             if (sleep_on_interruptible_locked(&event->wait))
                 result = WAIT_INTERRUPTED;
-        }
-        else
+        } else
             result = wait_on_timeout_locked(&event->wait, deadline_ns, true);
     } else {
         spin_unlock(&event->wait.lock);

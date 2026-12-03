@@ -25,7 +25,8 @@ extern atomic_64_t wall_clock_offset_ns;
 uint64_t hpet_time_ns(void);
 uint64_t wall_time_ns(void);
 
-static inline uint64_t get_time(void){
+static inline uint64_t get_time(void)
+{
     return wall_time_ns() / 1000000000ULL;
 }
 

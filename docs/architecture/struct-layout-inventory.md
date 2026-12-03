@@ -4,7 +4,7 @@
 本表按源码声明自动清点并逐批人工复核。`固定布局` 表示声明带 `packed`；`设备相关`、`用户接口` 仍须逐项确认真实布局约束。
 行号是清点时的定位辅助，字段整理后可变化；以路径和结构体名为准。每批同时整理对应模块代码风格。
 
-当前共 309 处声明；任务、每 CPU 状态、内存、文件系统、AHCI、USB 和网络栈已逐批复核。其余按模块逐步处理；
+当前共 308 处声明；任务、每 CPU 状态、内存、文件系统、AHCI、USB 和网络栈已逐批复核。其余按模块逐步处理；
 “已审：保留布局”表示确认字段顺序不应随风格整改而变化，不代表这些结构体没有其他语义问题。
 
 | 位置 | 结构体 | 初步分类 | 进度 |
@@ -44,21 +44,21 @@
 | `include/fs/ramfs.h:7` | `ramfs_node` | 内部结构 | 已整理 |
 | `include/fs/ramfs.h:26` | `ramfs_dirent` | 内部结构 | 已整理 |
 | `include/fs/ramfs.h:34` | `ramfs_sb_info` | 内部结构 | 已整理 |
-| `include/lib/atomic.h:6` | `atomic_t` | 内部结构 | 待审 |
-| `include/lib/atomic.h:104` | `atomic_64_t` | 内部结构 | 待审 |
-| `include/lib/bitmap.h:7` | `bitmap_t` | 内部结构 | 待审 |
+| `include/lib/atomic.h:6` | `atomic_t` | 内部结构 | 已整理 |
+| `include/lib/atomic.h:104` | `atomic_64_t` | 内部结构 | 已整理 |
+| `include/lib/bitmap.h:7` | `bitmap_t` | 内部结构 | 已整理 |
 | `include/lib/elf.h:9` | `elf64_header` | 固定布局 | 已审：保留布局 |
 | `include/lib/elf.h:49` | `elf64_section_header` | 固定布局 | 已审：保留布局 |
 | `include/lib/elf.h:125` | `elf64_part_header` | 固定布局 | 已审：保留布局 |
 | `include/lib/elf.h:136` | `elf_image` | 内部结构 | 已整理 |
-| `include/lib/irq_event.h:9` | `irq_event` | 内部结构 | 待审 |
-| `include/lib/my_list.h:7` | `list_head` | 内部结构 | 待审 |
-| `include/lib/safelist.h:11` | `spinlock_t` | 内部结构 | 待审 |
-| `include/lib/safelist.h:17` | `mutex_t` | 内部结构 | 待审 |
-| `include/lib/safelist.h:24` | `rwlock_t` | 内部结构 | 待审 |
-| `include/lib/safelist.h:53` | `spin_list_head` | 内部结构 | 待审 |
-| `include/lib/safelist.h:59` | `mutex_list_head` | 内部结构 | 待审 |
-| `include/lib/safelist.h:65` | `rw_list_head` | 内部结构 | 待审 |
+| `include/lib/irq_event.h:9` | `irq_event` | 内部结构 | 已整理 |
+| `include/lib/my_list.h:7` | `list_head` | 内部结构 | 已整理 |
+| `include/lib/safelist.h:11` | `spinlock_t` | 内部结构 | 已整理 |
+| `include/lib/safelist.h:17` | `mutex_t` | 内部结构 | 已整理 |
+| `include/lib/safelist.h:24` | `rwlock_t` | 内部结构 | 已整理 |
+| `include/lib/safelist.h:53` | `spin_list_head` | 内部结构 | 已整理 |
+| `include/lib/safelist.h:59` | `mutex_list_head` | 内部结构 | 已整理 |
+| `include/lib/safelist.h:65` | `rw_list_head` | 内部结构 | 已整理 |
 | `include/lib/timer_types.h:16` | `timer` | 内部结构 | 已审：保留布局 |
 | `include/lib/wait_queue.h:6` | `wait_queue` | 内部结构 | 已审：保留布局 |
 | `include/machine/acpi.h:8` | `acpi_sdt_header` | 固定布局 | 已审：保留布局 |
@@ -80,7 +80,6 @@
 | `include/machine/disk/ahci.h:377` | `ahci_request` | 设备相关 | 已整理 |
 | `include/machine/disk/ahci.h:395` | `ahci_device_t` | 设备相关 | 已整理 |
 | `include/machine/disk/ahci.h:413` | `ahci_manager_t` | 设备相关 | 已整理 |
-| `include/machine/disk/diskoperation.h:4` | `DiskOperation` | 设备相关 | 待审 |
 | `include/machine/keyboard.h:45` | `kbd_status_t` | 设备相关 | 已整理 |
 | `include/machine/usb/config.h:12` | `usb_bot_interface` | 设备相关 | 已整理 |
 | `include/machine/usb/config.h:21` | `usb_hub_interface` | 设备相关 | 已整理 |
@@ -191,10 +190,10 @@
 | `src/fs/locks.c:16` | `flock_entry` | 内部结构 | 已审：保留布局 |
 | `src/fs/locks.c:23` | `posix_lock` | 内部结构 | 已审：保留布局 |
 | `src/fs/sysfs.c:18` | `sysfs_attr` | 内部结构 | 已审：保留布局 |
-| `src/lib/klog.c:22` | `klog_record_t` | 内部结构 | 待审 |
-| `src/lib/klog.c:32` | `klog_reader_t` | 内部结构 | 待审 |
-| `src/lib/lock.c:97` | `wait_queue_entry` | 内部结构 | 待审 |
-| `src/lib/lock.c:178` | `rw_waiter` | 内部结构 | 待审 |
+| `src/lib/klog.c:22` | `klog_record_t` | 内部结构 | 已整理 |
+| `src/lib/klog.c:32` | `klog_reader_t` | 内部结构 | 已整理 |
+| `src/lib/lock.c:97` | `wait_queue_entry` | 内部结构 | 已整理 |
+| `src/lib/lock.c:178` | `rw_waiter` | 内部结构 | 已整理 |
 | `src/machine/acpi_madt.c:16` | `rsdp_descriptor` | 固定布局 | 已审：保留布局 |
 | `src/machine/acpi_madt.c:24` | `rsdp_descriptor_2` | 固定布局 | 已审：保留布局 |
 | `src/machine/acpi_madt.c:32` | `acpi_hpet` | 固定布局 | 已审：保留布局 |
