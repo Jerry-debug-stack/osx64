@@ -5,35 +5,43 @@
 #include "lib/string.h"
 #include "uerror.h"
 
-static bool ext2_uuid_super_valid(const uint8_t *buf) {
+static bool ext2_uuid_super_valid(const uint8_t *buf)
+{
     return buf[EXT2_MAGIC_OFFSET] == (EXT2_SUPER_MAGIC & 0xff) &&
            buf[EXT2_MAGIC_OFFSET + 1] == (EXT2_SUPER_MAGIC >> 8);
 }
 
-static int ext2_uuid_location(const partition_t *part, uint64_t *lba,
-                              uint32_t *count, uint32_t *offset,
-                              uint32_t *bytes)
+static int ext2_uuid_location(const partition_t *part, uint64_t *lba, uint32_t *count,
+                              uint32_t *offset, uint32_t *bytes)
 {
-    if (!part) return -1;
+    if (!part)
+        return -1;
     if (part->device.block_size == 512) {
-        *lba = 2; *count = 2; *offset = 0; *bytes = 1024;
+        *lba = 2;
+        *count = 2;
+        *offset = 0;
+        *bytes = 1024;
     } else if (part->device.block_size == 4096) {
-        *lba = 0; *count = 1; *offset = 1024; *bytes = 4096;
+        *lba = 0;
+        *count = 1;
+        *offset = 1024;
+        *bytes = 4096;
     } else {
         return -1;
     }
     return 0;
 }
 
-static void uuid_to_string(uint8_t *uuid, char *out) {
+static void uuid_to_string(uint8_t *uuid, char *out)
+{
     // 十六进制字符表
     const char hex[] = "0123456789abcdef";
     int pos = 0;
 
     for (int i = 0; i < 16; i++) {
         // 取当前字节的高 4 位和低 4 位
-        uint8_t high = uuid[i] >> 4;   // 高半字节
-        uint8_t low  = uuid[i] & 0x0F; // 低半字节
+        uint8_t high = uuid[i] >> 4;  // 高半字节
+        uint8_t low = uuid[i] & 0x0F; // 低半字节
 
         // 转换为字符并存入缓冲区
         out[pos++] = hex[high];
@@ -45,10 +53,11 @@ static void uuid_to_string(uint8_t *uuid, char *out) {
         }
     }
 
-    out[36] = '\0';  // 字符串结束符
+    out[36] = '\0'; // 字符串结束符
 }
 
-int ext2_read_uuid(partition_t *part){
+int ext2_read_uuid(partition_t *part)
+{
     uint64_t lba;
     uint32_t count, offset, bytes;
     if (ext2_uuid_location(part, &lba, &count, &offset, &bytes) != 0)
@@ -71,7 +80,7 @@ int ext2_read_uuid(partition_t *part){
         kfree(buf);
         return OS_ERR_NO_MEMORY;
     }
-    uuid_to_string(uuid,new_uuid);
+    uuid_to_string(uuid, new_uuid);
     char *old_uuid = part->uuid;
     part->uuid = new_uuid;
     if (old_uuid)
@@ -80,14 +89,19 @@ int ext2_read_uuid(partition_t *part){
     return 0;
 }
 
-static int uuid_hex_digit(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+static int uuid_hex_digit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
     return -1;
 }
 
-static int uuid_from_string(const char *str, uint8_t *uuid) {
+static int uuid_from_string(const char *str, uint8_t *uuid)
+{
     if (!str)
         return -1;
     for (int pos = 0; pos < 36; pos++) {
@@ -111,7 +125,8 @@ static int uuid_from_string(const char *str, uint8_t *uuid) {
     return i == 36 ? 0 : -1;
 }
 
-int ext2_write_uuid(partition_t *part, const char *uuid_str) {
+int ext2_write_uuid(partition_t *part, const char *uuid_str)
+{
     uint64_t lba;
     uint32_t count, offset, bytes;
     if (ext2_uuid_location(part, &lba, &count, &offset, &bytes) != 0)
@@ -120,7 +135,8 @@ int ext2_write_uuid(partition_t *part, const char *uuid_str) {
     if (uuid_from_string(uuid_str, new_uuid) != 0)
         return OS_ERR_INVALID;
     uint8_t *buf = kmalloc(bytes);
-    if (!buf) return OS_ERR_NO_MEMORY;
+    if (!buf)
+        return OS_ERR_NO_MEMORY;
 
     /* ext2 superblock starts 1024 bytes into the partition. */
     int result = partition_read(&part->device, lba, count, buf);
@@ -144,5 +160,3 @@ int ext2_write_uuid(partition_t *part, const char *uuid_str) {
     kfree(buf);
     return result == 0 ? 0 : (result < 0 ? result : OS_ERR_IO);
 }
-
-

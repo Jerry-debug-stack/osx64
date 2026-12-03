@@ -17,13 +17,13 @@
 | `include/fs/block.h:136` | `mbr_entry_t` | 固定布局 | 已审：保留布局 |
 | `include/fs/block.h:145` | `mbr_t` | 固定布局 | 已审：保留布局 |
 | `include/fs/block_cache.h:23` | `block_cache_stats` | 内部结构 | 已审：保留布局 |
-| `include/fs/ext2.h:126` | `ext2_super_block` | 固定布局 | 待审 |
-| `include/fs/ext2.h:185` | `ext2_group_desc_cache` | 内部结构 | 待审 |
-| `include/fs/ext2.h:199` | `ext2_fs_info` | 内部结构 | 待审 |
-| `include/fs/ext2.h:213` | `ext2_group_desc` | 固定布局 | 待审 |
-| `include/fs/ext2.h:228` | `ext2_inode` | 固定布局 | 待审 |
-| `include/fs/ext2.h:272` | `ext2_dir_entry_2` | 固定布局 | 待审 |
-| `include/fs/ext2.h:286` | `ext2_dir_entry` | 固定布局 | 待审 |
+| `include/fs/ext2.h:126` | `ext2_super_block` | 固定布局 | 已审：保留布局 |
+| `include/fs/ext2.h:185` | `ext2_group_desc_cache` | 内部结构 | 已整理 |
+| `include/fs/ext2.h:199` | `ext2_fs_info` | 内部结构 | 已整理 |
+| `include/fs/ext2.h:213` | `ext2_group_desc` | 固定布局 | 已审：保留布局 |
+| `include/fs/ext2.h:228` | `ext2_inode` | 固定布局 | 已审：保留布局 |
+| `include/fs/ext2.h:272` | `ext2_dir_entry_2` | 固定布局 | 已审：保留布局 |
+| `include/fs/ext2.h:286` | `ext2_dir_entry` | 固定布局 | 已审：保留布局 |
 | `include/fs/fcntl.h:30` | `flock` | 用户 ABI | 已审：保留布局 |
 | `include/fs/fcntl.h:58` | `dirent` | 用户 ABI | 已审：保留布局 |
 | `include/fs/fs.h:19` | `inode` | 内部结构 | 已整理 |
@@ -177,13 +177,13 @@
 | `src/boot_user_bundle.c:16` | `bundle_entry_t` | 内部结构 | 待审 |
 | `src/fs/block_cache.c:17` | `cache_entry` | 内部结构 | 已整理 |
 | `src/fs/block_cache.c:37` | `cache` | 内部结构 | 已审：保留布局 |
-| `src/fs/fat32.c:24` | `fat32_info_t` | 内部结构 | 待审 |
-| `src/fs/fat32.c:46` | `fat32_node_t` | 内部结构 | 待审 |
-| `src/fs/fat32.c:53` | `fat32_entry_t` | 内部结构 | 待审 |
-| `src/fs/fat32.c:64` | `fat32_iter_t` | 内部结构 | 待审 |
-| `src/fs/fat32.c:232` | `fat_chain_cursor_t` | 内部结构 | 待审 |
-| `src/fs/fat32.c:1093` | `fat_dir_slot_t` | 内部结构 | 待审 |
-| `src/fs/fat_case.c:10` | `fat_case_pair_t` | 内部结构 | 待审 |
+| `src/fs/fat32.c:24` | `fat32_info_t` | 内部结构 | 已整理 |
+| `src/fs/fat32.c:46` | `fat32_node_t` | 内部结构 | 已整理 |
+| `src/fs/fat32.c:53` | `fat32_entry_t` | 内部结构 | 已整理 |
+| `src/fs/fat32.c:64` | `fat32_iter_t` | 内部结构 | 已整理 |
+| `src/fs/fat32.c:232` | `fat_chain_cursor_t` | 内部结构 | 已整理 |
+| `src/fs/fat32.c:1093` | `fat_dir_slot_t` | 内部结构 | 已整理 |
+| `src/fs/fat_case.c:10` | `fat_case_pair_t` | 生成数据表 | 已审：保留布局 |
 | `src/fs/file_cache.c:22` | `file_page` | 内部结构 | 已整理 |
 | `src/fs/file_cache.c:41` | `file_cache` | 内部结构 | 已整理 |
 | `src/fs/gpt.c:13` | `gpt_header_t` | 固定布局 | 已审：保留布局 |
@@ -253,11 +253,11 @@
 | `usr/include/sysapi.h:32` | `os_itimerspec` | 用户 ABI | 已审：保留布局 |
 | `usr/include/sysapi.h:37` | `os_itimerval` | 用户 ABI | 已审：保留布局 |
 | `usr/include/sysapi.h:44` | `stat` | 用户 ABI | 已审：保留布局 |
-| `usr/include/uext2.h:119` | `ext2_super_block` | 固定布局 | 待审 |
-| `usr/include/uext2.h:182` | `ext2_group_desc` | 固定布局 | 待审 |
-| `usr/include/uext2.h:197` | `ext2_inode` | 固定布局 | 待审 |
-| `usr/include/uext2.h:237` | `ext2_dir_entry_2` | 固定布局 | 待审 |
-| `usr/include/uext2.h:248` | `ext2_dir_entry` | 固定布局 | 待审 |
+| `usr/include/uext2.h:119` | `ext2_super_block` | 固定布局 | 已审：保留布局 |
+| `usr/include/uext2.h:182` | `ext2_group_desc` | 固定布局 | 已审：保留布局 |
+| `usr/include/uext2.h:197` | `ext2_inode` | 固定布局 | 已审：保留布局 |
+| `usr/include/uext2.h:237` | `ext2_dir_entry_2` | 固定布局 | 已审：保留布局 |
+| `usr/include/uext2.h:248` | `ext2_dir_entry` | 固定布局 | 已审：保留布局 |
 | `usr/include/uinput.h:7` | `input_line_reader` | 用户接口 | 待审 |
 | `usr/include/unet.h:9` | `udp_peer` | 用户接口 | 待审 |
 | `usr/include/unet.h:55` | `net_icmp_error` | 用户接口 | 待审 |
