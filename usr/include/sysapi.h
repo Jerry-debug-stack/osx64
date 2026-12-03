@@ -9,21 +9,21 @@
 #include "upoll.h"
 
 typedef int64_t ssize_t;
-typedef int64_t loff_t; 
+typedef int64_t loff_t;
 typedef loff_t off_t;
 
 typedef struct dirent {
-    uint64_t d_ino;      // inode 号
-    uint16_t d_reclen;   // 记录长度
-    uint8_t  d_type;     // 文件类型
-    char     d_name[];   // 文件名
+    uint64_t d_ino;    // inode 号
+    uint16_t d_reclen; // 记录长度
+    uint8_t d_type;    // 文件类型
+    char d_name[];     // 文件名
 } dirent_t;
 
 _Static_assert(offsetof(dirent_t, d_name) == 11, "directory entry user ABI layout");
 
 typedef struct utimespec {
     uint64_t tv_sec;  // 秒
-    uint64_t   tv_nsec; // 纳秒
+    uint64_t tv_nsec; // 纳秒
 } utimespec_t;
 
 typedef struct os_timespec {
@@ -59,9 +59,9 @@ typedef struct stat {
     uint64_t rdev;
     uint64_t blksize;
     uint64_t blocks;
-    int64_t  atime_sec;
-    int64_t  mtime_sec;
-    int64_t  ctime_sec;
+    int64_t atime_sec;
+    int64_t mtime_sec;
+    int64_t ctime_sec;
     uint32_t nlink;
     uint32_t uid;
     uint32_t gid;
@@ -95,7 +95,7 @@ int dup(int oldfd);
 int dup2(int oldfd, int newfd);
 int os_fcntl(int fd, int command, uintptr_t argument);
 int getcwd(char *buf, size_t size);
-int mount(const char *dev_path,const char *to_path);
+int mount(const char *dev_path, const char *to_path);
 /* umount: 0 detached and flushed; negative OS_ERR_* means detachment failed;
  * positive -OS_ERR_* means detached but device cache flush failed. */
 int umount(const char *target_path);
@@ -114,8 +114,8 @@ int fork(void);
 /* On failure execv/execve return a negative OS_ERR_* value.
  * On success they replace the caller and do not return. */
 /* argv[0] is the executable name; native _user_start strips it for main. */
-int execv(const char* path, char* const argv[]);
-int execve(const char* path, char* const argv[], char* const envp[]);
+int execv(const char *path, char *const argv[]);
+int execve(const char *path, char *const argv[], char *const envp[]);
 int reboot(int cmd);
 int clock_gettime(utimespec_t *u);
 /* Elapsed-time deadlines use this clock; wall-time corrections do not move it. */
@@ -145,22 +145,17 @@ int udp_open(uint16_t local_port);
 int udp_open_ex(uint16_t local_port, uint32_t flags);
 int udp_sendto(int fd, const udp_peer_t *peer, const void *data, size_t length);
 int udp_path_mtu(uint32_t destination);
-int udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity,
-                 uint32_t timeout_ms);
+int udp_recvfrom(int fd, udp_peer_t *peer, void *data, size_t capacity, uint32_t timeout_ms);
 int net_get_error(int fd, net_icmp_error_t *error);
 int net_get_info(net_interface_info_t *info);
 int net_set_config(const net_ipv4_config_t *config);
 int net_if_get(uint32_t ifindex, net_if_info_t *info);
 int net_if_replace(uint32_t ifindex, const net_if_config_t *config);
-int net_route_query(uint32_t destination, uint32_t local_address,
-                    net_route_result_t *result);
-int udp_open_bound(uint16_t port, uint32_t flags, uint32_t ifindex,
-                   uint32_t local_address);
-int tcp_connect_bound(const udp_peer_t *peer, uint32_t local_address,
-                      uint32_t timeout_ms);
+int net_route_query(uint32_t destination, uint32_t local_address, net_route_result_t *result);
+int udp_open_bound(uint16_t port, uint32_t flags, uint32_t ifindex, uint32_t local_address);
+int tcp_connect_bound(const udp_peer_t *peer, uint32_t local_address, uint32_t timeout_ms);
 int tcp_listen_bound(uint16_t port, uint32_t local_address);
-int net_probe_address_if(uint32_t ifindex, uint32_t address,
-                         uint32_t netmask);
+int net_probe_address_if(uint32_t ifindex, uint32_t address, uint32_t netmask);
 int net_probe_address(uint32_t address, uint32_t netmask);
 /* The timeout includes ARP resolution. NET_TIMEOUT_INFINITE disables the
  * caller deadline; the SYN retry policy still fails after
@@ -187,8 +182,7 @@ int tcp_get_status(int fd, net_tcp_status_t *status);
 int tcp_send(int fd, const void *data, size_t length, uint32_t timeout_ms);
 /* Urgent bytes remain in the ordinary byte stream; get_status reports the
  * receive boundary. See RFC 6093. */
-int tcp_send_urgent(int fd, const void *data, size_t length,
-                    uint32_t timeout_ms);
+int tcp_send_urgent(int fd, const void *data, size_t length, uint32_t timeout_ms);
 int tcp_recv(int fd, void *data, size_t capacity, uint32_t timeout_ms);
 /* Send FIN while keeping the fd open for reads. On NET_ERR_TIMEOUT, retry
  * or close(fd)

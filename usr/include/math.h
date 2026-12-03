@@ -4,19 +4,22 @@
 #include <stdint.h>
 #include "ustring.h"
 
-static inline int isnan(double x) {
+static inline int isnan(double x)
+{
     uint64_t u;
     memcpy(&u, &x, sizeof(u));
     return (u & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL;
 }
 
-static inline int isinf(double x) {
+static inline int isinf(double x)
+{
     uint64_t u;
     memcpy(&u, &x, sizeof(u));
     return (u & 0x7fffffffffffffffULL) == 0x7ff0000000000000ULL;
 }
 
-static inline double modf(double x, double *iptr) {
+static inline double modf(double x, double *iptr)
+{
     // 处理负数：转化为正数处理，最后恢复符号
     if (x < 0) {
         double pos_int;
@@ -29,7 +32,7 @@ static inline double modf(double x, double *iptr) {
         *iptr = x;
         return 0.0;
     }
-    long long int_part = (long long)x;   // 向零取整
+    long long int_part = (long long)x; // 向零取整
     *iptr = (double)int_part;
     return x - *iptr;
 }
