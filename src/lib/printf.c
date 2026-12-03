@@ -2,6 +2,8 @@
 #include "mm/mm.h"
 #include "view/view.h"
 #include "machine/uart.h"
+#include "lib/klog.h"
+#include "lib/string.h"
 #include "lib/io.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -13,6 +15,15 @@ extern screen_t tty_screens[MAX_TTYS];
 
 static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list args);
 
+static enum klog_level legacy_level(const char *message)
+{
+    if (!strncmp(message, "[ PANIC", 7)) return KLOG_CRITICAL;
+    if (!strncmp(message, "[ ERROR", 7) || !strncmp(message, "ERROR", 5))
+        return KLOG_ERROR;
+    if (!strncmp(message, "[ WARN", 6)) return KLOG_WARN;
+    return KLOG_INFO;
+}
+
 uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore, ...)
 {
     char buf[1024];
@@ -20,12 +31,14 @@ uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore,
     va_start(args, color_fore);
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    uart_write(buf, written);
-    if (__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
-        kernel_write(1,buf,written);
-    } else if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
+    klog_append(legacy_level(buf), "kernel", buf, written);
+    if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
+        uart_write(buf, written);
+    }
+    if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
         screen_print(&tty_screens[0], buf, color_back, color_fore);
-    } else {
+    } else if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         color_print(buf, color_back, color_fore);
     }
     return written;
@@ -37,15 +50,38 @@ uint32_t wb_printf(const char* fmt,...){
     va_start(args, fmt);
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    uart_write(buf, written);
-    if (__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
-        kernel_write(1,buf,written);
-    } else if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
+    klog_append(legacy_level(buf), "kernel", buf, written);
+    if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
+        uart_write(buf, written);
+    }
+    if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
         screen_print(&tty_screens[0], buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
-    } else {
+    } else if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         color_print(buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
     }
     return written;
+}
+
+void klogf(enum klog_level level, const char *source, const char *fmt, ...)
+{
+    char buf[384];
+    va_list args;
+    va_start(args, fmt);
+    uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    klog_append(level, source, buf, written);
+    if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
+        uart_write(buf, written);
+        uart_write("\n", 1);
+        if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
+            screen_print(&tty_screens[0], buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
+            screen_print(&tty_screens[0], "\n", VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
+        } else {
+            color_print(buf, VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
+            color_print("\n", VIEW_COLOR_BLACK, VIEW_COLOR_WHITE);
+        }
+    }
 }
 
 void panic(const char *fmt, ...)

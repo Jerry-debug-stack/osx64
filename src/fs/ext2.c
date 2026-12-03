@@ -8,6 +8,7 @@
 #include "lib/string.h"
 #include "view/view.h"
 #include "lib/timer.h"
+#include "lib/klog.h"
 
 #define NOATIME
 #define EXT2_READ_WINDOW_BYTES (32U * 1024U)
@@ -284,12 +285,18 @@ static inode_t *ext2_read_root_inode(struct super_block *sb, int *error){
     info->block_size = 1024 << ext2sb->s_log_block_size;
     info->inode_size = EXT2_INODE_SIZE(ext2sb);
     *error = ext2_load_group_descs(sb);
-    if (*error < 0)
+    if (*error < 0) {
+        klogf(KLOG_ERROR, "ext2", "%s: group descriptor load failed (%d)",
+              sb->part->device.name, *error);
         goto out_super_block;
+    }
     loaded_groups = true;
     *error = ext2_read_inode(sb,EXT2_ROOT_INO,&ei);
-    if (*error < 0)
+    if (*error < 0) {
+        klogf(KLOG_ERROR, "ext2", "%s: root inode load failed (%d)",
+              sb->part->device.name, *error);
         goto out_super_block;
+    }
     inode = ext2_create_VFS_inode(sb,&ei,EXT2_ROOT_INO);
     if (!inode) {
         *error = OS_ERR_NO_MEMORY;
@@ -3580,17 +3587,32 @@ static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
         return OS_ERR_UNSUPPORTED;
 
     ret = ext2_rw_super(sb, buffer, true);
-    if (ret < 0) return ret == OS_ERR_NO_MEMORY ? ret : OS_ERR_IO;
+    if (ret < 0) {
+        klogf(KLOG_ERROR, "ext2", "%s: superblock read failed (%d)",
+              sb->part->device.name, ret);
+        return ret == OS_ERR_NO_MEMORY ? ret : OS_ERR_IO;
+    }
     memcpy(es, buffer, sizeof(struct ext2_super_block));
-    if (es->s_magic != EXT2_SUPER_MAGIC || es->s_log_block_size > 2)
+    if (es->s_magic != EXT2_SUPER_MAGIC || es->s_log_block_size > 2) {
+        klogf(KLOG_WARN, "ext2", "%s: invalid superblock magic=%#x block_log=%u",
+              sb->part->device.name, es->s_magic, es->s_log_block_size);
         return OS_ERR_BAD_FORMAT;
+    }
     /* This driver writes ext2 block maps and 32-byte group descriptors.
      * An ext4 volume with extents, checksums or another unimplemented
      * feature must not be mounted writable through the ext2 path. */
-    if (es->s_rev_level > EXT2_DYNAMIC_REV)
+    if (es->s_rev_level > EXT2_DYNAMIC_REV) {
+        klogf(KLOG_WARN, "ext2", "%s: unsupported revision %u",
+              sb->part->device.name, es->s_rev_level);
         return OS_ERR_UNSUPPORTED;
-    if (es->s_rev_level == EXT2_DYNAMIC_REV &&
-        ((es->s_feature_compat &
+    }
+    if (es->s_rev_level != EXT2_DYNAMIC_REV ||
+        !(es->s_feature_incompat & EXT2_FEATURE_INCOMPAT_FILETYPE)) {
+        klogf(KLOG_WARN, "ext2", "%s: FILETYPE feature required for writable mount",
+              sb->part->device.name);
+        return OS_ERR_UNSUPPORTED;
+    }
+    if (((es->s_feature_compat &
           ~(EXT2_FEATURE_COMPAT_EXT_ATTR |
             EXT2_FEATURE_COMPAT_RESIZE_INO |
             EXT2_FEATURE_COMPAT_DIR_INDEX)) ||
@@ -3599,7 +3621,12 @@ static int ext2_read_super(struct super_block *sb, struct ext2_super_block *es)
           ~(EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER |
             EXT2_FEATURE_RO_COMPAT_LARGE_FILE |
             EXT2_FEATURE_RO_COMPAT_EXTRA_ISIZE))))
+    {
+        klogf(KLOG_WARN, "ext2", "%s: unsupported features compat=%#x incompat=%#x ro=%#x",
+              sb->part->device.name, es->s_feature_compat,
+              es->s_feature_incompat, es->s_feature_ro_compat);
         return OS_ERR_UNSUPPORTED;
+    }
     uint32_t block_size = 1024U << es->s_log_block_size;
     if (block_size < sb->part->device.block_size)
         return OS_ERR_BAD_FORMAT;

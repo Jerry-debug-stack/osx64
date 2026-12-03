@@ -9,6 +9,7 @@
 #include "fs/block.h"
 #include "fs/fsmod.h"
 #include "lib/string.h"
+#include "lib/klog.h"
 #include "lib/timer.h"
 #include "view/view.h"
 #include "const.h"
@@ -91,6 +92,7 @@ void init_fs_mem(void){
     (void)locks_init();
     (void)file_cache_init();
     init_vfs_mgr();
+    kernel_thread_link_init("klog-notify", klog_notify_worker, NULL);
     kernel_thread_link_init("fs_cache",dentry_cache_task,NULL);
     kernel_thread_link_init("block-cache", block_cache_worker, NULL);
 }
@@ -111,6 +113,8 @@ static inline void init_vfs_mgr(void){
     }
     if (devfs_chr_register("null", 0666, &null_file_ops, NULL,
                            DENTRY_CHARACTER_DEV, false) != 0)
+        halt();
+    if (klog_dev_init() != 0)
         halt();
     sys_mkdir("/sys",0755);
     if (__vfs_mount_locked(NULL, "/sys", FS_TYPE_SYSFS) ||
@@ -793,7 +797,9 @@ out_destroy_sb:
 out_put_mountpoint:
     dentry_put(mountpoint);
 out_unlock:
-    
+    if (part)
+        klogf(KLOG_WARN, "mount", "%s on %s failed (%d)",
+              part->device.name, target_path, ret);
     return ret;
 }
 

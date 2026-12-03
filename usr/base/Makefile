@@ -8,6 +8,7 @@ $(eval $(call user_program,lspci,usr/base/lspci.c usr/base/sysinfo.c,os/bin/lspc
 $(eval $(call user_program,lsusb,usr/base/lsusb.c usr/base/sysinfo.c,os/bin/lsusb,base))
 $(eval $(call user_program,hexdump,usr/base/hexdump.c usr/base/textutil.c,os/bin/hexdump,base))
 $(eval $(call user_program,clear,usr/base/clear.c,os/bin/clear,base))
+$(eval $(call user_program,dmesg,usr/base/dmesg.c,os/bin/dmesg,base))
 $(eval $(call user_program,file_info,usr/base/file_info.c,os/bin/file_info,base))
 $(eval $(call user_program,truncate,usr/base/truncate.c,os/bin/truncate,base))
 $(eval $(call user_program,reboot,usr/base/reboot.c usr/service/common.c,os/bin/reboot,base))

@@ -129,6 +129,7 @@ static int ensure_directories(void)
     (void)svc_mkdir("/var");
     (void)svc_mkdir("/var/log");
     (void)svc_mkdir(SVC_LOG_DIR);
+    (void)svc_mkdir(SVC_UNIT_LOG_DIR);
     return 0;
 }
 
@@ -441,6 +442,17 @@ static int start_process(unit_t *unit)
     char ready[128];
     ready_path(ready, sizeof(ready), unit);
     unlink(ready);
+    char output_path[160];
+    u_format(output_path, sizeof(output_path), "%s/%s.log",
+             SVC_UNIT_LOG_DIR, unit->id);
+    stat_t output_stat;
+    if (lstat(output_path, &output_stat) == 0 &&
+        output_stat.file_size >= 256 * 1024) {
+        char previous[168];
+        u_format(previous, sizeof(previous), "%s.1", output_path);
+        (void)unlink(previous);
+        (void)rename(output_path, previous);
+    }
     int pid = fork();
     if (pid < 0) {
         unit->state = UNIT_FAILED;
@@ -450,8 +462,12 @@ static int start_process(unit_t *unit)
     if (!pid) {
         int nullfd = open("/dev/null", O_RDWR, 0);
         if (nullfd < 0) exit(127);
-        for (int i = 0; i < 3; i++)
-            if (dup2(nullfd, i) < 0) exit(127);
+        int logfd = open(output_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (dup2(nullfd, 0) < 0 ||
+            dup2(logfd >= 0 ? logfd : nullfd, 1) < 0 ||
+            dup2(logfd >= 0 ? logfd : nullfd, 2) < 0)
+            exit(127);
+        if (logfd > 2) close(logfd);
         if (nullfd > 2) close(nullfd);
         char os_env[96], ready_env[160], release_env[40];
         u_format(os_env, sizeof(os_env), "OS_ROOT=%s", os_root);
