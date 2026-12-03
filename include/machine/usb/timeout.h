@@ -7,8 +7,7 @@
 #define USB_HCD_RETIRE_TIMEOUT_SECONDS 2
 
 /* Unsigned subtraction also handles a wrapping tick counter. */
-static inline int usb_hcd_timed_out(uint64_t started, uint64_t now,
-                                    uint64_t interval)
+static inline int usb_hcd_timed_out(uint64_t started, uint64_t now, uint64_t interval)
 {
     return now - started >= interval;
 }
