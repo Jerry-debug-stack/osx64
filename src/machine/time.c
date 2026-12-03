@@ -304,7 +304,7 @@ void timer_intr_soft(void){
         list_del_init(pos);
         __atomic_store_n(&ctx->timed_out, 1, __ATOMIC_RELEASE);
         pcb_t *task = ctx->timer.task;
-        wait_queue_t *wq = ctx->wq;
+        wait_queue_t *wq = ctx->wait_queue;
         bool woke = false;
         spin_lock(&wq->lock);
         if (task->wait_list_item.next != &task->wait_list_item) {
@@ -578,7 +578,7 @@ static bool task_timer_travel(pcb_t *task, CPU_ITEM *from_cpu, CPU_ITEM *to_cpu)
         timer_list_insert(to_cpu, timer);
         to_cpu->timer_migrate_count++;
     }
-    task->cpuid = to_cpu->logic_id;
+    task->cpu_id = to_cpu->logic_id;
     list_del_init(&task->ready_list_item);
     list_add_tail(&task->ready_list_item, &to_cpu->ready_list.list);
     if (from_cpu->total_ready_num)

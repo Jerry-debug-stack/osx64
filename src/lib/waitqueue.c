@@ -126,7 +126,7 @@ wait_result_t wait_on_timeout_locked(wait_queue_t *wq, uint64_t deadline_ns,
         spin_unlock(&task_manager.all_list.lock);
     }
 
-    ctx->wq = wq;
+    ctx->wait_queue = wq;
     ctx->refs = 2;
     ctx->timed_out = 0;
     ctx->timer_done = 0;

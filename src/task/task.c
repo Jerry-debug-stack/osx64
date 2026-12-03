@@ -24,9 +24,10 @@ extern int fd_close(pcb_t *proc, int fd);
 #define RESCHED_WAKE_IO 2U
 
 extern void asm_task_start_go_out(void);
-extern void task_switch_unlock(pcb_t *old,pcb_t *new,spinlock_t *lock,
-                               uint32_t *preempt_num, bool finishing_exit);
-extern void task_switch_double_unlock(pcb_t *old,pcb_t *new,spinlock_t *lock, uint32_t *preempt_num,spinlock_t *wq_lock);
+extern void task_switch_unlock(pcb_t *old, pcb_t *new, spinlock_t *lock, uint32_t *preempt_num,
+                               bool finishing_exit);
+extern void task_switch_double_unlock(pcb_t *old, pcb_t *new, spinlock_t *lock,
+                                      uint32_t *preempt_num, spinlock_t *wq_lock);
 extern _Noreturn void asm_task_start(uint64_t rsp);
 extern void asm_fork_child_back(void);
 
@@ -34,14 +35,14 @@ extern void init(void);
 extern void idle(void);
 
 task_manager_t task_manager;
-pcb_t *pcb_of_init;
+pcb_t *init_pcb;
 
 static void publish_task(pcb_t *new_task);
-static void add_to_cpu_n_ready_list(pcb_t *task,uint32_t n);
+static void add_to_cpu_n_ready_list(pcb_t *task, uint32_t n);
 static void free_task(pcb_t *task);
 static void reparent_children(pcb_t *task);
-static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void *arg);
-static pcb_t *kernel_thread(char *name, void *addr,pcb_t *parent,uint32_t n,void *arg);
+static pcb_t *put_thread(char *name, void *addr, pcb_t *parent, bool is_kernel_thread, void *arg);
+static pcb_t *kernel_thread(char *name, void *addr, pcb_t *parent, uint32_t n, void *arg);
 
 void init_task(void)
 {
@@ -51,41 +52,42 @@ void init_task(void)
     spin_lock_init(&task_manager.id_lock);
     spin_lock_init(&task_manager.parent_lock);
     /* 各个cpu的idle进程 */
-    CPU_ITEM* item;
-    for(uint32_t i = 0;i < cpus->total_num;i++){
+    CPU_ITEM *item;
+    for (uint32_t i = 0; i < cpus->total_num; i++) {
         item = &cpus->items[i];
         spin_list_init(&item->ready_list);
         item->total_ready_num = 0;
-        pcb_t *pcb_of_idle = put_thread("idle",idle,NULL,true,NULL);
-        if (!pcb_of_idle)
+        pcb_t *idle_task = put_thread("idle", idle, NULL, true, NULL);
+        if (!idle_task)
             halt();
-        pcb_of_idle->cpuid = i;
-        publish_task(pcb_of_idle);
-        item->idle = pcb_of_idle;
-        item->now_running = pcb_of_idle;
+        idle_task->cpu_id = i;
+        publish_task(idle_task);
+        item->idle = idle_task;
+        item->now_running = idle_task;
         __atomic_store_n(&item->idle_hint, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&item->resched_flags, 0, __ATOMIC_RELAXED);
         item->io_preempt_used = 0;
     }
     /* 初始化init进程 */
-    pcb_of_init = kernel_thread("init",init,NULL,-1,NULL);
+    init_pcb = kernel_thread("init", init, NULL, -1, NULL);
 }
 
-static pcb_t *kernel_thread(char *name, void *addr,pcb_t *parent,uint32_t n,void *arg){
+static pcb_t *kernel_thread(char *name, void *addr, pcb_t *parent, uint32_t n, void *arg)
+{
     uint32_t target;
-    if (n == (uint32_t)-1){
+    if (n == (uint32_t)-1) {
         target = get_logic_cpu_id();
-    }else{
+    } else {
         target = n;
     }
     uint8_t intr = io_cli();
-    pcb_t *ret = put_thread(name,addr,parent,true,arg);
+    pcb_t *ret = put_thread(name, addr, parent, true, arg);
     /* These callers have no recovery path if a kernel service is missing. */
     if (!ret)
         halt();
-    ret->cpuid = target;
+    ret->cpu_id = target;
     publish_task(ret);
-    add_to_cpu_n_ready_list(ret,target);
+    add_to_cpu_n_ready_list(ret, target);
     io_set_intr(intr);
     return ret;
 }
@@ -98,7 +100,7 @@ extern uint64_t *vir_ptable4;
  * parent不是自己,则可能随时退出,进而可能访问无效内存(new_task->parent)
  * parent选项的存在是为了可能的疑难问题
  */
-static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void *arg)
+static pcb_t *put_thread(char *name, void *addr, pcb_t *parent, bool is_kernel_thread, void *arg)
 {
     pcb_t *new_task = kmalloc(DEFAULT_PCB_SIZE);
     if (!new_task)
@@ -114,7 +116,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->cr3 = (uint64_t)vir_ptable4;
     new_task->user_brk = USER_HEAP_START;
     new_task->vm_regions = NULL;
-    new_task->cpuid = 0;
+    new_task->cpu_id = 0;
     new_task->preempt_num = 0;
     new_task->io_wakeup_sampled = 0;
     new_task->io_wakeup_stamp = 0;
@@ -130,26 +132,22 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->last_connect_error_valid = 0;
     new_task->fpu.used_fpu = false;
     new_task->fpu.fpu_dirty = false;
-    /* childs */
-    spin_list_init(&new_task->childs);
+    /* children */
+    spin_list_init(&new_task->children);
     /* name */
-    if (name)
-    {
-        uint32_t length = strlen((const char*)name);
+    if (name) {
+        uint32_t length = strlen((const char *)name);
         new_task->name = kmalloc(length + 1);
         if (!new_task->name) {
             kfree(new_task);
             return NULL;
         }
         strcpy(new_task->name, name);
-    }
-    else
-    {
+    } else {
         new_task->name = NULL;
     }
     /* Take the parent's cwd reference only after all allocations succeed. */
-    if (parent)
-    {
+    if (parent) {
         new_task->cwd = parent->cwd;
         if (new_task->cwd)
             getin_cwd(new_task->cwd);
@@ -159,9 +157,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
         new_task->user_gs_base = parent->user_gs_base;
         new_task->user_fs_base = parent->user_fs_base;
         new_task->parent = parent;
-    }
-    else
-    {
+    } else {
         new_task->cwd = NULL;
         new_task->root = NULL;
         new_task->user_gs_base = 0;
@@ -169,7 +165,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
         new_task->parent = NULL;
     }
     memset(new_task->fds, 0, sizeof(new_task->fds));
-    new_task->is_ker = is_ker;
+    new_task->is_kernel_thread = is_kernel_thread;
     new_task->magic = TASK_MAGIC;
     new_task->signal = 0;
     new_task->terminate_requested = false;
@@ -185,7 +181,7 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     new_task->termination_signal = 0;
     new_task->io_wait.refs = 0;
     new_task->io_wait.timer_done = 1;
-    new_task->io_wait.wq = NULL;
+    new_task->io_wait.wait_queue = NULL;
     INIT_LIST_HEAD(&new_task->io_wait.expired_item);
     INIT_LIST_HEAD(&new_task->io_wait.timer.list_item);
     INIT_LIST_HEAD(&new_task->io_wait.timer.in_task_item);
@@ -195,22 +191,23 @@ static pcb_t *put_thread(char *name, void *addr, pcb_t *parent,bool is_ker,void 
     INIT_LIST_HEAD(&new_task->sched_timer.in_task_item);
     /* start up 栈空间 */
     registers_t *reg = (void *)((uint64_t)new_task + DEFAULT_PCB_SIZE - sizeof(registers_t));
-    task_start_t *task_start = (void *)((uint64_t)new_task + DEFAULT_PCB_SIZE - (sizeof(registers_t) + sizeof(task_start_t)));
+    task_start_t *task_start = (void *)((uint64_t)new_task + DEFAULT_PCB_SIZE -
+                                        (sizeof(registers_t) + sizeof(task_start_t)));
     memset(task_start, 0, sizeof(registers_t) + sizeof(task_start_t));
-    
+
     task_start->ret = (uint64_t)asm_task_start_go_out;
-    if (is_ker){
+    if (is_kernel_thread) {
         reg->cs = SELECTOR_KERNEL_CS;
         reg->ds = reg->es = reg->ss = SELECTOR_KERNEL_DS;
         reg->rflags = 0x202;
         reg->rip = (uint64_t)addr;
-    }else{
+    } else {
         reg->cs = SELECTOR_APPLICATION_CS;
         reg->ds = reg->es = reg->ss = SELECTOR_APPLICATION_DS;
         reg->rflags = 0x202;
         reg->rip = 0;
     }
-    
+
     reg->rsp = (uint64_t)new_task + DEFAULT_PCB_SIZE;
     reg->rdi = (uint64_t)arg;
 
@@ -225,23 +222,20 @@ static void publish_task(pcb_t *new_task)
     new_task->pid = task_manager.next_free_id;
     task_manager.next_free_id++;
     if (!new_task->pgid)
-        new_task->pgid = new_task->parent ?
-                         __atomic_load_n(&new_task->parent->pgid,
-                                         __ATOMIC_ACQUIRE) :
-                         new_task->pid;
+        new_task->pgid = new_task->parent
+                             ? __atomic_load_n(&new_task->parent->pgid, __ATOMIC_ACQUIRE)
+                             : new_task->pid;
     if (!new_task->sid)
-        new_task->sid = new_task->parent ?
-                        __atomic_load_n(&new_task->parent->sid,
-                                        __ATOMIC_ACQUIRE) :
-                        new_task->pid;
-    if (task_manager.next_free_id == (uint64_t)-1L){
+        new_task->sid = new_task->parent ? __atomic_load_n(&new_task->parent->sid, __ATOMIC_ACQUIRE)
+                                         : new_task->pid;
+    if (task_manager.next_free_id == (uint64_t)-1L) {
         halt();
     }
     spin_list_add_tail(&new_task->all_list, &task_manager.all_list);
     spin_unlock_preempt(&task_manager.id_lock);
     if (new_task->parent) {
         spin_lock(&task_manager.parent_lock);
-        spin_list_add_tail(&new_task->child_list_item, &new_task->parent->childs);
+        spin_list_add_tail(&new_task->child_list_item, &new_task->parent->children);
         spin_unlock(&task_manager.parent_lock);
     }
 }
@@ -251,19 +245,20 @@ static inline bool ready_linked(pcb_t *task)
     return task->ready_list_item.next != &task->ready_list_item;
 }
 
-static void add_to_cpu_n_ready_list(pcb_t *task,uint32_t n){
-    if (n >= cpus->total_num){
+static void add_to_cpu_n_ready_list(pcb_t *task, uint32_t n)
+{
+    if (n >= cpus->total_num) {
         halt();
     }
     /* The reserved debug CPU never runs scheduled tasks. */
     if (cpus->items[n].debug_core)
         n = 0;
-    task->cpuid = n;
+    task->cpu_id = n;
     spin_list_head_t *tar_ready_list = &cpus->items[n].ready_list;
     spin_lock(&tar_ready_list->lock);
     //list_add_tail(&task->ready_list_item,&tar_ready_list->list);
     if (!ready_linked(task)) {
-        list_add(&task->ready_list_item,&tar_ready_list->list);
+        list_add(&task->ready_list_item, &tar_ready_list->list);
         cpus->items[n].total_ready_num++;
     }
     spin_unlock(&tar_ready_list->lock);
@@ -273,27 +268,18 @@ static inline void switch_cr3_if_needed(pcb_t *will_run)
 {
     uint64_t current_cr3;
     uint64_t new_cr3 = (uint64_t)easy_linear2phy(will_run->cr3);
-    __asm__ __volatile__ (
-        "mov %%cr3, %0"
-        : "=r"(current_cr3)
-        :
-        : "memory"
-    );
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
     if (current_cr3 == new_cr3)
         return;
-    __asm__ __volatile__ (
-        "mov %0, %%cr3"
-        :
-        : "r"(new_cr3)
-        : "memory"
-    );
+    __asm__ __volatile__("mov %0, %%cr3" : : "r"(new_cr3) : "memory");
 }
 
-static void handle_fpu_sse(pcb_t *prev){
+static void handle_fpu_sse(pcb_t *prev)
+{
     if (prev->fpu.fpu_dirty) {
         // 保存当前 FPU 状态到 prev 的 PCB
-        asm volatile ("fxsave %0" : "=m" (prev->fpu.fpu_save_area) :: "memory");
-        prev->fpu.fpu_dirty = false;            // 清除脏标志
+        asm volatile("fxsave %0" : "=m"(prev->fpu.fpu_save_area)::"memory");
+        prev->fpu.fpu_dirty = false; // 清除脏标志
     }
     uint64_t cr0 = read_cr0();
     cr0 |= CR0_TS;
@@ -305,16 +291,12 @@ static void sample_io_wakeup_run(CPU_ITEM *cpu, pcb_t *task)
     if (!task->io_wakeup_sampled)
         return;
     task->io_wakeup_sampled = 0;
-    uint64_t delta = hpet_elapsed_ticks(task->io_wakeup_stamp,
-                                         hpet_counter_now());
+    uint64_t delta = hpet_elapsed_ticks(task->io_wakeup_stamp, hpet_counter_now());
     __atomic_fetch_add(&cpu->io_wakeup_samples, 1, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&cpu->io_wakeup_latency_ticks, delta,
-                       __ATOMIC_RELAXED);
-    uint64_t old = __atomic_load_n(&cpu->io_wakeup_latency_max_ticks,
-                                    __ATOMIC_RELAXED);
+    __atomic_fetch_add(&cpu->io_wakeup_latency_ticks, delta, __ATOMIC_RELAXED);
+    uint64_t old = __atomic_load_n(&cpu->io_wakeup_latency_max_ticks, __ATOMIC_RELAXED);
     if (delta > old)
-        __atomic_store_n(&cpu->io_wakeup_latency_max_ticks, delta,
-                         __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu->io_wakeup_latency_max_ticks, delta, __ATOMIC_RELAXED);
 }
 
 static uint64_t hpet_ticks_to_ns(uint64_t ticks)
@@ -324,8 +306,7 @@ static uint64_t hpet_ticks_to_ns(uint64_t ticks)
         return 0;
     uint64_t seconds = ticks / freq;
     uint64_t remainder = ticks % freq;
-    return seconds * 1000000000ULL +
-           (remainder * 1000000000ULL) / freq;
+    return seconds * 1000000000ULL + (remainder * 1000000000ULL) / freq;
 }
 
 static void task_account_runtime(pcb_t *task, uint64_t now)
@@ -339,7 +320,7 @@ static void task_account_runtime(pcb_t *task, uint64_t now)
 void syscall_account_enter(void)
 {
     pcb_t *task = get_current();
-    if (!task || task->is_ker || task->in_syscall)
+    if (!task || task->is_kernel_thread || task->in_syscall)
         return;
     task->in_syscall = true;
     task->syscall_run_start_hpet = hpet_counter_now();
@@ -352,24 +333,23 @@ void syscall_account_exit(void)
     if (!task || !task->in_syscall)
         return;
     if (task->syscall_run_start_hpet)
-        task->sys_hpet_ticks += hpet_elapsed_ticks(
-            task->syscall_run_start_hpet, hpet_counter_now());
+        task->sys_hpet_ticks +=
+            hpet_elapsed_ticks(task->syscall_run_start_hpet, hpet_counter_now());
     task->syscall_run_start_hpet = 0;
     task->in_syscall = false;
 }
 
 static void prepare_io_wakeup(pcb_t *task)
 {
-    CPU_ITEM *cpu = &cpus->items[task->cpuid];
-    uint64_t seen = __atomic_add_fetch(&cpu->io_wakeup_seen, 1,
-                                       __ATOMIC_RELAXED);
+    CPU_ITEM *cpu = &cpus->items[task->cpu_id];
+    uint64_t seen = __atomic_add_fetch(&cpu->io_wakeup_seen, 1, __ATOMIC_RELAXED);
     task->io_wakeup_sampled = (seen & 63U) == 1;
     if (task->io_wakeup_sampled)
         task->io_wakeup_stamp = hpet_counter_now();
 }
 
-int sys_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
-                     uint64_t *child_user_ns, uint64_t *child_sys_ns)
+int sys_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns, uint64_t *child_user_ns,
+                     uint64_t *child_sys_ns)
 {
     pcb_t *current = get_current();
     if (!current)
@@ -442,10 +422,11 @@ static void switch_user_bases(pcb_t *old, pcb_t *next)
     msr_write(IA32_FS_BASE, next->user_fs_base);
 }
 
-void __schedule_locked(uint8_t intr){
+void __schedule_locked(uint8_t intr)
+{
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *item = &cpus->items[id];
-    pcb_t *will_run,*before_run = item->now_running;
+    pcb_t *will_run, *before_run = item->now_running;
     item->debug_sched_stage = 1;
     for (;;) {
         if (item->ready_list.list.next == &item->ready_list.list) {
@@ -469,8 +450,8 @@ void __schedule_locked(uint8_t intr){
     item->debug_sched_stage = 3;
     uint64_t account_now = hpet_counter_now();
     if (before_run->in_syscall && before_run->syscall_run_start_hpet) {
-        before_run->sys_hpet_ticks += hpet_elapsed_ticks(
-            before_run->syscall_run_start_hpet, account_now);
+        before_run->sys_hpet_ticks +=
+            hpet_elapsed_ticks(before_run->syscall_run_start_hpet, account_now);
         before_run->syscall_run_start_hpet = 0;
     }
     task_account_runtime(before_run, account_now);
@@ -483,29 +464,28 @@ void __schedule_locked(uint8_t intr){
     tlb_safe_point();
     item->debug_sched_stage = 4;
     sample_io_wakeup_run(item, will_run);
-    will_run->cpuid = id;
+    will_run->cpu_id = id;
     sched_timer_install(item, will_run, hpet_time_ns());
     arm_tsc_timer(item);
     item->now_running = will_run;
-    __atomic_store_n(&item->idle_hint, will_run == item->idle,
-                     __ATOMIC_RELEASE);
+    __atomic_store_n(&item->idle_hint, will_run == item->idle, __ATOMIC_RELEASE);
     will_run->state = TASK_STATE_RUNNING;
     item->debug_sched_stage = 5;
     item->tss->rsp0 = (uint64_t)will_run + DEFAULT_PCB_SIZE;
     switch_user_bases(before_run, will_run);
     item->debug_sched_stage = 6;
-    task_switch_unlock(before_run,will_run,&item->ready_list.lock,
-                       &before_run->preempt_num,
+    task_switch_unlock(before_run, will_run, &item->ready_list.lock, &before_run->preempt_num,
                        before_run->state == TASK_EXITING);
     item->debug_sched_stage = 7;
     io_set_intr(intr);
 }
 
-void __schedule_other_locked(spinlock_t *wq_lock){
+void __schedule_other_locked(spinlock_t *wq_lock)
+{
     uint8_t intr = io_cli();
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *item = &cpus->items[id];
-    pcb_t *will_run,*before_run = item->now_running;
+    pcb_t *will_run, *before_run = item->now_running;
     item->debug_sched_stage = 10;
 
     /* A timer IRQ can run between the caller's decision to sleep and this
@@ -540,8 +520,8 @@ void __schedule_other_locked(spinlock_t *wq_lock){
         handle_fpu_sse(before_run);
     uint64_t account_now = hpet_counter_now();
     if (before_run->in_syscall && before_run->syscall_run_start_hpet) {
-        before_run->sys_hpet_ticks += hpet_elapsed_ticks(
-            before_run->syscall_run_start_hpet, account_now);
+        before_run->sys_hpet_ticks +=
+            hpet_elapsed_ticks(before_run->syscall_run_start_hpet, account_now);
         before_run->syscall_run_start_hpet = 0;
     }
     task_account_runtime(before_run, account_now);
@@ -553,22 +533,23 @@ void __schedule_other_locked(spinlock_t *wq_lock){
     switch_cr3_if_needed(will_run);
     tlb_safe_point();
     sample_io_wakeup_run(item, will_run);
-    will_run->cpuid = id;
+    will_run->cpu_id = id;
     sched_timer_install(item, will_run, hpet_time_ns());
     arm_tsc_timer(item);
     item->debug_sched_stage = 14;
     item->now_running = will_run;
-    __atomic_store_n(&item->idle_hint, will_run == item->idle,
-                     __ATOMIC_RELEASE);
+    __atomic_store_n(&item->idle_hint, will_run == item->idle, __ATOMIC_RELEASE);
     will_run->state = TASK_STATE_RUNNING;
     item->tss->rsp0 = (uint64_t)will_run + DEFAULT_PCB_SIZE;
     switch_user_bases(before_run, will_run);
     item->debug_sched_stage = 15;
-    task_switch_double_unlock(before_run,will_run,&item->ready_list.lock,&before_run->preempt_num,wq_lock);
+    task_switch_double_unlock(before_run, will_run, &item->ready_list.lock,
+                              &before_run->preempt_num, wq_lock);
     io_set_intr(intr);
 }
 
-void schedule(void){
+void schedule(void)
+{
     uint8_t intr = io_cli();
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *cpu = &cpus->items[id];
@@ -576,7 +557,8 @@ void schedule(void){
     __schedule_locked(intr);
 }
 
-static inline _Noreturn void schedule_exit(int exit_status){
+static inline _Noreturn void schedule_exit(int exit_status)
+{
     // 从设置 EXITING 到切栈不能被本地时钟中断抢占。
     uint8_t intr = io_cli();
     uint32_t cpu_id = get_logic_cpu_id();
@@ -591,23 +573,24 @@ static inline _Noreturn void schedule_exit(int exit_status){
 
 static void reparent_children(pcb_t *task)
 {
-    if (task == pcb_of_init)
+    if (task == init_pcb)
         halt();
     spin_lock(&task_manager.parent_lock);
-    spin_lock(&task->childs.lock);
-    spin_lock(&pcb_of_init->childs.lock);
-    bool moved = !list_empty(&task->childs.list);
+    spin_lock(&task->children.lock);
+    spin_lock(&init_pcb->children.lock);
+    bool moved = !list_empty(&task->children.list);
     list_head_t *pos;
-    list_for_each(pos, &task->childs.list) {
+    list_for_each(pos, &task->children.list)
+    {
         pcb_t *child = container_of(pos, pcb_t, child_list_item);
-        child->parent = pcb_of_init;
+        child->parent = init_pcb;
     }
-    list_splice_init(&task->childs.list, &pcb_of_init->childs.list);
-    spin_unlock(&pcb_of_init->childs.lock);
-    spin_unlock(&task->childs.lock);
+    list_splice_init(&task->children.list, &init_pcb->children.list);
+    spin_unlock(&init_pcb->children.lock);
+    spin_unlock(&task->children.lock);
     spin_unlock(&task_manager.parent_lock);
     if (moved)
-        wake_up_all(&pcb_of_init->wait_queue);
+        wake_up_all(&init_pcb->wait_queue);
 }
 
 /* Called on the next task's stack, before that task resumes. */
@@ -620,20 +603,21 @@ void task_switch_complete_exit(pcb_t *old)
     pcb_t *parent = old->parent;
     if (!parent)
         halt();
-    spin_lock(&parent->childs.lock);
+    spin_lock(&parent->children.lock);
     old->state = TASK_ZOMBIE;
     old->exit_complete = true;
     parent->child_cpu_hpet_ticks += old->cpu_hpet_ticks;
     parent->child_sys_hpet_ticks += old->sys_hpet_ticks;
-    spin_unlock(&parent->childs.lock);
-    /* The child remains referenced by parent->childs under parent_lock. */
+    spin_unlock(&parent->children.lock);
+    /* The child remains referenced by parent->children under parent_lock. */
     signal_queue(parent, SIGCHLD);
     /* No further access to old: waitpid may now reclaim its PCB. */
     wake_up_all(&parent->wait_queue);
     spin_unlock(&task_manager.parent_lock);
 }
 
-_Noreturn void cpu_task_start(void){
+_Noreturn void cpu_task_start(void)
+{
     uint32_t id = get_logic_cpu_id();
     cpus->items[id].now_running = cpus->items[id].idle;
     __atomic_store_n(&cpus->items[id].idle_hint, 1, __ATOMIC_RELEASE);
@@ -647,7 +631,8 @@ static void discard_task_timers(CPU_ITEM *cpu, pcb_t *task)
     INIT_LIST_HEAD(&retired);
     spin_lock(&cpu->timer_list.lock);
     list_head_t *pos, *next;
-    list_for_each_safe(pos, next, &task->timers.list) {
+    list_for_each_safe(pos, next, &task->timers.list)
+    {
         timer_t *timer = container_of(pos, timer_t, in_task_item);
         list_del_init(&timer->in_task_item);
         list_del_init(&timer->list_item);
@@ -661,13 +646,15 @@ static void discard_task_timers(CPU_ITEM *cpu, pcb_t *task)
         list_add_tail(&timer->list_item, &retired);
     }
     spin_unlock(&cpu->timer_list.lock);
-    list_for_each_safe(pos, next, &retired) {
+    list_for_each_safe(pos, next, &retired)
+    {
         list_del_init(pos);
         kfree(container_of(pos, timer_t, list_item));
     }
 }
 
-_Noreturn void sys_exit(int exit_status){
+_Noreturn void sys_exit(int exit_status)
+{
     /* 关中断,获取锁,去掉所有时钟 */
     uint8_t intr = io_cli();
     uint32_t cpu_id = get_logic_cpu_id();
@@ -677,7 +664,7 @@ _Noreturn void sys_exit(int exit_status){
     io_set_intr(intr);
 
     pty_restore_task_mode(task);
-    
+
     reparent_children(task);
     /* Close in the exiting task, before publishing zombie completion.
      * A parent may read a pipe until EOF before calling waitpid; leaving
@@ -700,15 +687,15 @@ static int waitpid_impl(int pid, int *status, bool nonblock, bool posix_status)
     uint32_t cpu_id = get_logic_cpu_id();
     CPU_ITEM *this_cpu = &cpus->items[cpu_id];
     pcb_t *now_pcb = this_cpu->now_running;
-    if (status && !user_buffer_accessible(now_pcb->cr3, status,
-                                          sizeof(*status), true))
+    if (status && !user_buffer_accessible(now_pcb->cr3, status, sizeof(*status), true))
         return OS_ERR_BAD_ADDRESS;
     while (1) {
         uint8_t intr = io_cli();
-        spin_lock(&now_pcb->childs.lock);
+        spin_lock(&now_pcb->children.lock);
         bool has_match = false;
         list_head_t *entry;
-        list_for_each(entry, &now_pcb->childs.list) {
+        list_for_each(entry, &now_pcb->children.list)
+        {
             pcb_t *child = container_of(entry, pcb_t, child_list_item);
             if (pid == -1 || child->pid == pid) {
                 has_match = true;
@@ -719,35 +706,37 @@ static int waitpid_impl(int pid, int *status, bool nonblock, bool posix_status)
                     int termination_signal = child->termination_signal;
                     int child_pid = child->pid;
                     list_del_init(&child->child_list_item);
-                    spin_unlock(&now_pcb->childs.lock);
+                    spin_unlock(&now_pcb->children.lock);
                     io_set_intr(intr);
-                    int user_status = posix_status ?
-                        (termination_signal ? termination_signal :
-                         ((exit_code & 0xff) << 8)) : exit_code;
-                    int copy_error = status ?
-                        copy_to_user(status, &user_status, sizeof(user_status)) : 0;
+                    int user_status =
+                        posix_status
+                            ? (termination_signal ? termination_signal : ((exit_code & 0xff) << 8))
+                            : exit_code;
+                    int copy_error =
+                        status ? copy_to_user(status, &user_status, sizeof(user_status)) : 0;
                     free_task(child);
                     return copy_error < 0 ? copy_error : child_pid;
                 }
             }
         }
         if (!has_match) {
-            spin_unlock(&now_pcb->childs.lock);
+            spin_unlock(&now_pcb->children.lock);
             io_set_intr(intr);
             return OS_ERR_NO_CHILD;
         }
         if (nonblock) {
-            spin_unlock(&now_pcb->childs.lock);
+            spin_unlock(&now_pcb->children.lock);
             io_set_intr(intr);
             return 0;
         }
         // Hold both locks until this task is on the wait queue. An exiting
         // child cannot mark itself zombie between the scan and the enqueue.
         spin_lock(&now_pcb->wait_queue.lock);
-        spin_unlock(&now_pcb->childs.lock);
+        spin_unlock(&now_pcb->children.lock);
         bool interrupted = sleep_on_interruptible_locked(&now_pcb->wait_queue);
         io_set_intr(intr);
-        if (interrupted) return OS_ERR_INTERRUPTED;
+        if (interrupted)
+            return OS_ERR_INTERRUPTED;
     }
 }
 
@@ -763,7 +752,8 @@ int sys_waitpid_nonblock(int pid, int *status)
 
 int sys_waitpid_posix(int pid, int *status, int options)
 {
-    if (options & ~1) return OS_ERR_INVALID; /* WNOHANG */
+    if (options & ~1)
+        return OS_ERR_INVALID; /* WNOHANG */
     return waitpid_impl(pid, status, options & 1, true);
 }
 
@@ -774,29 +764,30 @@ int sys_terminate_child(int pid)
     if (pid <= 0)
         return OS_ERR_INVALID;
     pcb_t *parent = get_current();
-    spin_lock(&parent->childs.lock);
+    spin_lock(&parent->children.lock);
     list_head_t *entry;
-    list_for_each(entry, &parent->childs.list) {
+    list_for_each(entry, &parent->children.list)
+    {
         pcb_t *child = container_of(entry, pcb_t, child_list_item);
-        if (child->pid == pid && !child->is_ker && !child->exit_complete) {
+        if (child->pid == pid && !child->is_kernel_thread && !child->exit_complete) {
             __atomic_store_n(&child->terminate_requested, true, __ATOMIC_RELEASE);
-            spin_unlock(&parent->childs.lock);
+            spin_unlock(&parent->children.lock);
             return 0;
         }
     }
-    spin_unlock(&parent->childs.lock);
+    spin_unlock(&parent->children.lock);
     return OS_ERR_NO_CHILD;
 }
 
 void task_check_termination(void)
 {
     pcb_t *task = get_current();
-    if (!task->is_ker &&
-        __atomic_load_n(&task->terminate_requested, __ATOMIC_ACQUIRE))
+    if (!task->is_kernel_thread && __atomic_load_n(&task->terminate_requested, __ATOMIC_ACQUIRE))
         sys_exit_signal(SIGTERM);
 }
 
-pcb_t *get_current(void){
+pcb_t *get_current(void)
+{
     pcb_t *current;
     __asm__ __volatile__("movq %%gs:%c1, %0"
                          : "=r"(current)
@@ -809,31 +800,29 @@ void task_wakeup_notify(uint32_t cpu_id, bool io_completion)
     if (cpu_id >= cpus->total_num)
         return;
     CPU_ITEM *cpu = &cpus->items[cpu_id];
-    if (!io_completion &&
-        !__atomic_load_n(&cpu->idle_hint, __ATOMIC_ACQUIRE))
+    if (!io_completion && !__atomic_load_n(&cpu->idle_hint, __ATOMIC_ACQUIRE))
         return;
     uint32_t bit = io_completion ? RESCHED_WAKE_IO : RESCHED_WAKE_IDLE;
-    uint32_t old = __atomic_fetch_or(&cpu->resched_flags, bit,
-                                     __ATOMIC_ACQ_REL);
+    uint32_t old = __atomic_fetch_or(&cpu->resched_flags, bit, __ATOMIC_ACQ_REL);
     if (!(old & bit) && cpu_id != get_logic_cpu_id())
         (void)apic_send_resched_ipi(cpu_id);
 }
 
 static void put_to_ready_list_first_kind(pcb_t *task, bool io_completion)
 {
-    uint32_t cpuid = task->cpuid;
-    CPU_ITEM *cpu = &cpus->items[cpuid];
+    uint32_t cpu_id = task->cpu_id;
+    CPU_ITEM *cpu = &cpus->items[cpu_id];
     if (io_completion)
         prepare_io_wakeup(task);
     spin_lock(&cpu->ready_list.lock);
     task->state = TASK_STATE_READY;
     if (!ready_linked(task)) {
-        list_add(&task->ready_list_item,&cpu->ready_list.list);
+        list_add(&task->ready_list_item, &cpu->ready_list.list);
         cpu->total_ready_num++;
     }
     spin_unlock(&cpu->ready_list.lock);
     /* The task and its queue entry are visible before notifying the CPU. */
-    task_wakeup_notify(cpuid, io_completion);
+    task_wakeup_notify(cpu_id, io_completion);
 }
 
 void put_to_ready_list_first(pcb_t *task)
@@ -860,15 +849,13 @@ void irq_exit_resched(void)
         __atomic_store_n(&cpu->need_yield, 1, __ATOMIC_RELEASE);
         return;
     }
-    uint32_t flags = __atomic_exchange_n(&cpu->resched_flags, 0,
-                                          __ATOMIC_ACQ_REL);
+    uint32_t flags = __atomic_exchange_n(&cpu->resched_flags, 0, __ATOMIC_ACQ_REL);
     if (!flags)
         return;
     if (current != cpu->idle && !(flags & RESCHED_WAKE_IO))
         return;
     if (current != cpu->idle && cpu->io_preempt_used) {
-        __atomic_fetch_or(&cpu->resched_flags, RESCHED_WAKE_IO,
-                          __ATOMIC_RELEASE);
+        __atomic_fetch_or(&cpu->resched_flags, RESCHED_WAKE_IO, __ATOMIC_RELEASE);
         return;
     }
     spin_lock(&cpu->ready_list.lock);
@@ -893,7 +880,7 @@ void irq_exit_resched(void)
 
 bool try_put_to_ready_list_first_irq(pcb_t *task)
 {
-    CPU_ITEM *cpu = &cpus->items[task->cpuid];
+    CPU_ITEM *cpu = &cpus->items[task->cpu_id];
     if (!spin_trylock(&cpu->ready_list.lock))
         return false;
     prepare_io_wakeup(task);
@@ -908,25 +895,23 @@ bool try_put_to_ready_list_first_irq(pcb_t *task)
     return true;
 }
 
-static void free_task(pcb_t *task){
+static void free_task(pcb_t *task)
+{
     /* A wait timer points into io_wait.  Releasing the PCB while the timer
      * handler still owns a reference is a use-after-free. */
-    if (task->io_wait.refs != 0 ||
-        !__atomic_load_n(&task->io_wait.timer_done, __ATOMIC_ACQUIRE) ||
+    if (task->io_wait.refs != 0 || !__atomic_load_n(&task->io_wait.timer_done, __ATOMIC_ACQUIRE) ||
         task->io_wait.timer.list_item.next != &task->io_wait.timer.list_item ||
-        task->wait_list_item.next != &task->wait_list_item ||
-        task->interrupt_wait_queue != NULL ||
+        task->wait_list_item.next != &task->wait_list_item || task->interrupt_wait_queue != NULL ||
         !list_empty(&task->timers.list))
-        panic("free_task pid=%d cpu=%u refs=%u done=%u waitlink=%u intwq=%p timers=%u",
-              task->pid, task->cpuid, task->io_wait.refs,
-              task->io_wait.timer_done,
-              task->wait_list_item.next != &task->wait_list_item,
-              task->interrupt_wait_queue, !list_empty(&task->timers.list));
+        panic("free_task pid=%d cpu=%u refs=%u done=%u waitlink=%u intwq=%p timers=%u", task->pid,
+              task->cpu_id, task->io_wait.refs, task->io_wait.timer_done,
+              task->wait_list_item.next != &task->wait_list_item, task->interrupt_wait_queue,
+              !list_empty(&task->timers.list));
     /* A task can be woken while another path is completing its exit.  Never
      * leave a freed PCB linked in a per-CPU ready queue; a later schedule
      * would follow a stale list node. */
-    if (task->cpuid < cpus->total_num) {
-        CPU_ITEM *cpu = &cpus->items[task->cpuid];
+    if (task->cpu_id < cpus->total_num) {
+        CPU_ITEM *cpu = &cpus->items[task->cpu_id];
         spin_lock(&cpu->ready_list.lock);
         if (task->ready_list_item.next != &task->ready_list_item) {
             list_del_init(&task->ready_list_item);
@@ -944,13 +929,12 @@ static void free_task(pcb_t *task){
     spin_unlock(&task_manager.all_list.lock);
     /* A kernel thread may own a new user page table while exec is loading. */
     vm_free_regions(task->vm_regions, task->cr3);
-    if (task->cr3 != (uint64_t)vir_ptable4){
+    if (task->cr3 != (uint64_t)vir_ptable4) {
         free_ptable_and_mem(task->cr3);
     }
     /* Defensive cleanup for any descriptor left by an incomplete exit. */
-    for (int i = 0; i < NR_OPEN_DEFAULT; i++)
-    {
-        fd_close(task,i);
+    for (int i = 0; i < NR_OPEN_DEFAULT; i++) {
+        fd_close(task, i);
     }
     // close cwd
     if (task->cwd) {
@@ -968,7 +952,7 @@ static void free_task(pcb_t *task){
 int sys_brk(uint64_t new_break)
 {
     pcb_t *task = get_current();
-    if (task->is_ker)
+    if (task->is_kernel_thread)
         return OS_ERR_INVALID;
     if (new_break < USER_HEAP_START || new_break > USER_HEAP_END)
         return OS_ERR_NO_MEMORY;
@@ -983,7 +967,8 @@ int sys_brk(uint64_t new_break)
     return 0;
 }
 
-void sys_yield(void){
+void sys_yield(void)
+{
     uint8_t intr = io_cli();
     uint32_t id = get_logic_cpu_id();
     CPU_ITEM *cpu = &cpus->items[id];
@@ -991,23 +976,24 @@ void sys_yield(void){
     spin_lock(&cpu->ready_list.lock);
     current->state = TASK_STATE_READY;
     if (!ready_linked(current)) {
-        list_add_tail(&current->ready_list_item,&cpu->ready_list.list);
+        list_add_tail(&current->ready_list_item, &cpu->ready_list.list);
         cpu->total_ready_num++;
     }
     __schedule_locked(intr);
 }
 
-void init_cwd_for_started_tasks(struct dentry *root){
+void init_cwd_for_started_tasks(struct dentry *root)
+{
     list_head_t *pos;
     int total_ref = 0;
     spin_lock(&task_manager.all_list.lock);
-    list_for_each(pos,&task_manager.all_list.list)
-        total_ref++;
+    list_for_each(pos, &task_manager.all_list.list) total_ref++;
     /* A task may use or release cwd as soon as its pointer is published. */
     atomic_add(total_ref * 2, &root->refcount);
     atomic_add(total_ref * 2, &root->in_mnt->fs_ref);
-    list_for_each(pos,&task_manager.all_list.list){
-        pcb_t *item = container_of(pos,pcb_t,all_list);
+    list_for_each(pos, &task_manager.all_list.list)
+    {
+        pcb_t *item = container_of(pos, pcb_t, all_list);
         item->cwd = root;
         item->root = root;
     }
@@ -1032,31 +1018,30 @@ static uint32_t default_task_cpu(void)
     return 0;
 }
 
-int kernel_thread_default(char *name, void *addr,void *arg){
-    pcb_t *new = kernel_thread(name,addr,get_current(),default_task_cpu(),arg);
-    return new->pid;
-}
-
-int kernel_thread_link_init(char *name, void *addr,void *arg){
-    pcb_t *new = kernel_thread(name,addr,pcb_of_init,default_task_cpu(),arg);
-    return new->pid;
-}
-
-int kernel_thread_link_init_on_cpu(char *name, void *addr, void *arg,
-                                   uint32_t cpu)
+int kernel_thread_default(char *name, void *addr, void *arg)
 {
-    pcb_t *new = kernel_thread(name, addr, pcb_of_init, cpu, arg);
+    pcb_t *new = kernel_thread(name, addr, get_current(), default_task_cpu(), arg);
+    return new->pid;
+}
+
+int kernel_thread_link_init(char *name, void *addr, void *arg)
+{
+    pcb_t *new = kernel_thread(name, addr, init_pcb, default_task_cpu(), arg);
+    return new->pid;
+}
+
+int kernel_thread_link_init_on_cpu(char *name, void *addr, void *arg, uint32_t cpu)
+{
+    pcb_t *new = kernel_thread(name, addr, init_pcb, cpu, arg);
     return new->pid;
 }
 
 #include "lib/elf.h"
-_Noreturn void asm_execv_out(uint64_t a,uint64_t b,uint64_t c,uint64_t d,
-                             uint64_t e);
+_Noreturn void asm_execv_out(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 
 /* Build both vectors in a temporary contiguous buffer. The user stack pages
  * are allocated separately so their ownership transfers with the page table. */
-static int prepare_exec_args(char *area, char *const argv[],
-                             char *const envp[], char ***argv_page,
+static int prepare_exec_args(char *area, char *const argv[], char *const envp[], char ***argv_page,
                              char ***envp_page)
 {
     if (!area || !argv)
@@ -1065,35 +1050,36 @@ static int prepare_exec_args(char *area, char *const argv[],
     /* Reserve the unused first 4 KiB of AREA for measured lengths. The
      * strings and pointer arrays stay above this region by the byte limit. */
     _Static_assert(EXEC_ARG_AREA_SIZE - EXEC_ARG_BYTES_LIMIT >=
-                   2 * EXEC_MAX_ARGS * sizeof(uint16_t),
+                       2 * EXEC_MAX_ARGS * sizeof(uint16_t),
                    "exec argument scratch overlaps copied arguments");
     uint16_t (*lengths)[EXEC_MAX_ARGS] = (void *)area;
     uint32_t counts[2] = {0, 0};
     char *const *vectors[2] = {argv, envp};
     uint32_t bytes = 0;
     for (unsigned v = 0; v < 2; v++) {
-        if (!vectors[v]) continue;
+        if (!vectors[v])
+            continue;
         while (counts[v] < EXEC_MAX_ARGS && vectors[v][counts[v]]) {
             uint32_t max_length = EXEC_ARG_BYTES_LIMIT - bytes;
             uint32_t length = 0;
             while (length < max_length && vectors[v][counts[v]][length])
                 length++;
-            if (length == max_length) return -1;
+            if (length == max_length)
+                return -1;
             lengths[v][counts[v]++] = length + 1;
             bytes += length + 1;
         }
-        if (counts[v] == EXEC_MAX_ARGS && vectors[v][counts[v]]) return -1;
+        if (counts[v] == EXEC_MAX_ARGS && vectors[v][counts[v]])
+            return -1;
     }
 
-    uint32_t aligned_bytes = (bytes + EXEC_ARG_ALIGNMENT - 1) &
-                             ~(EXEC_ARG_ALIGNMENT - 1);
+    uint32_t aligned_bytes = (bytes + EXEC_ARG_ALIGNMENT - 1) & ~(EXEC_ARG_ALIGNMENT - 1);
     uint32_t pointer_bytes = (counts[0] + counts[1] + 2) * sizeof(char *);
     if (aligned_bytes + pointer_bytes >= EXEC_ARG_BYTES_LIMIT)
         return -1;
 
     char *pos = area + EXEC_ARG_AREA_SIZE;
-    char **new_argv = (char **)(pos - aligned_bytes -
-                                pointer_bytes);
+    char **new_argv = (char **)(pos - aligned_bytes - pointer_bytes);
     char **new_envp = new_argv + counts[0] + 1;
     char **dest[2] = {new_argv, new_envp};
     for (unsigned v = 0; v < 2; v++) {
@@ -1159,8 +1145,7 @@ static int exec_read_shebang(int fd, char *line, size_t line_size)
 }
 
 /* Build: interpreter [optional] script original-argv[1..]. */
-static int exec_build_shebang(char *line, const char *script,
-                              char *const argv[], char *new_argv[])
+static int exec_build_shebang(char *line, const char *script, char *const argv[], char *new_argv[])
 {
     char *p = line + 2;
     while (*p == ' ' || *p == '\t')
@@ -1197,12 +1182,12 @@ static int exec_build_shebang(char *line, const char *script,
     return 0;
 }
 
-int sys_execv(const char* path, char* const argv[])
+int sys_execv(const char *path, char *const argv[])
 {
     return sys_execve(path, argv, NULL);
 }
 
-int sys_execve(const char* path, char* const argv[], char* const envp[])
+int sys_execve(const char *path, char *const argv[], char *const envp[])
 {
     if (!path || !argv)
         return OS_ERR_INVALID;
@@ -1220,8 +1205,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     char *temp = kmalloc(EXEC_ARG_AREA_SIZE);
     /* Keep each parsed line alive: argv for the next interpreter points into
      * the previous line until prepare_exec_args copies the whole chain. */
-    char *shebang = kmalloc(EXEC_SHEBANG_MAX *
-                            (EXEC_SHEBANG_DEPTH_MAX + 1));
+    char *shebang = kmalloc(EXEC_SHEBANG_MAX * (EXEC_SHEBANG_DEPTH_MAX + 1));
     if (!temp || !shebang) {
         kfree(temp);
         kfree(shebang);
@@ -1244,7 +1228,8 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         char *line = shebang + depth * EXEC_SHEBANG_MAX;
         int has_shebang = exec_read_shebang(fd, line, EXEC_SHEBANG_MAX);
         if (has_shebang < 0) {
-            if (shebang_argv) kfree(shebang_argv);
+            if (shebang_argv)
+                kfree(shebang_argv);
             kfree(shebang);
             kfree(temp);
             kfree(path_copy);
@@ -1254,7 +1239,8 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         if (!has_shebang)
             break;
         if (depth >= EXEC_SHEBANG_DEPTH_MAX) {
-            if (shebang_argv) kfree(shebang_argv);
+            if (shebang_argv)
+                kfree(shebang_argv);
             kfree(shebang);
             kfree(temp);
             kfree(path_copy);
@@ -1271,10 +1257,8 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
                 return OS_ERR_NO_MEMORY;
             }
         }
-        char **next_argv = shebang_argv +
-                           (depth & 1) * (EXEC_MAX_ARGS + 1);
-        int build_error = exec_build_shebang(line, script_path, exec_argv,
-                                             next_argv);
+        char **next_argv = shebang_argv + (depth & 1) * (EXEC_MAX_ARGS + 1);
+        int build_error = exec_build_shebang(line, script_path, exec_argv, next_argv);
         if (build_error < 0) {
             kfree(shebang_argv);
             kfree(shebang);
@@ -1300,9 +1284,9 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         fd = interpreter_fd;
     }
     char **new_argv_page, **new_envp_page;
-    int args_result = prepare_exec_args(temp, exec_argv, envp,
-                                        &new_argv_page, &new_envp_page);
-    if (shebang_argv) kfree(shebang_argv);
+    int args_result = prepare_exec_args(temp, exec_argv, envp, &new_argv_page, &new_envp_page);
+    if (shebang_argv)
+        kfree(shebang_argv);
     if (args_result < 0) {
         kfree(shebang);
         kfree(temp);
@@ -1323,7 +1307,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     }
 
     int image_error = OS_ERR_UNCLASSIFIED;
-    elf_image_t* image = elf_file_executable(fd, &image_error);
+    elf_image_t *image = elf_file_executable(fd, &image_error);
     if (!image) {
         sys_close(fd);
         kfree(temp);
@@ -1335,7 +1319,8 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     for (size_t i = 0; i < EXEC_ARG_AREA_SIZE / 4096; i++) {
         arg_pages[i] = kmalloc(4096);
         if (!arg_pages[i]) {
-            for (size_t j = 0; j < i; j++) kfree(arg_pages[j]);
+            for (size_t j = 0; j < i; j++)
+                kfree(arg_pages[j]);
             kfree(image);
             sys_close(fd);
             kfree(temp);
@@ -1360,7 +1345,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
 
     vm_region_t *old_regions = current->vm_regions;
     uint8_t intr = io_cli();
-    if (current->cr3 != (uint64_t)vir_ptable4){
+    if (current->cr3 != (uint64_t)vir_ptable4) {
         uint64_t old_cr3 = current->cr3;
         current->cr3 = (uint64_t)vir_ptable4;
         // 旧页表仍在硬件 CR3 中时不能释放，否则分配器会复用正在使用的页。
@@ -1370,11 +1355,11 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         current->vm_regions = NULL;
         vm_free_regions(old_regions, old_cr3);
         free_ptable_and_mem(old_cr3);
-    }else{
+    } else {
         io_set_intr(intr);
     }
     uint64_t phy_cr3 = (uint64_t)easy_linear2phy(cr3);
-    
+
     intr = io_cli();
     current->cr3 = cr3;
     current->user_brk = USER_HEAP_START;
@@ -1382,8 +1367,7 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(phy_cr3) : "memory");
     for (size_t i = 0; i < EXEC_ARG_AREA_SIZE / 4096; i++)
         put_page_4k((uint64_t)easy_linear2phy(arg_pages[i]),
-                    VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_AREA_SIZE + i * 4096,
-                    cr3, 1);
+                    VIRTUAL_ADDR_USER_HIGHEST - EXEC_ARG_AREA_SIZE + i * 4096, cr3, 1);
     io_set_intr(intr);
 
     int load_result = elf_file_copy(fd, image, cr3);
@@ -1394,12 +1378,12 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
         sys_exit(-1);
 
     /* POSIX close-on-exec: descriptors without FD_CLOEXEC survive exec. */
-    for (uint32_t i = 0; i < NR_OPEN_DEFAULT; i++){
+    for (uint32_t i = 0; i < NR_OPEN_DEFAULT; i++) {
         if (current->fds[i].flags & FD_CLOEXEC)
             sys_close(i);
     }
     (void)io_cli();
-    current->is_ker = false;
+    current->is_kernel_thread = false;
     current->last_connect_error_valid = 0;
     for (int i = 0; i < 32; i++)
         if (current->sig_handlers[i] != SIG_IGN)
@@ -1412,17 +1396,12 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
     uint64_t cr0 = read_cr0();
     cr0 |= CR0_TS;
     write_cr0(cr0);
-    
+
     posix_timers_discard(current);
     syscall_account_exit();
     kfree(path_copy);
-    asm_execv_out(
-        (uint64_t)current + DEFAULT_PCB_SIZE - sizeof(registers_t),
-        argv_user - sizeof(uint64_t),
-        entry,
-        argv_user,
-        envp_user
-    );
+    asm_execv_out((uint64_t)current + DEFAULT_PCB_SIZE - sizeof(registers_t),
+                  argv_user - sizeof(uint64_t), entry, argv_user, envp_user);
 }
 
 /// @brief fork 一个子进程(对于用户进程)
@@ -1430,10 +1409,10 @@ int sys_execve(const char* path, char* const argv[], char* const envp[])
 /// @return 返回子进程编号
 int fork_enter(unsigned long rsp)
 {
-    pcb_t* current = get_current();
-    if (current->is_ker)
+    pcb_t *current = get_current();
+    if (current->is_kernel_thread)
         return OS_ERR_INVALID;
-    uint64_t* cr3 = kmalloc(4096);
+    uint64_t *cr3 = kmalloc(4096);
     if (!cr3)
         return OS_ERR_NO_MEMORY;
     memset(cr3, 0, 2048);
@@ -1446,15 +1425,14 @@ int fork_enter(unsigned long rsp)
         return OS_ERR_NO_MEMORY;
     }
 
-    vm_region_t *regions = vm_clone_regions(current->vm_regions,
-                                             (uint64_t)cr3);
+    vm_region_t *regions = vm_clone_regions(current->vm_regions, (uint64_t)cr3);
     vm_fork_unlock();
     if (current->vm_regions && !regions) {
         free_ptable_and_mem((uint64_t)cr3);
         return OS_ERR_NO_MEMORY;
     }
 
-    pcb_t *child = put_thread(current->name,NULL,current,false,NULL);
+    pcb_t *child = put_thread(current->name, NULL, current, false, NULL);
     if (!child) {
         vm_free_regions(regions, (uint64_t)cr3);
         free_ptable_and_mem((uint64_t)cr3);
@@ -1464,39 +1442,38 @@ int fork_enter(unsigned long rsp)
     child->user_brk = current->user_brk;
     child->vm_regions = regions;
     child->pgid = current->pgid;
-    memcpy(child->sig_handlers, current->sig_handlers,
-           sizeof(child->sig_handlers));
+    memcpy(child->sig_handlers, current->sig_handlers, sizeof(child->sig_handlers));
     child->sig_restorer = current->sig_restorer;
     child->sig_blocked = current->sig_blocked;
 
-    for (int i = 0; i < NR_OPEN_DEFAULT; i++)
-    {
+    for (int i = 0; i < NR_OPEN_DEFAULT; i++) {
         child->fds[i].file = current->fds[i].file;
         child->fds[i].flags = current->fds[i].flags;
-        if (current->fds[i].file){
+        if (current->fds[i].file) {
             atomic_inc(&current->fds[i].file->refcount);
         }
     }
 
-    if (current->fpu.used_fpu){
-        if (current->fpu.fpu_dirty){
-            asm volatile ("fxsave %0" : "=m" (current->fpu.fpu_save_area) :: "memory");
+    if (current->fpu.used_fpu) {
+        if (current->fpu.fpu_dirty) {
+            asm volatile("fxsave %0" : "=m"(current->fpu.fpu_save_area)::"memory");
         }
-        memcpy(child->fpu.fpu_save_area,current->fpu.fpu_save_area,512);
+        memcpy(child->fpu.fpu_save_area, current->fpu.fpu_save_area, 512);
     }
     child->fpu.used_fpu = current->fpu.used_fpu;
 
-    memcpy((void *)((uint64_t)child + sizeof(pcb_t)),(void *)((uint64_t)current + sizeof(pcb_t)),DEFAULT_PCB_SIZE - sizeof(pcb_t));    
+    memcpy((void *)((uint64_t)child + sizeof(pcb_t)), (void *)((uint64_t)current + sizeof(pcb_t)),
+           DEFAULT_PCB_SIZE - sizeof(pcb_t));
     child->rsp = rsp - sizeof(task_start_t) - (uint64_t)current + (uint64_t)child;
     task_start_t *t_start = (void *)child->rsp;
     t_start->ret = (uint64_t)asm_fork_child_back;
-    
+
     registers_t *regs = (void *)(t_start + 1);
     regs->rax = 0;
 
     /* Forked services and shells should not all inherit CPU0. */
     uint32_t child_cpu = default_task_cpu();
-    child->cpuid = child_cpu;
+    child->cpu_id = child_cpu;
     publish_task(child);
     int ret = child->pid;
     add_to_cpu_n_ready_list(child, child_cpu);

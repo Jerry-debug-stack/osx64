@@ -187,7 +187,7 @@ static void dump_tasks(void)
         debug_snapshot_task_t *out = &st->tasks[st->task_count++];
         out->pid = task->pid;
         out->ppid = task->parent ? task->parent->pid : -1;
-        out->cpuid = task->cpuid;
+        out->cpuid = task->cpu_id;
         out->state = (uint32_t)task->state;
         out->preempt_num = __atomic_load_n(&task->preempt_num, __ATOMIC_RELAXED);
         out->exit_complete = task->exit_complete;
@@ -456,7 +456,7 @@ static void dump_where(int pid)
     com2_puts(" state=");
     com2_puts(state_name((uint32_t)found->state));
     com2_puts(" cpu=");
-    put_u64(found->cpuid);
+    put_u64(found->cpu_id);
     com2_puts(" rsp=");
     put_hex(found->rsp);
     com2_puts(" deadline=");

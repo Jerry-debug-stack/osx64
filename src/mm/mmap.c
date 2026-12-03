@@ -608,7 +608,7 @@ int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
                  int fd, uint64_t offset)
 {
     pcb_t *task = get_current();
-    if (task->is_ker || !length)
+    if (task->is_kernel_thread || !length)
         return OS_ERR_INVALID;
     if (flags != (VM_MAP_PRIVATE | VM_MAP_ANON) &&
         flags != VM_MAP_PRIVATE && flags != VM_MAP_SHARED)
@@ -667,7 +667,7 @@ int64_t sys_mmap(uint64_t hint, uint64_t length, int prot, int flags,
 int sys_munmap(uint64_t address, uint64_t length)
 {
     pcb_t *task = get_current();
-    if (task->is_ker || (address & (VM_PAGE_SIZE - 1)) || !length ||
+    if (task->is_kernel_thread || (address & (VM_PAGE_SIZE - 1)) || !length ||
         address < USER_MMAP_START || address >= USER_MMAP_END ||
         length > USER_MMAP_END - address)
         return OS_ERR_INVALID;

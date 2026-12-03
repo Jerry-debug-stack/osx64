@@ -144,7 +144,7 @@ static bool ahci_finish_request_irq(ahci_request_t *req, int status)
     uint32_t wake_cpu = UINT32_MAX;
     if (!list_empty(waiters)) {
         pcb_t *task = container_of(waiters->next, pcb_t, wait_list_item);
-        wake_cpu = task->cpuid;
+        wake_cpu = task->cpu_id;
         if (!try_put_to_ready_list_first_irq(task)) {
             req->finished = 0;
             spin_unlock(&req->wq.lock);

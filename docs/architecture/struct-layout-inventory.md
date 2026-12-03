@@ -145,13 +145,13 @@
 | `include/os_timer.h:45` | `os_itimerval` | 内部结构 | 待审 |
 | `include/protect.h:6` | `CPUCore` | 内部结构 | 待审 |
 | `include/protect.h:38` | `tss` | 固定布局 | 待审 |
-| `include/task.h:23` | `task_manager` | 内部结构 | 待审 |
+| `include/task.h:23` | `task_manager` | 内部结构 | 已整理 |
 | `include/task.h:31` | `registers` | 汇编布局 | 已审：保留布局 |
-| `include/task.h:37` | `exception_frame` | 汇编布局 | 已审：保留布局 |
-| `include/task.h:52` | `wait_ctx` | 内部结构 | 待审 |
-| `include/task.h:61` | `pcb` | 首字段受汇编约束 | 已整理 |
-| `include/task.h:142` | `fpu` | 内部结构 | 待审 |
-| `include/task.h:158` | `task_start` | 汇编布局 | 已审：保留布局 |
+| `include/task.h:59` | `exception_frame` | 汇编布局 | 已审：保留布局 |
+| `include/task.h:99` | `wait_ctx` | 内部结构 | 已整理 |
+| `include/task.h:108` | `pcb` | 首字段受汇编约束 | 已整理 |
+| `include/task.h:189` | `fpu` | FPU 对齐 | 已审：保留布局 |
+| `include/task.h:204` | `task_start` | 汇编布局 | 已审：保留布局 |
 | `include/unet.h:9` | `udp_peer` | 内部结构 | 待审 |
 | `include/unet.h:55` | `net_icmp_error` | 内部结构 | 待审 |
 | `include/unet.h:65` | `net_tcp_status` | 内部结构 | 待审 |

@@ -60,7 +60,7 @@ restores it when it returns.
 | `CPU_ITEM.sleep_lock` | timer sleeper wake, sleep insertion |
 | `task_manager.all_list.lock` | `signal_wake_sleepers` from timer |
 | `task_manager.parent_lock` | `task_switch_complete_exit` from scheduler |
-| `pcb.childs.lock` | same exit handoff |
+| `pcb.children.lock` | same exit handoff |
 | `pcb.wait_queue.lock` and all IRQ wait queues | timer/IRQ wake |
 | `irq_event.wait.lock` | timer dispatch |
 | `pcb.timers.lock` / CPU timer list coverage | task timer paths |
@@ -99,7 +99,7 @@ IRQ-safe lock is still held, because `spin_unlock_preempt` may schedule.
 
 ```text
 ready_list  -> timer_list
-parent_lock -> childs
+parent_lock -> children
 wait queue  -> all_list (trylock in the reverse path)
 ```
 

@@ -315,7 +315,7 @@ void exception_handler(exception_frame_t *frame)
     __asm__ __volatile__("cli" ::: "memory");
     if (__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)){
         pcb_t *current = get_current();
-        if (current->is_ker)
+        if (current->is_kernel_thread)
             goto fail;
         bool mapped_eof_fault = false;
         switch (interrupt_num)

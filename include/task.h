@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include "lib/my_list.h"
 #include "lib/safelist.h"
 #include "lib/timer_types.h"
@@ -16,32 +17,76 @@
 struct pty_pair;
 struct vm_region;
 
-#define TASK_MAGIC 0x13973264       // for PCB safety
+#define TASK_MAGIC 0x13973264 /* Detect corrupted task descriptors. */
 #define NR_OPEN_DEFAULT 64
 
-typedef struct task_manager{
+typedef struct task_manager {
     spin_list_head_t all_list;
     spinlock_t id_lock;
-    spinlock_t parent_lock;  // 保护 parent 指针及子进程链表的改挂
     uint64_t next_free_id;
+    spinlock_t parent_lock; /* Protects parent pointers and child-list reparenting. */
 } task_manager_t;
 
 /* Saved by the assembly return paths, including the user iret frame. */
 typedef struct registers {
-    uint64_t    ds,es,r15,r14,r13,r12,r11,r10,r9,r8,
-                rsi,rdi,rbp,rdx,rcx,rbx,rax,
-                rip,cs,rflags,rsp,ss;
+    uint64_t ds;
+    uint64_t es;
+    uint64_t r15;
+    uint64_t r14;
+    uint64_t r13;
+    uint64_t r12;
+    uint64_t r11;
+    uint64_t r10;
+    uint64_t r9;
+    uint64_t r8;
+    uint64_t rsi;
+    uint64_t rdi;
+    uint64_t rbp;
+    uint64_t rdx;
+    uint64_t rcx;
+    uint64_t rbx;
+    uint64_t rax;
+    uint64_t rip;
+    uint64_t cs;
+    uint64_t rflags;
+    uint64_t rsp;
+    uint64_t ss;
 } registers_t;
+_Static_assert(sizeof(registers_t) == 176, "assembly register frame layout");
+_Static_assert(offsetof(registers_t, rip) == 136, "assembly iret frame offset");
 
 /* Stack layout produced by irq_err_save plus the exception stub. */
 typedef struct exception_frame {
-    uint64_t    ds,es,r15,r14,r13,r12,r11,r10,r9,r8,
-                rsi,rdi,rbp,rdx,rcx,rbx,rax,
-                interrupt_num,error_no,
-                rip,cs,rflags,rsp,ss;
+    uint64_t ds;
+    uint64_t es;
+    uint64_t r15;
+    uint64_t r14;
+    uint64_t r13;
+    uint64_t r12;
+    uint64_t r11;
+    uint64_t r10;
+    uint64_t r9;
+    uint64_t r8;
+    uint64_t rsi;
+    uint64_t rdi;
+    uint64_t rbp;
+    uint64_t rdx;
+    uint64_t rcx;
+    uint64_t rbx;
+    uint64_t rax;
+    uint64_t interrupt_num;
+    uint64_t error_no;
+    uint64_t rip;
+    uint64_t cs;
+    uint64_t rflags;
+    uint64_t rsp;
+    uint64_t ss;
 } exception_frame_t;
+_Static_assert(sizeof(exception_frame_t) == 192, "assembly exception frame layout");
+_Static_assert(offsetof(exception_frame_t, interrupt_num) == 136,
+               "assembly exception number offset");
 
-enum task_state{
+enum task_state {
     TASK_STATE_READY,
     TASK_STATE_RUNNING,
     TASK_STATE_SLEEP_INTERRUPTABLE,
@@ -52,58 +97,57 @@ enum task_state{
 };
 
 typedef struct wait_ctx {
-    timer_t timer;              /* TIMER_WAIT */
+    timer_t timer; /* TIMER_WAIT */
     list_head_t expired_item;
-    wait_queue_t *wq;
+    wait_queue_t *wait_queue;
     uint32_t refs;
     volatile uint8_t timed_out;
     volatile uint8_t timer_done;
 } wait_ctx_t;
 
-typedef struct pcb
-{
-    /* 直接通过与运算就可以解决问题 */
+typedef struct pcb {
+    /* task_switch_unlock saves and loads rsp at offset zero. */
     uint64_t rsp;
-    /* basic information */
+
+    /* Identity and exit state. */
     char *name;
     int pid;
-    bool is_ker;
-    uint64_t cr3;
-    uint64_t user_brk;
-    struct vm_region *vm_regions;
+    bool is_kernel_thread;
+    enum task_state state;
+    int exit_status;
+    uint8_t termination_signal; /* Zero for exit(), signal number otherwise. */
+    /* Published under the parent's children.lock; waitpid never reads state. */
+    bool exit_complete;
+
+    /* Parent and task-list membership. */
+    struct pcb *parent;
+    spin_list_head_t children;
+    list_head_t child_list_item;
+    list_head_t all_list;
+
+    /* Scheduling and run-queue state. */
+    uint32_t cpu_id;
+    list_head_t ready_list_item;
+    list_head_t other_list_item;
+    uint32_t preempt_num;
     timer_t sched_timer;
     uint64_t slice_remaining_ns;
     bool sched_timer_queued;
-    uint32_t cpuid;
-    list_head_t all_list;
-    /* parent relationship */
-    struct pcb *parent;
-    spin_list_head_t childs;
-    /* scheduler needed */
-    list_head_t ready_list_item;
-    list_head_t other_list_item;
-    list_head_t child_list_item;
+
+    /* Sleep, wake-up and timers. */
     list_head_t wait_list_item;
     wait_queue_t wait_queue;
     wait_ctx_t io_wait;
+    wait_queue_t *interrupt_wait_queue;
+    spin_list_head_t timers;
     posix_timer_t posix_timers[POSIX_TIMER_MAX];
     posix_timer_t real_timer;
-    uint32_t preempt_num;
     uint64_t io_wakeup_stamp;
     uint8_t io_wakeup_sampled;
-    /* 定时器 */
-    spin_list_head_t timers;
+    /* Legacy kernel-internal timer event mask, distinct from POSIX signals. */
     uint32_t signal;
-    bool terminate_requested;
-    /* Signal actions and pending bits are independent of the timer signal
-     * field above, which is an older kernel-internal event mask. */
-    uint32_t sig_pending;
-    uint32_t sig_blocked;
-    signal_handler_t sig_handlers[32];
-    uintptr_t sig_restorer;
-    int pgid;
-    int sid;
-    /* Raw HPET CPU accounting; converted to nanoseconds only at read time. */
+
+    /* CPU accounting uses raw HPET ticks until queried. */
     uint64_t cpu_hpet_ticks;
     uint64_t child_cpu_hpet_ticks;
     uint64_t child_sys_hpet_ticks;
@@ -111,42 +155,64 @@ typedef struct pcb
     uint64_t sys_hpet_ticks;
     uint64_t syscall_run_start_hpet;
     bool in_syscall;
-    wait_queue_t *interrupt_wait_queue;
-    /* 文件系统 */
+
+    /* Address space and user thread-local storage. */
+    uint64_t cr3;
+    uint64_t user_brk;
+    struct vm_region *vm_regions;
+    uint64_t user_gs_base;
+    uint64_t user_fs_base;
+
+    /* Signals and process group. */
+    bool terminate_requested;
+    uint32_t sig_pending;
+    uint32_t sig_blocked;
+    signal_handler_t sig_handlers[32];
+    uintptr_t sig_restorer;
+    int pgid;
+    int sid;
+
+    /* File descriptors and working directories. */
     fd_entry_t fds[NR_OPEN_DEFAULT];
     struct dentry *cwd;
     struct dentry *root;
-    uint64_t user_gs_base;
-    uint64_t user_fs_base;
+
+    /* Terminal state restored after process exit. */
     struct pty_pair *tty_restore_pair;
     termios_t tty_restore_settings;
     uint64_t tty_restore_version;
+
     /* A failed tcp_connect has no fd on which to query its ICMP detail. */
     net_icmp_error_t last_connect_error;
     uint8_t last_connect_error_valid;
-    
-    enum task_state state;
-    int exit_status;
-    uint8_t termination_signal; /* Zero for exit(), signal number otherwise. */
-    /* Published under parent's childs.lock; waitpid never reads state. */
-    bool exit_complete;
-    
+
     struct {
         bool used_fpu;
         uint8_t fpu_save_area[512] __attribute__((aligned(16)));
         bool fpu_dirty;
     } fpu;
-    
+
     uint32_t magic;
 } pcb_t;
 
-/// @brief 保存上下文信息
-/// @brief task启动时的栈（或者是schedule时的栈）
-typedef struct task_start {
-    uint64_t rbx,rbp,r12,r13,r14,r15,ret;
-} task_start_t;
+_Static_assert(offsetof(pcb_t, rsp) == 0, "task switch requires rsp at offset zero");
+_Static_assert(offsetof(pcb_t, fpu.fpu_save_area) % 16 == 0,
+               "FPU save area must remain 16-byte aligned");
+_Static_assert(sizeof(pcb_t) <= 4816, "PCB must not consume more kernel stack than before");
 
-extern pcb_t *pcb_of_init;
+/* Saved register subset at the bottom of a newly scheduled kernel stack. */
+typedef struct task_start {
+    uint64_t rbx;
+    uint64_t rbp;
+    uint64_t r12;
+    uint64_t r13;
+    uint64_t r14;
+    uint64_t r15;
+    uint64_t ret;
+} task_start_t;
+_Static_assert(sizeof(task_start_t) == 56, "assembly task-start frame layout");
+
+extern pcb_t *init_pcb;
 
 pcb_t *get_current(void);
 void init_cwd_for_started_tasks(struct dentry *root);
@@ -157,10 +223,9 @@ void irq_exit_resched(void);
 /* Caller holds the task's wait-queue lock. Never spins on a ready-list lock. */
 bool try_put_to_ready_list_first_irq(pcb_t *task);
 
-int kernel_thread_default(char *name, void *addr,void *arg);
-int kernel_thread_link_init(char *name, void *addr,void *arg);
-int kernel_thread_link_init_on_cpu(char *name, void *addr, void *arg,
-                                   uint32_t cpu);
+int kernel_thread_default(char *name, void *addr, void *arg);
+int kernel_thread_link_init(char *name, void *addr, void *arg);
+int kernel_thread_link_init_on_cpu(char *name, void *addr, void *arg, uint32_t cpu);
 
 int sys_waitpid(int pid, int *status);
 /* Returns 0 while a matching child still runs, -1 if none exists. */
@@ -171,8 +236,8 @@ void task_check_termination(void);
 uintptr_t sys_signal_action(int signum, uintptr_t handler, uintptr_t restorer);
 int sys_kill(int pid, int signum);
 int sys_getpid(void);
-int sys_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns,
-                     uint64_t *child_user_ns, uint64_t *child_sys_ns);
+int sys_get_cpu_time(uint64_t *self_user_ns, uint64_t *self_sys_ns, uint64_t *child_user_ns,
+                     uint64_t *child_sys_ns);
 void syscall_account_enter(void);
 void syscall_account_exit(void);
 int sys_getpgrp(void);
@@ -195,7 +260,7 @@ void __schedule_locked(uint8_t intr);
 void __schedule_other_locked(spinlock_t *wq_lock);
 void sys_yield(void);
 
-int sys_execv(const char* path, char* const argv[]);
-int sys_execve(const char* path, char* const argv[], char* const envp[]);
+int sys_execv(const char *path, char *const argv[]);
+int sys_execve(const char *path, char *const argv[], char *const envp[]);
 
 #endif

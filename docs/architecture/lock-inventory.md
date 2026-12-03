@@ -74,7 +74,7 @@ cmos_lock
 | `task_manager.id_lock` | `include/task.h`；分配任务 ID | `src/task/task.c:publish_task` | preempt-only |
 | `task_manager.all_list.lock` | `include/task.h`；全任务链表，以及 `pcb_t.interrupt_wait_queue` 指针发布/撤销 | `src/task/task.c:publish_task/free_task/init_cwd_for_started_tasks`、`src/task/signal.c:sys_kill/signal_wake_sleepers`、`src/lib/waitqueue.c:sleep_on_interruptible_locked` | IRQ-safe |
 | `task_manager.parent_lock` | `include/task.h`；父指针和子链表改挂/回收交接 | `src/task/task.c:publish_task/reparent_children/task_switch_complete_exit` | IRQ-safe（scheduler exit） |
-| `pcb_t.childs.lock` | `include/task.h`；每个父任务的子链表及 `exit_complete` 发布 | `src/task/task.c:sys_waitpid/reparent_children/task_switch_complete_exit` | IRQ-safe（scheduler exit） |
+| `pcb_t.children.lock` | `include/task.h`；每个父任务的子链表及 `exit_complete` 发布 | `src/task/task.c:sys_waitpid/reparent_children/task_switch_complete_exit` | IRQ-safe（scheduler exit） |
 | `CPU_ITEM.ready_list.lock` | `include/machine/cpu.h`；每 CPU 就绪队列和切栈交接 | `src/task/task.c:schedule/__schedule_other_locked`、`src/machine/time.c:local_timer_timeout/tasks_travel` | IRQ-safe |
 | `CPU_ITEM.timer_list.lock` | `include/machine/cpu.h`；每 CPU 定时器链表 | `src/machine/time.c:local_timer_timeout/tasks_travel`、`src/task/task.c:sys_exit`；`add_timer` 当前无生产调用 | IRQ-safe |
 | `pcb_t.timers.lock` | `include/task.h`；任务级 timer 链表索引；当前实际由对应 CPU 的 `timer_list.lock` 保护 | 已初始化但当前无单独获取路径；任务 timer 的 add/cancel/迁移由 CPU timer 锁覆盖 | IRQ-safe（预留） |
@@ -128,8 +128,8 @@ cmos_lock
 | 已确认关系 | 生产入口 / 约束 |
 | --- | --- |
 | `task_manager.id_lock -> task_manager.all_list.lock` | `publish_task`；其它 all-list 遍历不反取 ID 锁。 |
-| `task_manager.parent_lock -> pcb_t.childs.lock` | 发布、改挂、退出完成；改挂两个 child 锁时先退出任务后 init。 |
-| `pcb_t.childs.lock -> wait_queue_t.lock` | `sys_waitpid` 的检查与入队交接；进入睡眠前已释放 child 锁。 |
+| `task_manager.parent_lock -> pcb_t.children.lock` | 发布、改挂、退出完成；改挂两个 child 锁时先退出任务后 init。 |
+| `pcb_t.children.lock -> wait_queue_t.lock` | `sys_waitpid` 的检查与入队交接；进入睡眠前已释放 child 锁。 |
 | `wait_queue_t.lock -> task_manager.all_list.lock` | `sleep_on_interruptible_locked` 先检查待处理信号，再发布 `interrupt_wait_queue`；醒来后已不持队列锁，另取 all-list 锁清指针。时钟扫描的反向取得只使用 `spin_trylock`，不能改成阻塞获取。 |
 | `wait_queue_t.lock -> CPU_ITEM.ready_list.lock`；`mutex_t.queue_lock -> CPU_ITEM.ready_list.lock` | `sleep_on_locked` / `mutex_lock` 切栈；普通唤醒在队列锁内摘节点并先标记 `TASK_STATE_READY`，放队列锁后才取 ready 锁发布，故普通唤醒路径不是反向持锁边。信号 IRQ 仅以 trylock 在仍持队列锁时直接入 ready。 |
 | `task_manager.all_list.lock -> wait_queue_t.lock(try) -> CPU_ITEM.ready_list.lock(try)` | 时钟中断 `signal_wake_sleepers` 扫描可中断等待；任何一次 trylock 失败均放弃该项并请求下个 tick 重试。持这些锁时只摘等待节点、改状态和入 ready，不访问用户页、不释放等待队列。`sys_kill` 在 all-list 锁内只置原子 pending 位和唤醒请求。 |
