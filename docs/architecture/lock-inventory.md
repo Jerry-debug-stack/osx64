@@ -87,7 +87,7 @@ cmos_lock
 | `vfs_mgr.mount_lock` | `include/fs/fs.h`；挂载及设备注册的外层协议 | `src/fs/fs.c:sys_mount/umount/sync`、`src/fs/block.c`、`src/console/pty.c:pty_init` | sleeping rwlock |
 | `vfs_mgr.namespace_lock` | `include/fs/fs.h`；路径、dentry 树和名称操作 | `src/fs/fs.c:vfs_lookup/open/dentry_cache_task` 及 VFS 系统调用；注册路径同上 | sleeping rwlock |
 | `vfs_mgr.dentry_cache_list.lock` | `include/fs/fs.h`；零引用 dentry 的缓存队列 | `src/fs/fs.c:dentry_get/dentry_put/dentry_cache_task` | IRQ-safe |
-| `block_mgr.block_list.lock`、`block_mgr.device_list.lock`、`real_device_t.childs.lock` | `src/fs/block.c`、`include/fs/block.h`；通过 `spin_list_add_tail/del_init` 保护设备、磁盘和分区链表的单次改动 | `block_register/block_unregister`；`read_partitions/mount_root/mbr_scan/sys_reload_partition` 的遍历另依赖下述调用阶段或 VFS 写锁 | IRQ-safe |
+| `block_mgr.block_list.lock`、`block_mgr.device_list.lock`、`real_device_t.children.lock` | `src/fs/block.c`、`include/fs/block.h`；通过 `spin_list_add_tail/del_init` 保护设备、磁盘和分区链表的单次改动 | `block_register/block_unregister`；`read_partitions/mount_root/mbr_scan/sys_reload_partition` 的遍历另依赖下述调用阶段或 VFS 写锁 | IRQ-safe |
 | `block_device_t.cache_gate` | `include/fs/block.h`；同盘写入取读侧，flush 取写侧，阻止刷新越过已进入块层的写入 | `src/fs/block.c:partition_write/block_flush_disk`；调用驱动前取得，驱动返回后释放 | sleeping rwlock |
 | `file_t.lock` | `include/fs/fs.h`；共享 file 的位置与单次 I/O | `src/fs/fs.c:vfs_read/vfs_write`；`sys_getdent/lseek` | sleeping mutex |
 | `inode_t.i_data_lock` | `include/fs/fs.h`；同一 inode 的写入、截断串行化 | `src/fs/fs.c:vfs_write/vfs_open(O_TRUNC)/sys_ftruncate/sys_truncate` | sleeping mutex |
@@ -136,7 +136,7 @@ cmos_lock
 | `wait_queue_t.lock -> sleep_lock` | `sys_sleep_ms` 在持有新定时项的等待队列锁时把它加入 `sleepers`；到期路径先在 `sleep_lock` 下摘项，放锁后才取该等待队列锁唤醒。 |
 | `CPU_ITEM.ready_list.lock -> CPU_ITEM.timer_list.lock` | `local_timer_timeout`、`tasks_travel`；跨 CPU 迁移按 `CPU_ITEM *` 地址次序获取两组锁。`sys_exit` 单取 timer 锁摘节点，解锁后释放。 |
 | `vfs_mgr.mount_lock -> vfs_mgr.namespace_lock` | 挂载、卸载、同步及设备注册/注销；普通路径查找只取 namespace。 |
-| `vfs_mgr.mount_lock -> vfs_mgr.namespace_lock -> block_mgr.block_list.lock/device_list.lock/real_device_t.childs.lock` | `block_register` 先发布 devfs 和 sysfs 节点，再经 `spin_list_add_tail` 分别加入块设备、磁盘或父磁盘分区链；`block_unregister` 当前只在分区重扫或手动 unplug 的 VFS 写锁内进入，两个链锁分次获取而非嵌套。当前无链锁反取 VFS 锁的生产路径。 |
+| `vfs_mgr.mount_lock -> vfs_mgr.namespace_lock -> block_mgr.block_list.lock/device_list.lock/real_device_t.children.lock` | `block_register` 先发布 devfs 和 sysfs 节点，再经 `spin_list_add_tail` 分别加入块设备、磁盘或父磁盘分区链；`block_unregister` 当前只在分区重扫或手动 unplug 的 VFS 写锁内进入，两个链锁分次获取而非嵌套。当前无链锁反取 VFS 锁的生产路径。 |
 | `vfs_mgr.mount_lock -> vfs_mgr.namespace_lock -> inode_t.i_meta_lock(sysfs 目录)` | `sysfs_populate_boot_info/sysfs_pci_register/block_register/block_unregister/block_disk_unpublish` 发布或摘除只读属性；`dentry_set_parent` 短暂取得父目录 meta 写侧。`sysfs_read` 在普通 `file_t.lock -> inode_t.i_meta_lock` 下只复制已缓存文本或读取块状态原子值，不再取得 VFS、驱动或 PCI 配置空间锁。 |
 | `file_t.lock -> inode_t.i_meta_lock -> cmos_lock` | `/sys/time/rtc_sync` 是 `/sys` 的写入例外：`vfs_write` 进入回调后调用 `cmos_write_epoch_seconds`，该函数先关本地 IF 再取 `cmos_lock`；它不反取 VFS 锁。普通 `/sys` 属性仍只读。 |
 | `vfs_mgr.namespace_lock -> inode_t.i_meta_lock`；`vfs_mgr.namespace_lock -> vfs_mgr.dentry_cache_list.lock` | 路径/名称操作、`getdent` 和缓存淘汰；淘汰先放 cache 锁才取父 inode 锁。 |

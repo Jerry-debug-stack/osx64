@@ -37,18 +37,14 @@ void block_cache_worker(void);
 bool block_cache_eligible(struct block_device *disk);
 
 /* Caller has admitted I/O on disk and validated the physical LBA range. */
-int block_cache_read(struct block_device *disk, uint64_t lba,
-                     uint32_t count, void *buffer);
-int block_cache_write(struct block_device *disk, uint64_t lba,
-                      uint32_t count, const void *buffer);
+int block_cache_read(struct block_device *disk, uint64_t lba, uint32_t count, void *buffer);
+int block_cache_write(struct block_device *disk, uint64_t lba, uint32_t count, const void *buffer);
 /* Caller serializes flushes for this disk and has admitted device I/O. */
 int block_cache_submit_dirty(struct block_device *disk);
 void block_cache_finish_flush(struct block_device *disk, bool success);
 bool block_cache_has_dirty(struct block_device *disk);
-bool block_cache_range_dirty(struct block_device *disk, uint64_t lba,
-                             uint32_t count);
-void block_cache_invalidate(struct block_device *disk, uint64_t lba,
-                            uint32_t count);
+bool block_cache_range_dirty(struct block_device *disk, uint64_t lba, uint32_t count);
+void block_cache_invalidate(struct block_device *disk, uint64_t lba, uint32_t count);
 /* Called only after the disk is offline; returns the number of lost dirty blocks. */
 uint64_t block_cache_forget_disk(struct block_device *disk);
 

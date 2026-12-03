@@ -3989,8 +3989,8 @@ int sys_reload_partition(char *target){
     
     bool able = true;
     list_head_t *pos;
-    list_for_each(pos,&real->childs.list){
-        partition_t *par = container_of(pos,partition_t,childs_list_item);
+    list_for_each(pos,&real->children.list){
+        partition_t *par = container_of(pos,partition_t,sibling_link);
         if (!par->device.fs_dentry ||
             atomic_read(&par->device.fs_dentry->refcount) != 1 ||
             devfs_find_child_locked(par->device.name) != par->device.fs_dentry){
@@ -4004,8 +4004,8 @@ int sys_reload_partition(char *target){
     }
     
     list_head_t *next;
-    list_for_each_safe(pos,next,&real->childs.list){
-        partition_t *par = container_of(pos,partition_t,childs_list_item);
+    list_for_each_safe(pos,next,&real->children.list){
+        partition_t *par = container_of(pos,partition_t,sibling_link);
         if (__devfs_unregister_locked(par->device.name) != 0 ||
             block_unregister((block_device_t*)par) != 0)
             goto out_d_found;

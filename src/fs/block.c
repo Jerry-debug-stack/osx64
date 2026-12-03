@@ -16,14 +16,13 @@
 static block_manager_t block_mgr;
 extern vfs_manager_t vfs_mgr;
 
-static int block_file_open(UNUSED struct inode *inode,UNUSED struct file *file);
-static int block_file_release(UNUSED struct inode *inode,UNUSED struct file *file);
+static int block_file_open(UNUSED struct inode *inode, UNUSED struct file *file);
+static int block_file_release(UNUSED struct inode *inode, UNUSED struct file *file);
 /* Byte-stream file I/O is the POSIX layer above the sector/LBA block core. */
 #define BLOCK_BOUNCE_MAX (1024U * 1024U)
 
 /* Caller holds the physical disk's write_gate, shared or exclusive. */
-static int partition_write_locked(block_device_t *dev, uint64_t lba,
-                                  uint32_t cnt, const void *buf);
+static int partition_write_locked(block_device_t *dev, uint64_t lba, uint32_t cnt, const void *buf);
 
 static block_device_t *block_file_device(struct file *file)
 {
@@ -37,11 +36,9 @@ static uint64_t block_file_bytes(block_device_t *dev)
     return dev->total_blocks * dev->block_size;
 }
 
-static ssize_t block_file_read(struct file *file, char *buf,
-                               size_t len, int64_t *ppos)
+static ssize_t block_file_read(struct file *file, char *buf, size_t len, int64_t *ppos)
 {
-    if (!ppos || *ppos < 0 || len > UINT32_MAX ||
-        len > (uint64_t)(INT64_MAX - *ppos))
+    if (!ppos || *ppos < 0 || len > UINT32_MAX || len > (uint64_t)(INT64_MAX - *ppos))
         return OS_ERR_INVALID;
     block_device_t *dev = block_file_device(file);
     if (!dev || !dev->block_size || (!buf && len))
@@ -64,7 +61,8 @@ static ssize_t block_file_read(struct file *file, char *buf,
 
     if ((off % bs) == 0 && (len % bs) == 0) {
         uint64_t count = len / bs;
-        if (count > UINT32_MAX) return OS_ERR_TOO_LARGE;
+        if (count > UINT32_MAX)
+            return OS_ERR_TOO_LARGE;
         result = partition_read(dev, off / bs, (uint32_t)count, buf);
     } else {
         uint64_t start = off - (off % bs);
@@ -75,9 +73,9 @@ static ssize_t block_file_read(struct file *file, char *buf,
 
         if (span <= BLOCK_BOUNCE_MAX) {
             uint8_t *bounce = kmalloc((size_t)span);
-            if (!bounce) return OS_ERR_NO_MEMORY;
-            result = partition_read(dev, start / bs, (uint32_t)(span / bs),
-                                    bounce);
+            if (!bounce)
+                return OS_ERR_NO_MEMORY;
+            result = partition_read(dev, start / bs, (uint32_t)(span / bs), bounce);
             if (result == 0)
                 memcpy(buf, bounce + (off - start), len);
             kfree(bounce);
@@ -86,13 +84,16 @@ static ssize_t block_file_read(struct file *file, char *buf,
             uint64_t pos = off;
             size_t left = len;
             size_t first = bs - (off % bs);
-            if (first > left) first = left;
+            if (first > left)
+                first = left;
             uint8_t *boundary = NULL;
             if (first != bs) {
                 boundary = kmalloc((size_t)bs);
-                if (!boundary) return OS_ERR_NO_MEMORY;
+                if (!boundary)
+                    return OS_ERR_NO_MEMORY;
                 result = partition_read(dev, pos / bs, 1, boundary);
-                if (result) goto large_out;
+                if (result)
+                    goto large_out;
                 memcpy(buf, boundary + (pos % bs), first);
                 pos += first;
                 left -= first;
@@ -101,27 +102,33 @@ static ssize_t block_file_read(struct file *file, char *buf,
                 uint64_t current_lba = pos / bs;
                 size_t aligned = left / bs;
                 if (aligned) {
-                    if (aligned > UINT32_MAX) aligned = UINT32_MAX;
-                    result = partition_read(dev, current_lba,
-                                            (uint32_t)aligned,
+                    if (aligned > UINT32_MAX)
+                        aligned = UINT32_MAX;
+                    result = partition_read(dev, current_lba, (uint32_t)aligned,
                                             (uint8_t *)buf + (pos - off));
-                    if (result) goto large_out;
+                    if (result)
+                        goto large_out;
                     pos += aligned * bs;
                     left -= aligned * bs;
                     continue;
                 }
                 if (!boundary) {
                     boundary = kmalloc((size_t)bs);
-                    if (!boundary) { result = OS_ERR_NO_MEMORY; goto large_out; }
+                    if (!boundary) {
+                        result = OS_ERR_NO_MEMORY;
+                        goto large_out;
+                    }
                 }
                 result = partition_read(dev, current_lba, 1, boundary);
-                if (result) goto large_out;
+                if (result)
+                    goto large_out;
                 memcpy((uint8_t *)buf + (pos - off), boundary, left);
                 pos += left;
                 left = 0;
             }
-large_out:
-            if (boundary) kfree(boundary);
+        large_out:
+            if (boundary)
+                kfree(boundary);
         }
     }
 
@@ -131,11 +138,10 @@ large_out:
     return (ssize_t)len;
 }
 
-static ssize_t block_file_write(struct file *file, const char __user *buf,
-                                size_t len, int64_t *ppos)
+static ssize_t block_file_write(struct file *file, const char __user *buf, size_t len,
+                                int64_t *ppos)
 {
-    if (!ppos || *ppos < 0 || len > UINT32_MAX ||
-        len > (uint64_t)(INT64_MAX - *ppos))
+    if (!ppos || *ppos < 0 || len > UINT32_MAX || len > (uint64_t)(INT64_MAX - *ppos))
         return OS_ERR_INVALID;
     block_device_t *dev = block_file_device(file);
     if (!dev || !dev->block_size || (!buf && len))
@@ -147,9 +153,9 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
     uint64_t total = block_file_bytes(dev);
     if (off >= total || len > total - off)
         return OS_ERR_INVALID;
-    block_device_t *disk = dev->type == BLOCK_PARTITION ?
-                           ((partition_t *)dev)->parent : dev;
-    if (!disk) return OS_ERR_UNAVAILABLE;
+    block_device_t *disk = dev->type == BLOCK_PARTITION ? ((partition_t *)dev)->parent : dev;
+    if (!disk)
+        return OS_ERR_UNAVAILABLE;
     /* Mount publication takes this same gate. Keep the mounted-range check
      * and the raw write in one transaction, including aligned writes. */
     write_lock(&disk->write_gate);
@@ -164,18 +170,17 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
         uint64_t first = off / dev->block_size;
         uint64_t last = (off + len - 1) / dev->block_size;
         list_head_t *pos;
-        spin_lock(&real->childs.lock);
-        list_for_each(pos, &real->childs.list) {
-            partition_t *part = container_of(pos, partition_t,
-                                             childs_list_item);
-            if (part->mounted_sb &&
-                first < part->start_lba + part->sector_count &&
+        spin_lock(&real->children.lock);
+        list_for_each(pos, &real->children.list)
+        {
+            partition_t *part = container_of(pos, partition_t, sibling_link);
+            if (part->mounted_sb && first < part->start_lba + part->sector_count &&
                 last >= part->start_lba) {
                 mounted = true;
                 break;
             }
         }
-        spin_unlock(&real->childs.lock);
+        spin_unlock(&real->children.lock);
     }
     if (mounted) {
         write_unlock(&disk->write_gate);
@@ -208,13 +213,14 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
         if (span <= BLOCK_BOUNCE_MAX) {
             /* One bounded read-modify-write transaction. */
             uint8_t *bounce = kmalloc((size_t)span);
-            if (!bounce) { result = OS_ERR_NO_MEMORY; goto raw_out; }
-            result = partition_read(dev, start / bs, (uint32_t)(span / bs),
-                                    bounce);
+            if (!bounce) {
+                result = OS_ERR_NO_MEMORY;
+                goto raw_out;
+            }
+            result = partition_read(dev, start / bs, (uint32_t)(span / bs), bounce);
             if (result == 0) {
                 memcpy(bounce + (off - start), buf, len);
-                result = partition_write_locked(dev, start / bs,
-                                                (uint32_t)(span / bs), bounce);
+                result = partition_write_locked(dev, start / bs, (uint32_t)(span / bs), bounce);
             }
             kfree(bounce);
         } else {
@@ -222,16 +228,22 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
             uint64_t pos = off;
             size_t left = len;
             size_t first = bs - (off % bs);
-            if (first > left) first = left;
+            if (first > left)
+                first = left;
             uint8_t *boundary = NULL;
             if (first != bs) {
                 boundary = kmalloc((size_t)bs);
-                if (!boundary) { result = OS_ERR_NO_MEMORY; goto large_out; }
+                if (!boundary) {
+                    result = OS_ERR_NO_MEMORY;
+                    goto large_out;
+                }
                 result = partition_read(dev, pos / bs, 1, boundary);
-                if (result) goto large_out;
+                if (result)
+                    goto large_out;
                 memcpy(boundary + (pos % bs), buf, first);
                 result = partition_write_locked(dev, pos / bs, 1, boundary);
-                if (result) goto large_out;
+                if (result)
+                    goto large_out;
                 pos += first;
                 left -= first;
             }
@@ -239,29 +251,36 @@ static ssize_t block_file_write(struct file *file, const char __user *buf,
                 uint64_t current_lba = pos / bs;
                 size_t aligned = left / bs;
                 if (aligned) {
-                    if (aligned > UINT32_MAX) aligned = UINT32_MAX;
-                    result = partition_write_locked(dev, current_lba,
-                                                    (uint32_t)aligned,
+                    if (aligned > UINT32_MAX)
+                        aligned = UINT32_MAX;
+                    result = partition_write_locked(dev, current_lba, (uint32_t)aligned,
                                                     (const uint8_t *)buf + (pos - off));
-                    if (result) goto large_out;
+                    if (result)
+                        goto large_out;
                     pos += aligned * bs;
                     left -= aligned * bs;
                     continue;
                 }
                 if (!boundary) {
                     boundary = kmalloc((size_t)bs);
-                    if (!boundary) { result = OS_ERR_NO_MEMORY; goto large_out; }
+                    if (!boundary) {
+                        result = OS_ERR_NO_MEMORY;
+                        goto large_out;
+                    }
                 }
                 result = partition_read(dev, current_lba, 1, boundary);
-                if (result) goto large_out;
+                if (result)
+                    goto large_out;
                 memcpy(boundary, (const uint8_t *)buf + (pos - off), left);
                 result = partition_write_locked(dev, current_lba, 1, boundary);
-                if (result) goto large_out;
+                if (result)
+                    goto large_out;
                 pos += left;
                 left = 0;
             }
-large_out:
-            if (boundary) kfree(boundary);
+        large_out:
+            if (boundary)
+                kfree(boundary);
         }
     }
 
@@ -276,29 +295,29 @@ raw_out:
 static int block_file_fsync(struct file *file)
 {
     block_device_t *dev = block_file_device(file);
-    if (!dev) return OS_ERR_INVALID;
-    block_device_t *disk = dev->type == BLOCK_PARTITION ?
-                            ((partition_t *)dev)->parent : dev;
-    if (!disk) return OS_ERR_UNAVAILABLE;
+    if (!dev)
+        return OS_ERR_INVALID;
+    block_device_t *disk = dev->type == BLOCK_PARTITION ? ((partition_t *)dev)->parent : dev;
+    if (!disk)
+        return OS_ERR_UNAVAILABLE;
     return block_flush_disk(disk);
 }
 
-static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp, UNUSED unsigned int count);
+static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp,
+                              UNUSED unsigned int count);
 
-struct file_operations block_file_ops = {
-    .fsync = block_file_fsync,
-    .open = block_file_open,
-    .read = block_file_read,
-    .release = block_file_release,
-    .write = block_file_write,
-    .readdir = block_file_readdir
-};
+struct file_operations block_file_ops = {.fsync = block_file_fsync,
+                                         .open = block_file_open,
+                                         .read = block_file_read,
+                                         .release = block_file_release,
+                                         .write = block_file_write,
+                                         .readdir = block_file_readdir};
 
 static inline void disk_index_to_name(uint64_t index, char *buf);
 static inline uint64_t alloc_block_id(void);
 static inline uint64_t alloc_device_id(void);
-static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int index,bool locked);
-static bool valid_partition_range(block_device_t *disk,uint64_t start,uint64_t count);
+static int load_primary_partition(block_device_t *disk, mbr_entry_t *ent, int index, bool locked);
+static bool valid_partition_range(block_device_t *disk, uint64_t start, uint64_t count);
 
 void init_block(void)
 {
@@ -308,7 +327,7 @@ void init_block(void)
     spin_list_init(&block_mgr.device_list);
 }
 
-int block_register(block_device_t *dev,bool locked)
+int block_register(block_device_t *dev, bool locked)
 {
     dev->id = alloc_block_id();
     dev->fs_dentry = NULL;
@@ -323,26 +342,23 @@ int block_register(block_device_t *dev,bool locked)
     __atomic_store_n(&dev->cache_error, 0, __ATOMIC_SEQ_CST);
     atomic_set(&dev->refcount, 1); /* registering owner */
     INIT_LIST_HEAD(&dev->global_list);
-    if (dev->type == BLOCK_DISK)
-    {
+    if (dev->type == BLOCK_DISK) {
         real_device_t *real_device = (real_device_t *)dev;
-        spin_list_init(&real_device->childs);
+        spin_list_init(&real_device->children);
         INIT_LIST_HEAD(&real_device->device_list_item);
         char buf[18];
         disk_index_to_name(alloc_device_id(), &buf[0]);
         sprintf(&dev->name[0], "sd%s", 18, &buf[0]);
-    }
-    else
-    {
+    } else {
         partition_t *partition = (partition_t *)dev;
-        INIT_LIST_HEAD(&partition->childs_list_item);
+        INIT_LIST_HEAD(&partition->sibling_link);
     }
 
     if (!locked) {
         write_lock(&vfs_mgr.mount_lock);
         write_lock(&vfs_mgr.namespace_lock);
     }
-    int ret = devfs_block_register(dev->name,O_RDWR,&block_file_ops,dev,DENTRY_BLOCK_DEV,true);
+    int ret = devfs_block_register(dev->name, O_RDWR, &block_file_ops, dev, DENTRY_BLOCK_DEV, true);
     if (ret) {
         if (!locked) {
             write_unlock(&vfs_mgr.namespace_lock);
@@ -375,7 +391,7 @@ int block_register(block_device_t *dev,bool locked)
     } else {
         partition_t *partition = (partition_t *)dev;
         real_device_t *real_device = (real_device_t *)partition->parent;
-        spin_list_add_tail(&partition->childs_list_item, &real_device->childs);
+        spin_list_add_tail(&partition->sibling_link, &real_device->children);
     }
     io_set_intr(intr);
     if (!locked) {
@@ -383,20 +399,22 @@ int block_register(block_device_t *dev,bool locked)
         write_unlock(&vfs_mgr.mount_lock);
     }
     if (dev->type == BLOCK_DISK)
-        wb_printf("[ BLOCK ] block device %lu named %s registered (%lu blocks)\n", dev->id, &dev->name[0], dev->total_blocks);
+        wb_printf("[ BLOCK ] block device %lu named %s registered (%lu blocks)\n", dev->id,
+                  &dev->name[0], dev->total_blocks);
     return 0;
 }
 
-int block_unregister(block_device_t *dev){
-    if (dev->type == BLOCK_DISK){
+int block_unregister(block_device_t *dev)
+{
+    if (dev->type == BLOCK_DISK) {
         return -1;
-    }else{
+    } else {
         if (sysfs_block_unregister_locked(dev) != 0)
             return -1;
         partition_t *partition = (partition_t *)dev;
         real_device_t *parent = (real_device_t *)partition->parent;
         spin_list_del_init(&dev->global_list, &block_mgr.block_list);
-        spin_list_del_init(&partition->childs_list_item, &parent->childs);
+        spin_list_del_init(&partition->sibling_link, &parent->children);
         /* The devfs inode may still exist through a lookup, open file or
          * mount. Its final delete callback drops the other reference. */
         block_put(dev);
@@ -447,8 +465,7 @@ static inline void disk_index_to_name(uint64_t index, char *buf)
     char tmp[16];
     int i = 0;
 
-    do
-    {
+    do {
         tmp[i++] = 'a' + (index % 26);
         index /= 26;
         if (index == 0)
@@ -513,8 +530,7 @@ int block_flush_all(void)
     /* Device IDs increase monotonically. Take a bounded snapshot of the ID
      * space, then pin one disk at a time so flushing never holds VFS locks.
      * Removal may race us; an offline disk reports failure, and we continue. */
-    uint64_t stop_id = __atomic_load_n(&block_mgr.global_block_id,
-                                       __ATOMIC_ACQUIRE);
+    uint64_t stop_id = __atomic_load_n(&block_mgr.global_block_id, __ATOMIC_ACQUIRE);
     uint64_t next_id = 0;
     int result = 0;
 
@@ -524,9 +540,9 @@ int block_flush_all(void)
         write_lock(&vfs_mgr.namespace_lock);
         spin_lock(&block_mgr.device_list.lock);
         list_head_t *pos;
-        list_for_each(pos, &block_mgr.device_list.list) {
-            real_device_t *real = container_of(pos, real_device_t,
-                                               device_list_item);
+        list_for_each(pos, &block_mgr.device_list.list)
+        {
+            real_device_t *real = container_of(pos, real_device_t, device_list_item);
             block_device_t *candidate = &real->device;
             if (candidate->id >= next_id && candidate->id < stop_id &&
                 (!disk || candidate->id < disk->id))
@@ -553,8 +569,8 @@ int block_disk_quiesce(block_device_t *disk)
     if (!disk || disk->type != BLOCK_DISK)
         return -1;
     uint32_t online = BLOCK_ONLINE;
-    __atomic_compare_exchange_n(&disk->state, &online, BLOCK_QUIESCING,
-                                false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    __atomic_compare_exchange_n(&disk->state, &online, BLOCK_QUIESCING, false, __ATOMIC_SEQ_CST,
+                                __ATOMIC_SEQ_CST);
     return 0;
 }
 
@@ -573,17 +589,17 @@ int block_disk_prepare_unplug(block_device_t *disk)
         __atomic_load_n(&disk->open_files, __ATOMIC_SEQ_CST) != 0)
         goto out;
     list_head_t *pos;
-    list_for_each(pos, &real->childs.list) {
-        partition_t *part = container_of(pos, partition_t, childs_list_item);
-        if (part->mounted_sb ||
-            __atomic_load_n(&part->device.open_files, __ATOMIC_SEQ_CST) != 0)
+    list_for_each(pos, &real->children.list)
+    {
+        partition_t *part = container_of(pos, partition_t, sibling_link);
+        if (part->mounted_sb || __atomic_load_n(&part->device.open_files, __ATOMIC_SEQ_CST) != 0)
             goto out;
     }
     /* A successful preflight also closes the admission gate. Existing
      * callbacks are drained by the HCD before it stops and frees DMA. */
     uint32_t online = BLOCK_ONLINE;
-    if (__atomic_compare_exchange_n(&disk->state, &online, BLOCK_QUIESCING,
-                                    false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+    if (__atomic_compare_exchange_n(&disk->state, &online, BLOCK_QUIESCING, false, __ATOMIC_SEQ_CST,
+                                    __ATOMIC_SEQ_CST))
         result = 0;
 out:
     write_unlock(&vfs_mgr.namespace_lock);
@@ -596,10 +612,10 @@ int block_disk_cancel_unplug(block_device_t *disk)
     if (!disk || disk->type != BLOCK_DISK)
         return OS_ERR_INVALID;
     uint32_t quiescing = BLOCK_QUIESCING;
-    return __atomic_compare_exchange_n(&disk->state, &quiescing,
-                                       BLOCK_ONLINE, false,
-                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ?
-           0 : OS_ERR_UNAVAILABLE;
+    return __atomic_compare_exchange_n(&disk->state, &quiescing, BLOCK_ONLINE, false,
+                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+               ? 0
+               : OS_ERR_UNAVAILABLE;
 }
 
 int block_disk_flush_quiesced(block_device_t *disk)
@@ -616,17 +632,13 @@ int block_disk_flush_quiesced(block_device_t *disk)
     int ret = 0;
     if (cache_ret == 0) {
         write_lock(&disk->cache_gate);
-        uint64_t completed = __atomic_load_n(&disk->writes_completed,
-                                              __ATOMIC_SEQ_CST);
-        if (completed != __atomic_load_n(&disk->writes_flushed,
-                                         __ATOMIC_SEQ_CST)) {
+        uint64_t completed = __atomic_load_n(&disk->writes_completed, __ATOMIC_SEQ_CST);
+        if (completed != __atomic_load_n(&disk->writes_flushed, __ATOMIC_SEQ_CST)) {
             ret = disk->flush(disk);
             if (ret == 0)
-                __atomic_store_n(&disk->writes_flushed, completed,
-                                 __ATOMIC_SEQ_CST);
+                __atomic_store_n(&disk->writes_flushed, completed, __ATOMIC_SEQ_CST);
             else
-                wb_printf("[ BLOCK ] flush failed for %s during unplug\n",
-                          disk->name);
+                wb_printf("[ BLOCK ] flush failed for %s during unplug\n", disk->name);
         }
         write_unlock(&disk->cache_gate);
     }
@@ -659,17 +671,16 @@ int block_disk_unpublish(block_device_t *disk)
     real_device_t *real = (real_device_t *)disk;
     uint64_t lost_files = file_cache_discard_offline_disk(disk);
     if (lost_files)
-        wb_printf("[ BLOCK ] %s removed with %lu dirty file pages lost\n",
-                  disk->name, lost_files);
+        wb_printf("[ BLOCK ] %s removed with %lu dirty file pages lost\n", disk->name, lost_files);
     uint64_t lost = block_cache_forget_disk(disk);
     if (lost)
-        wb_printf("[ BLOCK ] %s removed with %lu dirty cache blocks lost\n",
-                  disk->name, lost);
+        wb_printf("[ BLOCK ] %s removed with %lu dirty cache blocks lost\n", disk->name, lost);
     write_lock(&vfs_mgr.mount_lock);
     write_lock(&vfs_mgr.namespace_lock);
     list_head_t *pos, *next;
-    list_for_each_safe(pos, next, &real->childs.list) {
-        partition_t *part = container_of(pos, partition_t, childs_list_item);
+    list_for_each_safe(pos, next, &real->children.list)
+    {
+        partition_t *part = container_of(pos, partition_t, sibling_link);
         if (__devfs_unregister_locked(part->device.name) != 0 ||
             block_unregister(&part->device) != 0)
             goto fail;
@@ -692,7 +703,7 @@ fail:
     return -1;
 }
 
-int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
+int partition_read(block_device_t *dev, uint64_t lba, uint32_t cnt, void *buf)
 {
     if (!dev)
         return OS_ERR_INVALID;
@@ -700,7 +711,7 @@ int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
         return OS_ERR_INVALID;
     block_device_t *disk = dev;
     uint64_t disk_lba = lba;
-    if (dev->type == BLOCK_PARTITION){
+    if (dev->type == BLOCK_PARTITION) {
         partition_t *part = (partition_t *)dev;
         if (!part->parent)
             return OS_ERR_UNAVAILABLE;
@@ -714,15 +725,13 @@ int partition_read(block_device_t *dev,uint64_t lba,uint32_t cnt,void *buf)
         return OS_ERR_UNSUPPORTED;
     if (block_disk_begin_io(disk) != 0)
         return OS_ERR_UNAVAILABLE;
-    int ret = block_cache_eligible(disk) ?
-              block_cache_read(disk, disk_lba, cnt, buf) :
-              disk->read(disk, disk_lba, cnt, buf);
+    int ret = block_cache_eligible(disk) ? block_cache_read(disk, disk_lba, cnt, buf)
+                                         : disk->read(disk, disk_lba, cnt, buf);
     block_disk_end_io(disk);
     return ret;
 }
 
-static int partition_write_locked(block_device_t *dev, uint64_t lba,
-                                  uint32_t cnt, const void *buf)
+static int partition_write_locked(block_device_t *dev, uint64_t lba, uint32_t cnt, const void *buf)
 {
     if (!dev)
         return OS_ERR_INVALID;
@@ -730,7 +739,7 @@ static int partition_write_locked(block_device_t *dev, uint64_t lba,
         return OS_ERR_INVALID;
     block_device_t *disk = dev;
     uint64_t disk_lba = lba;
-    if (dev->type == BLOCK_PARTITION){
+    if (dev->type == BLOCK_PARTITION) {
         partition_t *part = (partition_t *)dev;
         if (!part->parent)
             return OS_ERR_UNAVAILABLE;
@@ -742,10 +751,10 @@ static int partition_write_locked(block_device_t *dev, uint64_t lba,
     }
     if (!disk->write)
         return OS_ERR_UNSUPPORTED;
-    if (block_cache_eligible(disk) &&
-        block_cache_range_dirty(disk, disk_lba, cnt)) {
+    if (block_cache_eligible(disk) && block_cache_range_dirty(disk, disk_lba, cnt)) {
         int flush_ret = block_flush_disk(disk);
-        if (flush_ret < 0) return flush_ret;
+        if (flush_ret < 0)
+            return flush_ret;
     }
     if (block_disk_begin_io(disk) != 0)
         return OS_ERR_UNAVAILABLE;
@@ -760,21 +769,20 @@ static int partition_write_locked(block_device_t *dev, uint64_t lba,
     return ret;
 }
 
-int partition_write(block_device_t *dev, uint64_t lba, uint32_t cnt,
-                    const void *buf)
+int partition_write(block_device_t *dev, uint64_t lba, uint32_t cnt, const void *buf)
 {
-    if (!dev) return OS_ERR_INVALID;
-    block_device_t *disk = dev->type == BLOCK_PARTITION ?
-                           ((partition_t *)dev)->parent : dev;
-    if (!disk) return OS_ERR_UNAVAILABLE;
+    if (!dev)
+        return OS_ERR_INVALID;
+    block_device_t *disk = dev->type == BLOCK_PARTITION ? ((partition_t *)dev)->parent : dev;
+    if (!disk)
+        return OS_ERR_UNAVAILABLE;
     write_lock(&disk->write_gate);
     int ret = partition_write_locked(dev, lba, cnt, buf);
     write_unlock(&disk->write_gate);
     return ret;
 }
 
-int partition_write_fs(block_device_t *dev, uint64_t lba, uint32_t cnt,
-                       const void *buf)
+int partition_write_fs(block_device_t *dev, uint64_t lba, uint32_t cnt, const void *buf)
 {
     if (!dev || lba > dev->total_blocks || cnt > dev->total_blocks - lba)
         return OS_ERR_INVALID;
@@ -788,11 +796,12 @@ int partition_write_fs(block_device_t *dev, uint64_t lba, uint32_t cnt,
             return OS_ERR_UNAVAILABLE;
         disk_lba += part->start_lba;
     }
-    if (!disk->write) return OS_ERR_UNSUPPORTED;
+    if (!disk->write)
+        return OS_ERR_UNSUPPORTED;
     read_lock(&disk->write_gate);
     int ret;
-    if (block_cache_eligible(disk) &&
-        block_cache_get_mode() == BLOCK_CACHE_WRITEBACK && disk->flush) {
+    if (block_cache_eligible(disk) && block_cache_get_mode() == BLOCK_CACHE_WRITEBACK &&
+        disk->flush) {
         if (block_disk_begin_io(disk) != 0) {
             read_unlock(&disk->write_gate);
             return OS_ERR_UNAVAILABLE;
@@ -806,12 +815,12 @@ int partition_write_fs(block_device_t *dev, uint64_t lba, uint32_t cnt,
     return ret;
 }
 
-static int block_file_open(struct inode *inode, UNUSED struct file *file){
+static int block_file_open(struct inode *inode, UNUSED struct file *file)
+{
     if (!inode || !inode->private_data)
         return OS_ERR_UNAVAILABLE;
     block_device_t *dev = inode->private_data;
-    block_device_t *disk = dev->type == BLOCK_PARTITION ?
-                            ((partition_t *)dev)->parent : dev;
+    block_device_t *disk = dev->type == BLOCK_PARTITION ? ((partition_t *)dev)->parent : dev;
     if (!disk || disk->type != BLOCK_DISK ||
         __atomic_load_n(&disk->state, __ATOMIC_SEQ_CST) != BLOCK_ONLINE)
         return OS_ERR_UNAVAILABLE;
@@ -823,7 +832,8 @@ static int block_file_open(struct inode *inode, UNUSED struct file *file){
     return 0;
 }
 
-static int block_file_release(struct inode *inode, UNUSED struct file *file){
+static int block_file_release(struct inode *inode, UNUSED struct file *file)
+{
     if (!inode || !inode->private_data)
         return -1;
     block_device_t *dev = inode->private_data;
@@ -831,47 +841,48 @@ static int block_file_release(struct inode *inode, UNUSED struct file *file){
     return 0;
 }
 
-
-static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp, UNUSED unsigned int count){
+static int block_file_readdir(UNUSED struct file *file, UNUSED struct dirent *dirp,
+                              UNUSED unsigned int count)
+{
     return OS_ERR_NOT_DIR;
 }
 
-int block_refresh_uuid(partition_t *part){
-    switch (part->part_type)
-    {
-    case PARTITION_LINUX:
-        return ext2_read_uuid(part);
-    default:
-        return OS_ERR_UNSUPPORTED;
+int block_refresh_uuid(partition_t *part)
+{
+    switch (part->part_type) {
+        case PARTITION_LINUX:
+            return ext2_read_uuid(part);
+        default:
+            return OS_ERR_UNSUPPORTED;
     }
 }
 
-int write_uuid(partition_t *part, char uuid[37]){
+int write_uuid(partition_t *part, char uuid[37])
+{
     char *new_uuid = kmalloc(37);
-    if (!new_uuid){
+    if (!new_uuid) {
         return OS_ERR_NO_MEMORY;
     }
     memcpy(new_uuid, uuid, 37);
-    switch (part->part_type)
-    {
-    case PARTITION_LINUX:
-        int ret = ext2_write_uuid(part, new_uuid);
-        if (!ret){
-            if (part->uuid)
-                kfree(part->uuid);
-            part->uuid = new_uuid;
-            return 0;
-        }else{
+    switch (part->part_type) {
+        case PARTITION_LINUX:
+            int ret = ext2_write_uuid(part, new_uuid);
+            if (!ret) {
+                if (part->uuid)
+                    kfree(part->uuid);
+                part->uuid = new_uuid;
+                return 0;
+            } else {
+                kfree(new_uuid);
+                return ret;
+            }
+        default:
             kfree(new_uuid);
-            return ret;
-        }
-    default:
-        kfree(new_uuid);
-        return OS_ERR_UNSUPPORTED;
+            return OS_ERR_UNSUPPORTED;
     }
 }
 
-static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int index,bool locked)
+static int load_primary_partition(block_device_t *disk, mbr_entry_t *ent, int index, bool locked)
 {
     if (ent->sector_count == 0)
         return 0;
@@ -880,29 +891,29 @@ static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int inde
         return 0;
     }
 
-    partition_t* part = kmalloc(sizeof(partition_t));
+    partition_t *part = kmalloc(sizeof(partition_t));
     if (!part)
         return OS_ERR_NO_MEMORY;
     memset(part, 0, sizeof(partition_t));
 
-    part->parent       = disk;
-    part->start_lba    = ent->start_lba;
+    part->parent = disk;
+    part->start_lba = ent->start_lba;
     part->sector_count = ent->sector_count;
-    part->part_type    = ent->type;
-    part->bootable     = ent->bootable;
-    part->mounted_sb   = NULL;
-    part->uuid         = NULL;
+    part->part_type = ent->type;
+    part->bootable = ent->bootable;
+    part->mounted_sb = NULL;
+    part->uuid = NULL;
 
-    part->device.type         = BLOCK_PARTITION;
-    part->device.block_size   = disk->block_size;
+    part->device.type = BLOCK_PARTITION;
+    part->device.block_size = disk->block_size;
     part->device.total_blocks = (uint64_t)ent->sector_count;
-    part->device.read         = partition_read;
-    part->device.write        = partition_write;
+    part->device.read = partition_read;
+    part->device.write = partition_write;
     part->device.private_data = part;
 
-    sprintf(&part->device.name[0],"%s%d",18,&part->parent->name[0],index + 1);
+    sprintf(&part->device.name[0], "%s%d", 18, &part->parent->name[0], index + 1);
 
-    int registered = block_register(&part->device,locked);
+    int registered = block_register(&part->device, locked);
     if (registered < 0) {
         wb_printf("[  MBR  ] failed to register primary partition %d\n", index + 1);
         kfree(part);
@@ -912,12 +923,8 @@ static int load_primary_partition(block_device_t* disk,mbr_entry_t* ent,int inde
     (void)block_refresh_uuid(part);
 
     wb_printf("[  MBR  ] loaded primary partition %s start=%u sectors=%u type=0x%x uuid=%s \n",
-        part->device.name,
-        ent->start_lba,
-        ent->sector_count,
-        ent->type,
-        part->uuid ? part->uuid : "unknown"
-    );
+              part->device.name, ent->start_lba, ent->sector_count, ent->type,
+              part->uuid ? part->uuid : "unknown");
     return 0;
 }
 
@@ -926,21 +933,21 @@ static int is_extended_type(uint8_t type)
     return (type == 0x05 || type == 0x0F || type == 0x85);
 }
 
-static bool valid_partition_range(block_device_t *disk,uint64_t start,uint64_t count)
+static bool valid_partition_range(block_device_t *disk, uint64_t start, uint64_t count)
 {
     /* Subtract after checking start so start + count cannot wrap around. */
     return start != 0 && count != 0 && start < disk->total_blocks &&
-        count <= disk->total_blocks - start;
+           count <= disk->total_blocks - start;
 }
 
-static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext_sectors,bool locked,uint8_t *buffer)
+static int scan_extended(block_device_t *disk, uint32_t ext_base_lba, uint32_t ext_sectors,
+                         bool locked, uint8_t *buffer)
 {
     uint64_t current_ebr = ext_base_lba;
     uint64_t ext_end = (uint64_t)ext_base_lba + ext_sectors;
-    int logical_index = 5;   // 逻辑分区从5开始
+    int logical_index = 5; // 逻辑分区从5开始
     int safety = 0;
-    while (1)
-    {
+    while (1) {
         if (safety++ > 32) {
             wb_printf("[  MBR  ] extended chain too long, abort\n");
             return OS_ERR_BAD_FORMAT;
@@ -953,18 +960,16 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
             wb_printf("[  MBR  ] failed reading EBR\n");
             return OS_ERR_IO;
         }
-        mbr_t* ebr = (mbr_t*)buffer;
+        mbr_t *ebr = (mbr_t *)buffer;
         if (ebr->signature != MBR_SIGNATURE) {
             wb_printf("[  MBR  ] invalid EBR signature\n");
             return OS_ERR_BAD_FORMAT;
         }
-        mbr_entry_t* part_entry = &ebr->entry[0];
-        mbr_entry_t* next_entry = &ebr->entry[1];
+        mbr_entry_t *part_entry = &ebr->entry[0];
+        mbr_entry_t *next_entry = &ebr->entry[1];
         /* Logical partition numbers follow EBR positions, even if an entry is invalid. */
         int partition_number = logical_index++;
-        if (part_entry->type != 0 &&
-            part_entry->sector_count != 0)
-        {
+        if (part_entry->type != 0 && part_entry->sector_count != 0) {
             uint64_t abs_start = current_ebr + (uint64_t)part_entry->start_lba;
             if (!valid_partition_range(disk, abs_start, part_entry->sector_count) ||
                 abs_start >= ext_end || part_entry->sector_count > ext_end - abs_start) {
@@ -972,27 +977,28 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
                 goto next_ebr;
             }
 
-            partition_t* part = kmalloc(sizeof(partition_t));
+            partition_t *part = kmalloc(sizeof(partition_t));
             if (!part)
                 return OS_ERR_NO_MEMORY;
             memset(part, 0, sizeof(partition_t));
 
-            part->parent       = disk;
-            part->start_lba    = abs_start;
+            part->parent = disk;
+            part->start_lba = abs_start;
             part->sector_count = part_entry->sector_count;
-            part->part_type    = part_entry->type;
-            part->bootable     = part_entry->bootable;
-            part->mounted_sb   = NULL;
-            part->uuid         = NULL;
+            part->part_type = part_entry->type;
+            part->bootable = part_entry->bootable;
+            part->mounted_sb = NULL;
+            part->uuid = NULL;
 
-            part->device.type         = BLOCK_PARTITION;
-            part->device.block_size   = disk->block_size;
+            part->device.type = BLOCK_PARTITION;
+            part->device.block_size = disk->block_size;
             part->device.total_blocks = (uint64_t)part_entry->sector_count;
-            part->device.read         = partition_read;
-            part->device.write        = partition_write;
+            part->device.read = partition_read;
+            part->device.write = partition_write;
             part->device.private_data = part;
-            sprintf(part->device.name,"%s%d",(uint32_t)sizeof(part->device.name),disk->name,partition_number);
-            int registered = block_register(&part->device,locked);
+            sprintf(part->device.name, "%s%d", (uint32_t)sizeof(part->device.name), disk->name,
+                    partition_number);
+            int registered = block_register(&part->device, locked);
             if (registered < 0) {
                 wb_printf("[  MBR  ] failed to register logical partition %d\n", partition_number);
                 kfree(part);
@@ -1002,17 +1008,11 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
             (void)block_refresh_uuid(part);
 
             wb_printf("[  MBR  ] loaded logical partition %s start=%lu size=%u type=0x%x uuid=%s\n",
-                part->device.name,
-                abs_start,
-                part_entry->sector_count,
-                part_entry->type,
-                part->uuid ? part->uuid : "unknown"
-            );
+                      part->device.name, abs_start, part_entry->sector_count, part_entry->type,
+                      part->uuid ? part->uuid : "unknown");
         }
     next_ebr:
-        if (next_entry->type == 0 ||
-            next_entry->sector_count == 0)
-        {
+        if (next_entry->type == 0 || next_entry->sector_count == 0) {
             break;
         }
 
@@ -1027,15 +1027,17 @@ static int scan_extended(block_device_t* disk,uint32_t ext_base_lba,uint32_t ext
     return 0;
 }
 
-void read_partitions(void){
+void read_partitions(void)
+{
     list_head_t *pos;
-    list_for_each(pos,&block_mgr.device_list.list){
-        real_device_t *device = container_of(pos,real_device_t,device_list_item);
-        mbr_scan(&device->device,false);
+    list_for_each(pos, &block_mgr.device_list.list)
+    {
+        real_device_t *device = container_of(pos, real_device_t, device_list_item);
+        mbr_scan(&device->device, false);
     }
 }
 
-int mbr_scan(block_device_t* disk,bool locked)
+int mbr_scan(block_device_t *disk, bool locked)
 {
     if (!disk)
         return OS_ERR_INVALID;
@@ -1052,7 +1054,7 @@ int mbr_scan(block_device_t* disk,bool locked)
         failure = OS_ERR_IO;
         goto invalid;
     }
-    mbr_t* mbr = (mbr_t*)buffer;
+    mbr_t *mbr = (mbr_t *)buffer;
     if (mbr->signature != MBR_SIGNATURE) {
         wb_printf("[  MBR  ] invalid signature\n");
         goto invalid;
@@ -1073,10 +1075,10 @@ int mbr_scan(block_device_t* disk,bool locked)
         write_lock(&vfs_mgr.namespace_lock);
     }
     real_device_t *real = (real_device_t *)disk;
-    list_head_t *old_tail = real->childs.list.prev;
+    list_head_t *old_tail = real->children.list.prev;
     int ret = 0;
     for (int i = 0; i < MBR_PART_COUNT; i++) {
-        mbr_entry_t* ent = &entries[i];
+        mbr_entry_t *ent = &entries[i];
         if (ent->type == 0)
             continue;
         if (is_extended_type(ent->type)) {
@@ -1084,15 +1086,13 @@ int mbr_scan(block_device_t* disk,bool locked)
                 wb_printf("[  MBR  ] ignoring invalid extended partition %d\n", i + 1);
                 continue;
             }
-            wb_printf("[  MBR  ] extended found at %u\n",ent->start_lba);
-            int scanned = scan_extended(disk, ent->start_lba,
-                                        ent->sector_count, true, buffer);
+            wb_printf("[  MBR  ] extended found at %u\n", ent->start_lba);
+            int scanned = scan_extended(disk, ent->start_lba, ent->sector_count, true, buffer);
             if (scanned < 0) {
                 ret = scanned;
                 break;
             }
-        }
-        else {
+        } else {
             int loaded = load_primary_partition(disk, ent, i, true);
             if (loaded < 0) {
                 ret = loaded;
@@ -1104,13 +1104,12 @@ int mbr_scan(block_device_t* disk,bool locked)
         /* Existing children precede old_tail; only this scan's additions
          * belong to the rollback. block_unregister also releases the UUID. */
         list_head_t *pos = old_tail->next;
-        while (pos != &real->childs.list) {
+        while (pos != &real->children.list) {
             list_head_t *next = pos->next;
-            partition_t *part = container_of(pos, partition_t, childs_list_item);
+            partition_t *part = container_of(pos, partition_t, sibling_link);
             if (__devfs_unregister_locked(part->device.name) != 0 ||
                 block_unregister(&part->device) != 0)
-                wb_printf("[  MBR  ] failed to roll back partition %s\n",
-                          part->device.name);
+                wb_printf("[  MBR  ] failed to roll back partition %s\n", part->device.name);
             pos = next;
         }
     }
@@ -1138,56 +1137,58 @@ static int ensure_system_directory(const char *path, int mode)
     return sys_mkdir(path, mode);
 }
 
-void mount_root(void){
+void mount_root(void)
+{
     block_device_t *dev;
-    partition_t *target = NULL; 
-    list_for_each_entry(dev,&block_mgr.block_list.list,global_list){
-        if (dev->type == BLOCK_PARTITION){
-            partition_t *part = (void*)dev;
-            if (part->uuid && !strncmp((const char *)part->uuid,(const char *)rootuuid,37)){
+    partition_t *target = NULL;
+    list_for_each_entry(dev, &block_mgr.block_list.list, global_list)
+    {
+        if (dev->type == BLOCK_PARTITION) {
+            partition_t *part = (void *)dev;
+            if (part->uuid && !strncmp((const char *)part->uuid, (const char *)rootuuid, 37)) {
                 target = part;
                 break;
             }
         }
     }
-    if (!target){
-        color_printf("[ PANIC ] root uuid(%s) not found!!!\n",VIEW_COLOR_RED,VIEW_COLOR_WHITE,rootuuid);
+    if (!target) {
+        color_printf("[ PANIC ] root uuid(%s) not found!!!\n", VIEW_COLOR_RED, VIEW_COLOR_WHITE,
+                     rootuuid);
         halt();
-    }else{
-        if (vfs_mount(target,"/persist",0)){
-            color_printf("[ PANIC ] mount root uuid(%s) failed!!!\n",VIEW_COLOR_RED,VIEW_COLOR_WHITE,rootuuid);
+    } else {
+        if (vfs_mount(target, "/persist", 0)) {
+            color_printf("[ PANIC ] mount root uuid(%s) failed!!!\n", VIEW_COLOR_RED,
+                         VIEW_COLOR_WHITE, rootuuid);
             halt();
-        }else{
-            const char *system_dirs[] = {
-                "/persist/dev", "/persist/sys", "/persist/run",
-                "/persist/tmp", "/persist/boot", "/persist/mnt",
-                "/persist/usr", "/persist/usr/lib"
-            };
+        } else {
+            const char *system_dirs[] = {"/persist/dev", "/persist/sys",    "/persist/run",
+                                         "/persist/tmp", "/persist/boot",   "/persist/mnt",
+                                         "/persist/usr", "/persist/usr/lib"};
             for (unsigned i = 0; i < sizeof(system_dirs) / sizeof(system_dirs[0]); i++) {
                 if (ensure_system_directory(system_dirs[i], 0755) != 0) {
-                    wb_printf("[ PANIC ] cannot prepare SYSTEM directory %s\n",
-                              system_dirs[i]);
+                    wb_printf("[ PANIC ] cannot prepare SYSTEM directory %s\n", system_dirs[i]);
                     halt();
                 }
             }
-            if (vfs_promote_system_root() != 0 ||
-                vfs_mount(NULL, "/run", FS_TYPE_RAMFS) != 0 ||
-                sys_mkdir("/run/os", 0755) != 0 ||
-                vfs_mount(NULL, "/tmp", FS_TYPE_RAMFS) != 0) {
+            if (vfs_promote_system_root() != 0 || vfs_mount(NULL, "/run", FS_TYPE_RAMFS) != 0 ||
+                sys_mkdir("/run/os", 0755) != 0 || vfs_mount(NULL, "/tmp", FS_TYPE_RAMFS) != 0) {
                 wb_printf("[ PANIC ] cannot make SYSTEM the root filesystem\n");
                 halt();
             }
-            wb_printf("[  VFS  ] SYSTEM mounted as / (uuid %s)\n",rootuuid);
+            wb_printf("[  VFS  ] SYSTEM mounted as / (uuid %s)\n", rootuuid);
             /* The bootable partition on the root disk is our BOOT volume.
              * A second bootable candidate is ambiguous, so leave it alone. */
             partition_t *boot = NULL;
             bool ambiguous = false;
-            list_for_each_entry(dev, &block_mgr.block_list.list, global_list) {
-                if (dev->type != BLOCK_PARTITION) continue;
+            list_for_each_entry(dev, &block_mgr.block_list.list, global_list)
+            {
+                if (dev->type != BLOCK_PARTITION)
+                    continue;
                 partition_t *part = (partition_t *)dev;
-                if (part == target || part->parent != target->parent ||
-                    !part->bootable) continue;
-                if (boot) ambiguous = true;
+                if (part == target || part->parent != target->parent || !part->bootable)
+                    continue;
+                if (boot)
+                    ambiguous = true;
                 boot = part;
             }
             if (boot && !ambiguous && vfs_mount(boot, "/boot", 0) == 0) {

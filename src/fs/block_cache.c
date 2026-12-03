@@ -15,23 +15,28 @@
 #define CACHE_IO_MAX_BLOCKS 8U
 
 typedef struct cache_entry {
+    /* Identity and resident data. */
     block_device_t *disk;
     uint64_t offset;
+    uint8_t *data;
+    list_head_t hash_link;
+    list_head_t age_link;
+
+    /* Dirty generations and eviction age. */
     uint64_t first_gen;
     uint64_t last_gen;
     uint64_t sent_gen;
     uint64_t first_dirty_ns;
     uint64_t last_dirty_ns;
     uint64_t visit_epoch;
+
+    /* I/O serialization and lifetime. */
+    mutex_t io_lock;
     uint32_t refs;
     bool valid;
     bool dirty;
     bool pending;
     bool stale;
-    mutex_t io_lock;
-    uint8_t *data;
-    list_head_t hash_link;
-    list_head_t age_link;
 } cache_entry_t;
 
 static struct {
@@ -66,7 +71,8 @@ enum block_cache_mode block_cache_get_mode(void)
 
 void block_cache_get_stats(block_cache_stats_t *out)
 {
-    if (!out) return;
+    if (!out)
+        return;
     spin_lock(&cache.lock);
     out->bytes = cache.bytes;
     out->dirty_bytes = cache.dirty_bytes;
@@ -92,9 +98,8 @@ void block_cache_init(void)
 bool block_cache_eligible(block_device_t *disk)
 {
     return mode != BLOCK_CACHE_OFF && disk && disk->read &&
-           (disk->bus == BLOCK_BUS_AHCI || disk->bus == BLOCK_BUS_USB) &&
-           disk->block_size && disk->block_size <= CACHE_BLOCK_BYTES &&
-           CACHE_BLOCK_BYTES % disk->block_size == 0;
+           (disk->bus == BLOCK_BUS_AHCI || disk->bus == BLOCK_BUS_USB) && disk->block_size &&
+           disk->block_size <= CACHE_BLOCK_BYTES && CACHE_BLOCK_BYTES % disk->block_size == 0;
 }
 
 static uint32_t cache_hash(block_device_t *disk, uint64_t offset)
@@ -109,7 +114,8 @@ static cache_entry_t *find_locked(block_device_t *disk, uint64_t offset)
 {
     list_head_t *head = &cache.hash[cache_hash(disk, offset)];
     list_head_t *pos;
-    list_for_each(pos, head) {
+    list_for_each(pos, head)
+    {
         cache_entry_t *entry = container_of(pos, cache_entry_t, hash_link);
         if (entry->disk == disk && entry->offset == offset)
             return entry;
@@ -162,14 +168,14 @@ static cache_entry_t *get_entry(block_device_t *disk, uint64_t offset)
             }
             return entry;
         }
-        if (!candidate) cache.misses++;
+        if (!candidate)
+            cache.misses++;
         if (candidate && cache.bytes < BLOCK_CACHE_DATA_LIMIT_BYTES) {
             block_get(disk);
             candidate->disk = disk;
             candidate->offset = offset;
             candidate->refs = 1;
-            list_add_tail(&candidate->hash_link,
-                          &cache.hash[cache_hash(disk, offset)]);
+            list_add_tail(&candidate->hash_link, &cache.hash[cache_hash(disk, offset)]);
             list_add_tail(&candidate->age_link, &cache.clean);
             cache.bytes += CACHE_BLOCK_BYTES;
             spin_unlock(&cache.lock);
@@ -177,7 +183,8 @@ static cache_entry_t *get_entry(block_device_t *disk, uint64_t offset)
         }
         if (cache.bytes >= BLOCK_CACHE_DATA_LIMIT_BYTES) {
             list_head_t *pos;
-            list_for_each(pos, &cache.clean) {
+            list_for_each(pos, &cache.clean)
+            {
                 entry = container_of(pos, cache_entry_t, age_link);
                 if (entry->refs == 0) {
                     victim = entry;
@@ -200,7 +207,8 @@ static cache_entry_t *get_entry(block_device_t *disk, uint64_t offset)
             return NULL;
         }
         candidate = kmalloc(sizeof(*candidate));
-        if (!candidate) return NULL;
+        if (!candidate)
+            return NULL;
         memset(candidate, 0, sizeof(*candidate));
         candidate->data = kmalloc(CACHE_BLOCK_BYTES);
         if (!candidate->data) {
@@ -219,7 +227,8 @@ static void unpin_entry(cache_entry_t *entry)
     spin_lock(&cache.lock);
     bool free_now = --entry->refs == 0 && entry->stale;
     spin_unlock(&cache.lock);
-    if (free_now) free_entry(entry);
+    if (free_now)
+        free_entry(entry);
 }
 
 static void put_entry(cache_entry_t *entry)
@@ -253,9 +262,8 @@ static int fill_entry(cache_entry_t *entry)
 {
     uint32_t bytes = valid_bytes(entry->disk, entry->offset);
     uint32_t count = bytes / entry->disk->block_size;
-    int ret = entry->disk->read(entry->disk,
-                                entry->offset / entry->disk->block_size,
-                                count, entry->data);
+    int ret =
+        entry->disk->read(entry->disk, entry->offset / entry->disk->block_size, count, entry->data);
     if (ret == 0) {
         entry->valid = true;
         spin_lock(&cache.lock);
@@ -271,10 +279,10 @@ static block_device_t *oldest_dirty_disk(void)
     block_device_t *disk = NULL;
     spin_lock(&cache.lock);
     list_head_t *pos;
-    list_for_each(pos, &cache.dirty) {
+    list_for_each(pos, &cache.dirty)
+    {
         cache_entry_t *entry = container_of(pos, cache_entry_t, age_link);
-        if (__atomic_load_n(&entry->disk->state, __ATOMIC_ACQUIRE) !=
-            BLOCK_ONLINE)
+        if (__atomic_load_n(&entry->disk->state, __ATOMIC_ACQUIRE) != BLOCK_ONLINE)
             continue;
         disk = entry->disk;
         block_get(disk);
@@ -284,8 +292,7 @@ static block_device_t *oldest_dirty_disk(void)
     return disk;
 }
 
-int block_cache_read(block_device_t *disk, uint64_t lba,
-                     uint32_t count, void *buffer)
+int block_cache_read(block_device_t *disk, uint64_t lba, uint32_t count, void *buffer)
 {
     uint64_t offset = lba * disk->block_size;
     uint64_t remaining = (uint64_t)count * disk->block_size;
@@ -298,21 +305,27 @@ int block_cache_read(block_device_t *disk, uint64_t lba,
         uint64_t aligned = offset & ~(uint64_t)(CACHE_BLOCK_BYTES - 1);
         uint32_t in_block = (uint32_t)(offset - aligned);
         uint32_t length = CACHE_BLOCK_BYTES - in_block;
-        if (length > remaining) length = (uint32_t)remaining;
+        if (length > remaining)
+            length = (uint32_t)remaining;
         cache_entry_t *entry = get_entry(disk, aligned);
         if (!entry) {
             /* A full cache of pinned/dirty pages must not prevent reads. */
             uint8_t *single = kmalloc(CACHE_BLOCK_BYTES);
-            if (!single) { result = OS_ERR_NO_MEMORY; break; }
+            if (!single) {
+                result = OS_ERR_NO_MEMORY;
+                break;
+            }
             int ret = disk->read(disk, aligned / disk->block_size,
-                                 valid_bytes(disk, aligned) / disk->block_size,
-                                 single);
-            if (ret == 0) memcpy(dst, single + in_block, length);
+                                 valid_bytes(disk, aligned) / disk->block_size, single);
+            if (ret == 0)
+                memcpy(dst, single + in_block, length);
             kfree(single);
-            if (ret < 0) { result = ret; break; }
+            if (ret < 0) {
+                result = ret;
+                break;
+            }
         } else {
-            if (!entry->valid && !in_block &&
-                remaining >= 2 * CACHE_BLOCK_BYTES &&
+            if (!entry->valid && !in_block && remaining >= 2 * CACHE_BLOCK_BYTES &&
                 valid_bytes(disk, aligned) == CACHE_BLOCK_BYTES) {
                 if (!tried_scratch) {
                     tried_scratch = true;
@@ -327,14 +340,13 @@ int block_cache_read(block_device_t *disk, uint64_t lba,
                     uint32_t run_count = 1;
                     run[0] = entry;
                     while (run_count < CACHE_IO_MAX_BLOCKS &&
-                           remaining >= (uint64_t)(run_count + 1) *
-                                        CACHE_BLOCK_BYTES &&
-                           valid_bytes(disk, aligned +
-                               (uint64_t)run_count * CACHE_BLOCK_BYTES) ==
+                           remaining >= (uint64_t)(run_count + 1) * CACHE_BLOCK_BYTES &&
+                           valid_bytes(disk, aligned + (uint64_t)run_count * CACHE_BLOCK_BYTES) ==
                                CACHE_BLOCK_BYTES) {
-                        cache_entry_t *next = get_entry(disk, aligned +
-                            (uint64_t)run_count * CACHE_BLOCK_BYTES);
-                        if (!next) break;
+                        cache_entry_t *next =
+                            get_entry(disk, aligned + (uint64_t)run_count * CACHE_BLOCK_BYTES);
+                        if (!next)
+                            break;
                         if (next->valid) {
                             put_entry(next);
                             break;
@@ -342,9 +354,9 @@ int block_cache_read(block_device_t *disk, uint64_t lba,
                         run[run_count++] = next;
                     }
                     if (run_count > 1) {
-                        int ret = disk->read(disk, aligned / disk->block_size,
-                            run_count * CACHE_BLOCK_BYTES / disk->block_size,
-                            scratch);
+                        int ret =
+                            disk->read(disk, aligned / disk->block_size,
+                                       run_count * CACHE_BLOCK_BYTES / disk->block_size, scratch);
                         if (ret < 0) {
                             for (uint32_t i = 0; i < run_count; i++)
                                 discard_entry(run[i]);
@@ -356,12 +368,10 @@ int block_cache_read(block_device_t *disk, uint64_t lba,
                         cache.read_fill_commands++;
                         spin_unlock(&cache.lock);
                         for (uint32_t i = 0; i < run_count; i++) {
-                            memcpy(run[i]->data,
-                                   scratch + i * CACHE_BLOCK_BYTES,
+                            memcpy(run[i]->data, scratch + i * CACHE_BLOCK_BYTES,
                                    CACHE_BLOCK_BYTES);
                             run[i]->valid = true;
-                            memcpy(dst + i * CACHE_BLOCK_BYTES, run[i]->data,
-                                   CACHE_BLOCK_BYTES);
+                            memcpy(dst + i * CACHE_BLOCK_BYTES, run[i]->data, CACHE_BLOCK_BYTES);
                             put_entry(run[i]);
                         }
                         uint32_t bytes = run_count * CACHE_BLOCK_BYTES;
@@ -389,8 +399,7 @@ int block_cache_read(block_device_t *disk, uint64_t lba,
     return result;
 }
 
-int block_cache_write(block_device_t *disk, uint64_t lba,
-                      uint32_t count, const void *buffer)
+int block_cache_write(block_device_t *disk, uint64_t lba, uint32_t count, const void *buffer)
 {
     uint64_t offset = lba * disk->block_size;
     uint64_t remaining = (uint64_t)count * disk->block_size;
@@ -401,14 +410,17 @@ int block_cache_write(block_device_t *disk, uint64_t lba,
         uint64_t aligned = offset & ~(uint64_t)(CACHE_BLOCK_BYTES - 1);
         uint32_t in_block = (uint32_t)(offset - aligned);
         uint32_t length = CACHE_BLOCK_BYTES - in_block;
-        if (length > remaining) length = (uint32_t)remaining;
+        if (length > remaining)
+            length = (uint32_t)remaining;
         cache_entry_t *entry = get_entry(disk, aligned);
         if (!entry) {
             block_device_t *pressure = oldest_dirty_disk();
-            if (!pressure) return OS_ERR_NO_MEMORY;
+            if (!pressure)
+                return OS_ERR_NO_MEMORY;
             int ret = block_flush_disk(pressure);
             block_put(pressure);
-            if (ret < 0) return ret;
+            if (ret < 0)
+                return ret;
             continue;
         }
         if (!entry->valid && (in_block || length != valid_bytes(disk, aligned)) &&
@@ -420,8 +432,7 @@ int block_cache_write(block_device_t *disk, uint64_t lba,
          * limit. io_lock keeps readers and flushers out until the copy below
          * has completed; no data copy or device I/O runs with IRQs disabled. */
         spin_lock(&cache.lock);
-        bool pressure = !entry->dirty &&
-                        cache.dirty_bytes >= BLOCK_CACHE_DIRTY_LIMIT_BYTES;
+        bool pressure = !entry->dirty && cache.dirty_bytes >= BLOCK_CACHE_DIRTY_LIMIT_BYTES;
         if (!pressure) {
             uint64_t now = hpet_time_ns();
             entry->last_gen = ++cache.generation;
@@ -439,10 +450,12 @@ int block_cache_write(block_device_t *disk, uint64_t lba,
             put_entry(entry);
             block_device_t *target = oldest_dirty_disk();
             /* A concurrent flush may already have freed dirty space. */
-            if (!target) continue;
+            if (!target)
+                continue;
             int ret = block_flush_disk(target);
             block_put(target);
-            if (ret < 0) return ret;
+            if (ret < 0)
+                return ret;
             continue;
         }
         memcpy(entry->data + in_block, src, length);
@@ -460,36 +473,43 @@ bool block_cache_has_dirty(block_device_t *disk)
     bool found = false;
     spin_lock(&cache.lock);
     list_head_t *pos;
-    list_for_each(pos, &cache.dirty) {
+    list_for_each(pos, &cache.dirty)
+    {
         cache_entry_t *entry = container_of(pos, cache_entry_t, age_link);
-        if (entry->disk == disk) { found = true; break; }
+        if (entry->disk == disk) {
+            found = true;
+            break;
+        }
     }
     spin_unlock(&cache.lock);
     return found;
 }
 
-bool block_cache_range_dirty(block_device_t *disk, uint64_t lba,
-                             uint32_t count)
+bool block_cache_range_dirty(block_device_t *disk, uint64_t lba, uint32_t count)
 {
-    if (!count) return false;
-    uint64_t start = (lba * disk->block_size) &
-                     ~(uint64_t)(CACHE_BLOCK_BYTES - 1);
+    if (!count)
+        return false;
+    uint64_t start = (lba * disk->block_size) & ~(uint64_t)(CACHE_BLOCK_BYTES - 1);
     uint64_t end = (lba + count) * disk->block_size;
     bool dirty = false;
     spin_lock(&cache.lock);
-    if ((end - start) / CACHE_BLOCK_BYTES >
-        cache.dirty_bytes / CACHE_BLOCK_BYTES) {
+    if ((end - start) / CACHE_BLOCK_BYTES > cache.dirty_bytes / CACHE_BLOCK_BYTES) {
         list_head_t *pos;
-        list_for_each(pos, &cache.dirty) {
+        list_for_each(pos, &cache.dirty)
+        {
             cache_entry_t *entry = container_of(pos, cache_entry_t, age_link);
-            if (entry->disk == disk && entry->offset >= start &&
-                entry->offset < end) { dirty = true; break; }
+            if (entry->disk == disk && entry->offset >= start && entry->offset < end) {
+                dirty = true;
+                break;
+            }
         }
     } else {
-        for (uint64_t offset = start; offset < end;
-             offset += CACHE_BLOCK_BYTES) {
+        for (uint64_t offset = start; offset < end; offset += CACHE_BLOCK_BYTES) {
             cache_entry_t *entry = find_locked(disk, offset);
-            if (entry && entry->dirty) { dirty = true; break; }
+            if (entry && entry->dirty) {
+                dirty = true;
+                break;
+            }
         }
     }
     spin_unlock(&cache.lock);
@@ -511,9 +531,8 @@ static void sort_dirty_batch(cache_entry_t **batch, uint32_t count)
     }
 }
 
-static int submit_dirty_batch(block_device_t *disk, cache_entry_t **batch,
-                              uint32_t count, uint64_t target,
-                              uint8_t *scratch)
+static int submit_dirty_batch(block_device_t *disk, cache_entry_t **batch, uint32_t count,
+                              uint64_t target, uint8_t *scratch)
 {
     sort_dirty_batch(batch, count);
     for (uint32_t i = 0; i < count;) {
@@ -528,13 +547,10 @@ static int submit_dirty_batch(block_device_t *disk, cache_entry_t **batch,
         run[0] = entry;
         uint32_t run_count = 1;
         uint32_t bytes = valid_bytes(disk, entry->offset);
-        while (scratch && run_count < CACHE_IO_MAX_BLOCKS &&
-               i + run_count < count &&
-               valid_bytes(disk, run[run_count - 1]->offset) ==
-                   CACHE_BLOCK_BYTES) {
+        while (scratch && run_count < CACHE_IO_MAX_BLOCKS && i + run_count < count &&
+               valid_bytes(disk, run[run_count - 1]->offset) == CACHE_BLOCK_BYTES) {
             cache_entry_t *next = batch[i + run_count];
-            if (next->offset != run[run_count - 1]->offset +
-                                CACHE_BLOCK_BYTES)
+            if (next->offset != run[run_count - 1]->offset + CACHE_BLOCK_BYTES)
                 break;
             mutex_lock(&next->io_lock);
             if (!next->dirty || next->first_gen > target) {
@@ -553,8 +569,8 @@ static int submit_dirty_batch(block_device_t *disk, cache_entry_t **batch,
             data = scratch;
         }
         read_lock(&disk->cache_gate);
-        int ret = disk->write(disk, entry->offset / disk->block_size,
-                              bytes / disk->block_size, data);
+        int ret =
+            disk->write(disk, entry->offset / disk->block_size, bytes / disk->block_size, data);
         __atomic_add_fetch(&disk->writes_completed, 1, __ATOMIC_SEQ_CST);
         read_unlock(&disk->cache_gate);
         if (ret < 0) {
@@ -598,19 +614,21 @@ int block_cache_submit_dirty(block_device_t *disk)
         uint32_t count = 0;
         spin_lock(&cache.lock);
         list_head_t *pos;
-        list_for_each(pos, &cache.dirty) {
-            cache_entry_t *current = container_of(pos, cache_entry_t,
-                                                  age_link);
+        list_for_each(pos, &cache.dirty)
+        {
+            cache_entry_t *current = container_of(pos, cache_entry_t, age_link);
             if (current->disk == disk && current->first_gen <= target &&
                 current->visit_epoch != epoch) {
                 current->visit_epoch = epoch;
                 current->refs++;
                 batch[count++] = current;
-                if (count == CACHE_FLUSH_BATCH) break;
+                if (count == CACHE_FLUSH_BATCH)
+                    break;
             }
         }
         spin_unlock(&cache.lock);
-        if (!count) break;
+        if (!count)
+            break;
         if (count > 1 && !tried_scratch) {
             /* A page-aligned buffer holds one 32 KiB batch. If allocation
              * fails, continue with single-block writes. */
@@ -640,18 +658,20 @@ void block_cache_finish_flush(block_device_t *disk, bool success)
         uint32_t count = 0;
         spin_lock(&cache.lock);
         list_head_t *pos;
-        list_for_each(pos, &cache.dirty) {
-            cache_entry_t *current = container_of(pos, cache_entry_t,
-                                                  age_link);
+        list_for_each(pos, &cache.dirty)
+        {
+            cache_entry_t *current = container_of(pos, cache_entry_t, age_link);
             if (current->disk == disk && current->pending) {
                 current->pending = false;
                 current->refs++;
                 batch[count++] = current;
-                if (count == CACHE_FLUSH_BATCH) break;
+                if (count == CACHE_FLUSH_BATCH)
+                    break;
             }
         }
         spin_unlock(&cache.lock);
-        if (!count) break;
+        if (!count)
+            break;
         for (uint32_t i = 0; i < count; i++) {
             cache_entry_t *entry = batch[i];
             mutex_lock(&entry->io_lock);
@@ -683,8 +703,7 @@ void block_cache_finish_flush(block_device_t *disk, bool success)
     }
 }
 
-void block_cache_invalidate(block_device_t *disk, uint64_t lba,
-                            uint32_t count)
+void block_cache_invalidate(block_device_t *disk, uint64_t lba, uint32_t count)
 {
     uint64_t start = lba * disk->block_size;
     uint64_t end = start + (uint64_t)count * disk->block_size;
@@ -703,7 +722,8 @@ void block_cache_invalidate(block_device_t *disk, uint64_t lba,
         }
         bool free_now = entry && entry->refs == 0;
         spin_unlock(&cache.lock);
-        if (free_now) free_entry(entry);
+        if (free_now)
+            free_entry(entry);
     }
 }
 
@@ -717,9 +737,9 @@ uint64_t block_cache_forget_disk(block_device_t *disk)
             cache_entry_t *entry = NULL;
             spin_lock(&cache.lock);
             list_head_t *pos;
-            list_for_each(pos, &cache.hash[i]) {
-                cache_entry_t *current = container_of(pos, cache_entry_t,
-                                                      hash_link);
+            list_for_each(pos, &cache.hash[i])
+            {
+                cache_entry_t *current = container_of(pos, cache_entry_t, hash_link);
                 if (current->disk == disk) {
                     entry = current;
                     list_del_init(&entry->hash_link);
@@ -735,8 +755,10 @@ uint64_t block_cache_forget_disk(block_device_t *disk)
             }
             bool free_now = entry && entry->refs == 0;
             spin_unlock(&cache.lock);
-            if (!entry) break;
-            if (free_now) free_entry(entry);
+            if (!entry)
+                break;
+            if (free_now)
+                free_entry(entry);
         }
     }
     return lost;
@@ -747,21 +769,21 @@ void block_cache_worker(void)
     for (;;) {
         (void)sys_sleep_ms(1000);
         (void)file_cache_flush_all(true);
-        if (mode != BLOCK_CACHE_WRITEBACK) continue;
+        if (mode != BLOCK_CACHE_WRITEBACK)
+            continue;
         block_device_t *disk = NULL;
         spin_lock(&cache.lock);
         uint64_t now = hpet_time_ns();
         list_head_t *pos;
-        list_for_each(pos, &cache.dirty) {
+        list_for_each(pos, &cache.dirty)
+        {
             cache_entry_t *entry = container_of(pos, cache_entry_t, age_link);
             if (now - entry->first_dirty_ns < BLOCK_CACHE_DIRTY_AGE_NS)
                 break;
             /* A failed disk needs an explicit sync retry. Do not issue one
              * timed-out DMA every worker tick or starve another disk. */
-            if (!__atomic_load_n(&entry->disk->cache_error,
-                                 __ATOMIC_ACQUIRE) &&
-                __atomic_load_n(&entry->disk->state,
-                                __ATOMIC_ACQUIRE) == BLOCK_ONLINE) {
+            if (!__atomic_load_n(&entry->disk->cache_error, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&entry->disk->state, __ATOMIC_ACQUIRE) == BLOCK_ONLINE) {
                 disk = entry->disk;
                 block_get(disk);
                 break;
