@@ -51,11 +51,19 @@ def main():
              "--step", "FILETYPE feature required for writable mount::",
              "--step", "@prompt::sleep 1",
              "--step", "@prompt::cat /var/log/kernel.log",
-             "--step", "FILETYPE feature required for writable mount::"],
+             "--step", "FILETYPE feature required for writable mount::",
+             "--step", "@prompt::svc restart system:klogd",
+             "--step", "restart requested::",
+             "--step", "@prompt::sleep 1",
+             "--step", '@prompt::grep -c "grub says" /var/log/kernel.log',
+             "--step", "@line:1::"],
             capture_output=True, text=True)
-        log = (out / "serial.log").read_text(errors="replace")
+        raw_log = (out / "serial.log").read_bytes()
+        log = raw_log.decode(errors="replace")
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr + log[-3000:])
+        if b"\r\r\n" in raw_log or b" uhci: initial scan:" not in raw_log:
+            raise RuntimeError("serial newline or dmesg source regression")
         bad_root = work / "bad-root.img"
         subprocess.run(["cp", "--reflink=auto", "--sparse=always",
                         str(image), str(bad_root)], check=True)
@@ -75,7 +83,7 @@ def main():
         if result.returncode:
             early_log = (early / "serial.log").read_text(errors="replace")
             raise RuntimeError(result.stdout + result.stderr + early_log[-3000:])
-    print("klog history, live and early mount errors, persistence: PASS")
+    print("klog history, mount errors, serial output, restart cursor: PASS")
 
 
 if __name__ == "__main__":

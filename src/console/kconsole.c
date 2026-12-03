@@ -9,6 +9,7 @@
 #include "user_boot.h"
 #include "lib/timer.h"
 #include "lib/string.h"
+#include "lib/klog.h"
 #include "lib/wait_queue.h"
 #include "console/display.h"
 
@@ -78,9 +79,7 @@ void display_server(UNUSED void *arg)
     keycode_t *kbd_buf = kmalloc(KEYBOARD_BUFFER_SIZE * sizeof(keycode_t));
     char *io_buf = kmalloc(KEYBOARD_BUFFER_SIZE);
     if (!kbd_buf || !io_buf) {
-        static const char message[] = "[ PANIC ] display input buffers unavailable\n";
-        uart_write(message, sizeof(message) - 1);
-        halt();
+        panic("display input buffers unavailable");
     }
     (void)uart_start_rx_irq(display_notify);
 
@@ -138,6 +137,7 @@ void display_server(UNUSED void *arg)
             if (serial_overrun) {
                 /* A partial command must never be run after losing bytes. */
                 kernel_write(master_fds[SERIAL_PTY_INDEX], "\003", 1);
+                klogf(KLOG_WARN, "uart", "input overrun; command discarded");
                 static const char warning[] =
                     "\n[ UART ] input overrun; command discarded\n";
                 uart_write(warning, sizeof(warning) - 1);
@@ -153,7 +153,7 @@ void display_server(UNUSED void *arg)
 
             if (out_len > 0){
                 if (i == SERIAL_PTY_INDEX) {
-                    uart_write(io_buf, out_len);
+                    uart_write_raw(io_buf, out_len);
                     continue;
                 }
                 screen_t *scr = &tty_screens[i];

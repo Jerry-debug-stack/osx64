@@ -7,7 +7,6 @@
 #include "uutf8.h"
 #include "uwidth.h"
 #include "fs/fs.h"
-#include "machine/uart.h"
 #include "lib/timer.h"
 #include <stdbool.h>
 
@@ -123,31 +122,22 @@ void init_view(MULTIBOOT_INFO* info)
         info->framebuffer_pitch < (uint64_t)info->framebuffer_width * 4 ||
         info->framebuffer_pitch > MAX_FRAMEBUFFER_PITCH ||
         info->framebuffer_pitch % 4 || !rgb888) {
-        char details[256];
-        uint32_t written = sprintf(details,
-            "[ VIDEO ] flags=%#x type=%u bpp=%u width=%u height=%u pitch=%u colors=%u,%u,%u,%u,%u,%u,%u,%u\n",
-            sizeof(details), info->flags, info->framebuffer_type, info->framebuffer_bpp,
-            info->framebuffer_width, info->framebuffer_height, info->framebuffer_pitch,
-            color_fields[0], color_fields[1], color_fields[2], color_fields[3],
-            color_fields[4], color_fields[5], color_fields[6], color_fields[7]);
-        uart_write(details, written);
-        static const char message[] = "[ PANIC ] unsupported Multiboot framebuffer mode\n";
-        uart_write(message, sizeof(message) - 1);
-        halt();
+        panic("unsupported Multiboot framebuffer flags=%#x type=%u bpp=%u width=%u height=%u pitch=%u colors=%u,%u,%u,%u,%u,%u,%u,%u",
+              info->flags, info->framebuffer_type, info->framebuffer_bpp,
+              info->framebuffer_width, info->framebuffer_height, info->framebuffer_pitch,
+              color_fields[0], color_fields[1], color_fields[2], color_fields[3],
+              color_fields[4], color_fields[5], color_fields[6], color_fields[7]);
     }
     size_t mapped_size = (SCREEN_HEIGHT - 1) * (size_t)info->framebuffer_pitch +
                          SCREEN_WIDTH * sizeof(uint32_t);
     if (!info->framebuffer_addr || info->framebuffer_addr > UINT64_MAX - mapped_size) {
-        static const char message[] = "[ PANIC ] invalid framebuffer address\n";
-        uart_write(message, sizeof(message) - 1);
-        halt();
+        panic("invalid framebuffer address %#lx", info->framebuffer_addr);
     }
     // 初始化系统显存屏幕
     system_screen.vbuffer = (uint32_t*)io_remap(info->framebuffer_addr, mapped_size);
     if (!system_screen.vbuffer) {
-        static const char message[] = "[ PANIC ] framebuffer mapping failed\n";
-        uart_write(message, sizeof(message) - 1);
-        halt();
+        panic("framebuffer mapping failed addr=%#lx bytes=%lu",
+              info->framebuffer_addr, (uint64_t)mapped_size);
     }
     system_screen.stride_pixels = info->framebuffer_pitch / 4;
     system_screen.disp_c_x = 0;
@@ -171,9 +161,7 @@ void init_view(MULTIBOOT_INFO* info)
         screen_t *scr = &tty_screens[i];
         scr->vbuffer = kmalloc(SCREEN_WIDTH * SCREEN_HEIGHT * 4);
         if (!scr->vbuffer) {
-            static const char message[] = "[ PANIC ] terminal framebuffer allocation failed\n";
-            uart_write(message, sizeof(message) - 1);
-            halt();
+            panic("terminal %d framebuffer allocation failed", i);
         }
         scr->stride_pixels = SCREEN_WIDTH;
         memset(scr->vbuffer, 0, SCREEN_WIDTH * SCREEN_HEIGHT * 4); // 清黑屏

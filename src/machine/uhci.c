@@ -9,6 +9,7 @@
 #include "mm/mm.h"
 #include "lib/io.h"
 #include "lib/string.h"
+#include "lib/klog.h"
 #include "const.h"
 #include "task.h"
 #include "lib/timer.h"
@@ -435,7 +436,7 @@ static struct usb_device *uhci_enumerate_device(struct uhci_controller *hc,
         uhci_release_retired_addresses(hc,
                                        hc->root_retired_addresses[port]);
     }
-    wb_printf("get descriptor\n");
+    klogf(KLOG_DEBUG, "uhci", "reading device descriptor on port %d", port);
     // 2. 获取设备描述符前8字节（得到最大包长）
     setup[0] = 0x80; // 方向 IN，设备到主机
     setup[1] = USB_REQ_GET_DESCRIPTOR;
@@ -1005,7 +1006,8 @@ static int uhci_enqueue_request(struct uhci_controller *hc,
 
 void uhci_initial_scan(void) {
     struct uhci_controller *hc;
-    wb_printf("[  UHCI ] initial scan\n total controller num:%d\n",list_len(&uhci_controllers));
+    wb_printf("[ UHCI ] initial scan: %d controllers\n",
+              list_len(&uhci_controllers));
     list_for_each_entry(hc, &uhci_controllers, uhci_controller_list) {
         for (int port = 0; port < hc->port_num; port++) {
             if (uhci_port_has_device(hc, port)) {

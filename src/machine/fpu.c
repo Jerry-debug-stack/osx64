@@ -29,20 +29,16 @@ void init_fpu_sse(void) {
     cpuid(1, &eax, &ebx, &ecx, &edx);
 
     if (!(edx & CPUID_FPU)) {
-        wb_printf("ERROR: x87 FPU not supported.\n");
-        halt();
+        panic("x87 FPU not supported");
     }
     if (!(edx & CPUID_MMX)) {
-        wb_printf("ERROR: MMX not supported.\n");
-        halt();
+        panic("MMX not supported");
     }
     if (!(edx & CPUID_FXSR)) {
-        wb_printf("ERROR: FXSAVE/FXRSTOR not supported.\n");
-        halt();
+        panic("FXSAVE/FXRSTOR not supported");
     }
     if (!(edx & CPUID_SSE)) {
-        wb_printf("ERROR: SSE not supported.\n");
-        halt();
+        panic("SSE not supported");
     }
 
     /* 2. 配置控制寄存器 */

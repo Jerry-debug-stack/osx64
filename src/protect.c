@@ -7,7 +7,7 @@
 #include "view/view.h"
 #include "machine/cpu.h"
 #include "machine/msr.h"
-#include "machine/uart.h"
+#include "lib/klog.h"
 #include "lib/io.h"
 
 extern GLOBAL_CPU *cpus;
@@ -366,16 +366,16 @@ void exception_handler(exception_frame_t *frame)
                 __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
             char diagnostic[320];
             uint32_t written = sprintf(diagnostic,
-                "[SIGNAL] sig=%d task=%s intr=%d addr=%#lx err=%#lx rip=%#lx cs=%#lx rsp=%#lx\n",
+                "sig=%d task=%s intr=%d addr=%#lx err=%#lx rip=%#lx cs=%#lx rsp=%#lx",
                 sizeof(diagnostic), signum, current->name, interrupt_num,
                 fault_address, error_no, rip, cs, rsp);
-            uart_write_emergency(diagnostic, written);
+            klog_append(KLOG_WARN, "signal", diagnostic, written);
             written = sprintf(diagnostic,
-                "[SIGREG] rax=%#lx rbx=%#lx rcx=%#lx rdx=%#lx rbp=%#lx r12=%#lx r13=%#lx r14=%#lx r15=%#lx brk=%#lx\n",
+                "rax=%#lx rbx=%#lx rcx=%#lx rdx=%#lx rbp=%#lx r12=%#lx r13=%#lx r14=%#lx r15=%#lx brk=%#lx",
                 sizeof(diagnostic), frame->rax, frame->rbx, frame->rcx,
                 frame->rdx, frame->rbp, frame->r12, frame->r13,
                 frame->r14, frame->r15, current->user_brk);
-            uart_write_emergency(diagnostic, written);
+            klog_append(KLOG_DEBUG, "signal", diagnostic, written);
             registers_t regs = exception_registers(frame);
             signal_dispatch_synchronous(&regs, signum);
             store_exception_registers(frame, &regs);
@@ -389,23 +389,14 @@ void exception_handler(exception_frame_t *frame)
         sys_exit(-1);
     }
 fail:
-    /* Fatal faults may interrupt a task while it owns the console file or
-     * screen lock. Avoid color_printf -> kernel_write/screen_print here. */
-    char diagnostic[256];
-    uint32_t written;
+    /* Fatal faults may interrupt the log or console locks.  panic() uses a
+     * try-lock for the ring, then writes directly to the emergency UART. */
     if (interrupt_num == 14) {
         uint64_t fault_address;
         __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
-        written = sprintf(diagnostic, "[ ERROR ] page fault address: %#lx\n",
-                          sizeof(diagnostic), fault_address);
-        uart_write_emergency(diagnostic, written);
+        panic("fatal page fault addr=%#lx intr=%d err=%#lx cs=%#lx rip=%#lx ss=%#lx rsp=%#lx rflags=%#lx",
+              fault_address, interrupt_num, error_no, cs, rip, ss, rsp, rflags);
     }
-    written = sprintf(diagnostic,
-                      "ERROR HAPPENDED\nIntr:%d err_no:%#lx\ncs:%#lx rip:%#lx\nss:%#lx rsp:%#lx\nrflags:%#lx\n",
-                      sizeof(diagnostic), interrupt_num, error_no,
-                      cs, rip, ss, rsp, rflags);
-    uart_write_emergency(diagnostic, written);
-    while (1) {
-        __asm__ __volatile__("cli;hlt;");
-    }
+    panic("fatal exception intr=%d err=%#lx cs=%#lx rip=%#lx ss=%#lx rsp=%#lx rflags=%#lx",
+          interrupt_num, error_no, cs, rip, ss, rsp, rflags);
 }

@@ -15,13 +15,98 @@ extern screen_t tty_screens[MAX_TTYS];
 
 static uint32_t vsnprintf(char* buf, uint32_t size, const char* fmt, va_list args);
 
-static enum klog_level legacy_level(const char *message)
+static bool log_text_has(const char *text, size_t length, const char *word)
 {
-    if (!strncmp(message, "[ PANIC", 7)) return KLOG_CRITICAL;
-    if (!strncmp(message, "[ ERROR", 7) || !strncmp(message, "ERROR", 5))
-        return KLOG_ERROR;
-    if (!strncmp(message, "[ WARN", 6)) return KLOG_WARN;
-    return KLOG_INFO;
+    size_t word_length = strlen(word);
+    if (word_length > length) return false;
+    for (size_t i = 0; i <= length - word_length; i++) {
+        size_t j = 0;
+        while (j < word_length) {
+            char ch = text[i + j];
+            if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+            if (ch != word[j]) break;
+            j++;
+        }
+        if (j == word_length) return true;
+    }
+    return false;
+}
+
+static void legacy_log_line(const char *message, size_t length)
+{
+    char source[20] = "kernel";
+    enum klog_level level = KLOG_INFO;
+    const char *body = message;
+    size_t body_length = length;
+    if (length > 2 && message[0] == '[') {
+        size_t end = 1;
+        while (end < length && end < 24 && message[end] != ']') end++;
+        if (end < length && message[end] == ']') {
+            size_t first = 1;
+            while (first < end && message[first] == ' ') first++;
+            size_t last = end;
+            while (last > first && message[last - 1] == ' ') last--;
+            size_t size = last - first;
+            if (size && size < sizeof(source)) {
+                for (size_t i = 0; i < size; i++) {
+                    char ch = message[first + i];
+                    source[i] = ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
+                }
+                source[size] = '\0';
+                body = message + end + 1;
+                body_length = length - end - 1;
+                while (body_length && *body == ' ') {
+                    body++;
+                    body_length--;
+                }
+            }
+        }
+    }
+    if (!strncmp(source, "panic", 5) ||
+        !strncmp(source, "kernel panic", 12)) {
+        level = KLOG_CRITICAL;
+        memcpy(source, "kernel", 7);
+    } else if (!strncmp(source, "error", 5) ||
+               (source[0] == 'k' && !strncmp(body, "ERROR", 5))) {
+        level = KLOG_ERROR;
+        if (!strncmp(source, "error", 5))
+            memcpy(source, "kernel", 7);
+    } else if (!strncmp(source, "warn", 4)) {
+        level = KLOG_WARN;
+        memcpy(source, "kernel", 7);
+    } else if (!strncmp(source, "debug", 5)) {
+        level = KLOG_DEBUG;
+    }
+    /* Old driver messages still carry their severity in prose.  Explicit
+     * klogf() callers bypass this compatibility classification. */
+    if (level == KLOG_INFO) {
+        if (log_text_has(body, body_length, "failed") ||
+            log_text_has(body, body_length, "error") ||
+            log_text_has(body, body_length, "timeout") ||
+            log_text_has(body, body_length, "timed out"))
+            level = KLOG_ERROR;
+        else if (log_text_has(body, body_length, "invalid") ||
+                 log_text_has(body, body_length, "unsupported") ||
+                 log_text_has(body, body_length, "unavailable") ||
+                 log_text_has(body, body_length, "offline") ||
+                 log_text_has(body, body_length, "could not") ||
+                 log_text_has(body, body_length, "cannot") ||
+                 log_text_has(body, body_length, "no free"))
+            level = KLOG_WARN;
+    }
+    if (body_length)
+        klog_append(level, source, body, body_length);
+}
+
+static void legacy_log(const char *message, size_t length)
+{
+    size_t start = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (message[i] != '\n') continue;
+        if (i > start) legacy_log_line(message + start, i - start);
+        start = i + 1;
+    }
+    if (start < length) legacy_log_line(message + start, length - start);
 }
 
 uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore, ...)
@@ -31,7 +116,7 @@ uint32_t color_printf(const char* fmt, uint32_t color_back, uint32_t color_fore,
     va_start(args, color_fore);
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    klog_append(legacy_level(buf), "kernel", buf, written);
+    legacy_log(buf, written);
     if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         uart_write(buf, written);
     }
@@ -50,7 +135,7 @@ uint32_t wb_printf(const char* fmt,...){
     va_start(args, fmt);
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    klog_append(legacy_level(buf), "kernel", buf, written);
+    legacy_log(buf, written);
     if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         uart_write(buf, written);
     }
@@ -71,7 +156,8 @@ void klogf(enum klog_level level, const char *source, const char *fmt, ...)
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     klog_append(level, source, buf, written);
-    if (!__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
+    if (level != KLOG_DEBUG &&
+        !__atomic_load_n(&tty_ready, __ATOMIC_ACQUIRE)) {
         uart_write(buf, written);
         uart_write("\n", 1);
         if (__atomic_load_n(&boot_log_copy, __ATOMIC_ACQUIRE)) {
@@ -91,10 +177,11 @@ void panic(const char *fmt, ...)
     va_start(args, fmt);
     uint32_t written = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    static const char head[] = "\r\n[ PANIC ] ";
+    klog_append_emergency(KLOG_CRITICAL, "panic", buf, written);
+    static const char head[] = "\n[ PANIC ] ";
     uart_write_emergency(head, sizeof(head) - 1);
     uart_write_emergency(buf, written);
-    uart_write_emergency("\r\n", 2);
+    uart_write_emergency("\n", 1);
     halt();
 }
 

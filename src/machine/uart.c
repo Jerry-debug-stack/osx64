@@ -121,19 +121,19 @@ static void uart_putc(char ch)
     }
 }
 
-static void uart_write_unlocked(const char *buf, size_t len)
+static void uart_write_unlocked(const char *buf, size_t len, bool translate_lf)
 {
     if (!uart_ready || !buf)
         return;
 
     for (size_t i = 0; i < len; i++) {
-        if (buf[i] == '\n')
+        if (translate_lf && buf[i] == '\n')
             uart_putc('\r');
         uart_putc(buf[i]);
     }
 }
 
-void uart_write(const char *buf, size_t len)
+static void uart_write_locked(const char *buf, size_t len, bool translate_lf)
 {
     if (!uart_ready || !buf)
         return;
@@ -141,25 +141,35 @@ void uart_write(const char *buf, size_t len)
     __asm__ volatile("pushfq; pop %0" : "=r"(flags) :: "memory");
     if (!__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)) {
         spin_lock(&uart_tx_lock);
-        uart_write_unlocked(buf, len);
+        uart_write_unlocked(buf, len, translate_lf);
         spin_unlock(&uart_tx_lock);
     } else if (!(flags & (1ULL << 9))) {
         /* A log from an IRQ or an IRQ-disabled critical section must not
          * wait for an interrupted writer holding the output lock. */
-        uart_write_unlocked(buf, len);
+        uart_write_unlocked(buf, len, translate_lf);
     } else {
         /* Sending a long serial message takes milliseconds.  Keep IRQ4
          * enabled so the 16-byte hardware RX FIFO can be drained meanwhile. */
         spin_lock_preempt(&uart_tx_lock);
-        uart_write_unlocked(buf, len);
+        uart_write_unlocked(buf, len, translate_lf);
         spin_unlock_preempt(&uart_tx_lock);
     }
+}
+
+void uart_write(const char *buf, size_t len)
+{
+    uart_write_locked(buf, len, true);
+}
+
+void uart_write_raw(const char *buf, size_t len)
+{
+    uart_write_locked(buf, len, false);
 }
 
 void uart_write_emergency(const char *buf, size_t len)
 {
     /* A fatal exception may have interrupted a task holding uart_tx_lock. */
-    uart_write_unlocked(buf, len);
+    uart_write_unlocked(buf, len, true);
 }
 
 size_t uart_read(char *buf, size_t len, bool *overrun)

@@ -62,9 +62,7 @@ _Noreturn void cstart(MULTIBOOT_INFO* info, uint32_t boot_magic)
     else
         halt();
     if (!global_multiboot_info) {
-        static const char invalid[] = "[ PANIC ] invalid Multiboot2 information\n";
-        uart_write(invalid, sizeof(invalid) - 1);
-        halt();
+        panic("invalid Multiboot2 information");
     }
     init_mm(global_multiboot_info);
     init_view(global_multiboot_info);

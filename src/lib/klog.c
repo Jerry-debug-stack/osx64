@@ -57,16 +57,18 @@ static const char *klog_level_name(enum klog_level level)
     return "unknown";
 }
 
-void klog_append(enum klog_level level, const char *source,
-                 const char *message, size_t length)
+static void klog_append_record(enum klog_level level, const char *source,
+                               const char *message, size_t length,
+                               bool emergency)
 {
     if (!source || !message)
         return;
     /* Timestamp collection and text cleanup happen outside the ring lock. */
-    uint64_t time_ns = hpet_time_ns();
+    uint64_t time_ns = emergency ? 0 : hpet_time_ns();
     uint32_t cpu = 0;
     int pid = 0;
-    if (__atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)) {
+    if (!emergency &&
+        __atomic_load_n(&multi_core_start, __ATOMIC_ACQUIRE)) {
         cpu = get_logic_cpu_id();
         pcb_t *current = get_current();
         if (current) pid = current->pid;
@@ -81,7 +83,12 @@ void klog_append(enum klog_level level, const char *source,
         count--;
     clean[count] = '\0';
 
-    spin_lock(&klog_lock);
+    if (emergency) {
+        if (!spin_trylock(&klog_lock))
+            return;
+    } else {
+        spin_lock(&klog_lock);
+    }
     uint64_t sequence = klog_next_sequence++;
     if (klog_next_sequence - klog_first_sequence > KLOG_RECORDS)
         klog_first_sequence++;
@@ -101,6 +108,18 @@ void klog_append(enum klog_level level, const char *source,
     spin_unlock(&klog_lock);
 
     /* Do not wake pollers from an arbitrary caller's IRQ/lock context. */
+}
+
+void klog_append(enum klog_level level, const char *source,
+                 const char *message, size_t length)
+{
+    klog_append_record(level, source, message, length, false);
+}
+
+void klog_append_emergency(enum klog_level level, const char *source,
+                           const char *message, size_t length)
+{
+    klog_append_record(level, source, message, length, true);
 }
 
 void klog_notify_worker(UNUSED void *arg)
