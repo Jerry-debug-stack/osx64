@@ -6,13 +6,17 @@
 static int parse_port(const char *text, uint16_t *port)
 {
     unsigned value = 0;
-    if (!text || !*text) return -1;
+    if (!text || !*text)
+        return -1;
     for (; *text; text++) {
-        if (*text < '0' || *text > '9' || value > 6553) return -1;
+        if (*text < '0' || *text > '9' || value > 6553)
+            return -1;
         value = value * 10 + (unsigned)(*text - '0');
-        if (value > 65535) return -1;
+        if (value > 65535)
+            return -1;
     }
-    if (!value) return -1;
+    if (!value)
+        return -1;
     *port = value;
     return 0;
 }
@@ -21,13 +25,14 @@ static int direct_peer(const udp_peer_t *peer)
 {
     for (uint32_t index = 1; index <= NET_IF_COUNT_CAP; index++) {
         net_if_info_t info;
-        if (net_if_get(index, &info)) break;
-        if (!info.link_up) continue;
+        if (net_if_get(index, &info))
+            break;
+        if (!info.link_up)
+            continue;
         for (unsigned i = 0; i < info.config.address_count; i++) {
             net_if_address_t *addr = &info.config.addresses[i];
-            if (addr->netmask &&
-                (peer->ip & addr->netmask) ==
-                (addr->address & addr->netmask)) return 1;
+            if (addr->netmask && (peer->ip & addr->netmask) == (addr->address & addr->netmask))
+                return 1;
         }
     }
     return 0;
@@ -60,13 +65,13 @@ int main(char *argv[])
         if (size == NET_ERR_ICMP) {
             net_icmp_error_t error;
             if (net_get_error(socket, &error) == 1)
-                dprintf(2, "udpecho: ICMP error type %u code %u for port %u\n",
-                       error.type, error.code, error.peer.port);
+                dprintf(2, "udpecho: ICMP error type %u code %u for port %u\n", error.type,
+                        error.code, error.peer.port);
             continue;
         }
-        if (size < 0) break;
-        if (direct_peer(&peer) &&
-            udp_sendto(socket, &peer, bytes, (size_t)size) != size)
+        if (size < 0)
+            break;
+        if (direct_peer(&peer) && udp_sendto(socket, &peer, bytes, (size_t)size) != size)
             dprintf(2, "udpecho: reply failed\n");
     }
     free(bytes);

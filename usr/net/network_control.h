@@ -1,6 +1,7 @@
 #ifndef OSX64_NETWORK_CONTROL_H
 #define OSX64_NETWORK_CONTROL_H
 
+#include <stddef.h>
 #include "unet.h"
 
 #define NET_RUN_DIR "/run/network"
@@ -32,6 +33,11 @@ typedef struct net_request {
     net_if_route_t route;
     net_ipv4_config_t lease;
 } net_request_t;
+
+/* Requests are serialized into runtime files, so preserve this prefix. */
+_Static_assert(offsetof(net_request_t, magic) == 0, "network request magic offset");
+_Static_assert(offsetof(net_request_t, operation) == 4, "network request operation offset");
+_Static_assert(offsetof(net_request_t, ifindex) == 8, "network request interface offset");
 
 /* Manager replies with an OS_ERR_* value or zero. Requests are runtime only. */
 int net_request_submit(net_request_t *request);

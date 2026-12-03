@@ -278,12 +278,12 @@
 | `usr/mbedit/mbedit.c:18` | `partition_t` | 固定布局 | 已审：保留布局 |
 | `usr/mkfs.ext2/mkfs.ext2.c:14` | `ext2_params` | 内部结构 | 已整理 |
 | `usr/mkfs.fat32/mkfs.fat32.c:20` | `layout_t` | 内部结构 | 已整理 |
-| `usr/net/dhcp.c:30` | `dhcp_reply` | 内部结构 | 待审 |
-| `usr/net/dhcp.c:49` | `dhcp_lease` | 内部结构 | 待审 |
-| `usr/net/http_response.c:13` | `http_body` | 内部结构 | 待审 |
-| `usr/net/httpsget.c:25` | `tls_stream` | 内部结构 | 待审 |
-| `usr/net/netmanager.c:18` | `policy` | 内部结构 | 待审 |
-| `usr/net/network_control.h:26` | `net_request` | 内部结构 | 待审 |
+| `usr/net/dhcp.c:30` | `dhcp_reply` | 内部结构 | 已整理 |
+| `usr/net/dhcp.c:49` | `dhcp_lease` | 内部结构 | 已整理 |
+| `usr/net/http_response.c:13` | `http_body` | 内部结构 | 已整理 |
+| `usr/net/httpsget.c:25` | `tls_stream` | 内部结构 | 已整理 |
+| `usr/net/netmanager.c:18` | `policy` | 内部结构 | 已整理 |
+| `usr/net/network_control.h:26` | `net_request` | 运行时请求文件布局 | 已审：保留布局 |
 | `usr/newlib/include/netinet/in.h:10` | `in_addr` | 内部结构 | 已审：保留布局 |
 | `usr/newlib/include/netinet/in.h:11` | `sockaddr_in` | 内部结构 | 已审：保留布局 |
 | `usr/newlib/include/netinet/in.h:20` | `in6_addr` | 内部结构 | 已审：保留布局 |
@@ -315,5 +315,5 @@
 | `usr/osh/shell_readline.h:8` | `shell_history` | 内部结构 | 待审 |
 | `usr/pub/mem.c:7` | `block_header` | 内部结构 | 已整理 |
 | `usr/service/serviced.c:19` | `unit` | 内部结构 | 待审 |
-| `usr/tls/port.c:8` | `os_time_snapshot` | 内部结构 | 待审 |
+| `usr/tls/port.c:8` | `os_time_snapshot` | 内部结构 | 已整理 |
 | `usr/vi/vi.c:25` | `editor` | 内部结构 | 待审 |

@@ -32,7 +32,7 @@ int main(char *argv[])
             dprintf(2, "resolve: lookup failed (%d)\n", result);
         exit(1);
     }
-    printf("%s: %u.%u.%u.%u\n", argv[0], address >> 24,
-           (address >> 16) & 255, (address >> 8) & 255, address & 255);
+    printf("%s: %u.%u.%u.%u\n", argv[0], address >> 24, (address >> 16) & 255, (address >> 8) & 255,
+           address & 255);
     exit(0);
 }
