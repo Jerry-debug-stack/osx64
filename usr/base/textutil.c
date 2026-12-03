@@ -18,9 +18,11 @@ int text_line_next(text_line_reader_t *reader)
     reader->length = 0;
     for (;;) {
         if (reader->position == reader->used) {
-            if (reader->eof) return reader->length ? 1 : 0;
+            if (reader->eof)
+                return reader->length ? 1 : 0;
             ssize_t amount = read(reader->fd, reader->block, sizeof(reader->block));
-            if (amount < 0) return -1;
+            if (amount < 0)
+                return -1;
             if (amount == 0) {
                 reader->eof = 1;
                 return reader->length ? 1 : 0;
@@ -29,17 +31,21 @@ int text_line_next(text_line_reader_t *reader)
             reader->used = (size_t)amount;
         }
         char byte = reader->block[reader->position++];
-        if (reader->length == TEXT_MAX_LINE_BYTES) return -1;
+        if (reader->length == TEXT_MAX_LINE_BYTES)
+            return -1;
         if (reader->length == reader->capacity) {
             size_t larger = reader->capacity ? reader->capacity * 2 : 256;
-            if (larger > TEXT_MAX_LINE_BYTES) larger = TEXT_MAX_LINE_BYTES;
+            if (larger > TEXT_MAX_LINE_BYTES)
+                larger = TEXT_MAX_LINE_BYTES;
             char *line = realloc(reader->line, larger);
-            if (!line) return -1;
+            if (!line)
+                return -1;
             reader->line = line;
             reader->capacity = larger;
         }
         reader->line[reader->length++] = byte;
-        if (byte == '\n') return 1;
+        if (byte == '\n')
+            return 1;
     }
 }
 

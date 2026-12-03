@@ -6,9 +6,8 @@
 
 int main(char *argv[])
 {
-    int force = argv && argv[0] &&
-                (!strcmp(argv[0], "-f") ||
-                 !strcmp(argv[0], "--force")) && !argv[1];
+    int force =
+        argv && argv[0] && (!strcmp(argv[0], "-f") || !strcmp(argv[0], "--force")) && !argv[1];
     if (argv && argv[0] && !force) {
         dprintf(2, "usage: poweroff [-f|--force]\n");
         exit(2);
@@ -19,8 +18,10 @@ int main(char *argv[])
         char reply[256];
         int result = svc_request("shutdown", "", reply, sizeof(reply));
         if (result < 0 && result != OS_ERR_UNAVAILABLE) {
-            if (reply[0]) dprintf(2, "poweroff: service shutdown failed: %s", reply);
-            else dprintf(2, "poweroff: service shutdown failed (%d)\n", result);
+            if (reply[0])
+                dprintf(2, "poweroff: service shutdown failed: %s", reply);
+            else
+                dprintf(2, "poweroff: service shutdown failed (%d)\n", result);
             exit(1);
         }
     }

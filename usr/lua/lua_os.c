@@ -13,15 +13,13 @@
 #define LUA_LINE_LIMIT 4096
 #define LUA_RUN_ARGS 32
 
-typedef struct
-{
+typedef struct {
     int fd;
     int failed;
     char buffer[4096];
 } file_reader_t;
 
-typedef struct
-{
+typedef struct {
     const char *text;
     size_t size;
 } string_reader_t;
@@ -30,8 +28,7 @@ static void *lua_allocate(void *unused, void *ptr, size_t old_size, size_t new_s
 {
     (void)unused;
     (void)old_size;
-    if (new_size == 0)
-    {
+    if (new_size == 0) {
         free(ptr);
         return NULL;
     }
@@ -68,14 +65,12 @@ static int error_pair(lua_State *L, const char *message)
 static int builtin_print(lua_State *L)
 {
     int count = lua_gettop(L);
-    for (int i = 1; i <= count; i++)
-    {
+    for (int i = 1; i <= count; i++) {
         if (i > 1 && u_write_all(1, "\t", 1) != 1)
             goto write_error;
         size_t size;
         const char *value = lua_tolstring(L, i, &size);
-        if (!value)
-        {
+        if (!value) {
             int type = lua_type(L, i);
             if (type == LUA_TBOOLEAN)
                 value = lua_toboolean(L, i) ? "true" : "false";
@@ -103,8 +98,7 @@ static int builtin_type(lua_State *L)
 
 static int builtin_tostring(lua_State *L)
 {
-    if (lua_isstring(L, 1))
-    {
+    if (lua_isstring(L, 1)) {
         lua_pushvalue(L, 1);
         return 1;
     }
@@ -192,8 +186,7 @@ static int string_len(lua_State *L)
 
 static lua_Integer string_position(lua_Integer requested, size_t length)
 {
-    if (requested < 0)
-    {
+    if (requested < 0) {
         lua_Integer count = (lua_Integer)length;
         return requested < -count ? 0 : count + requested + 1;
     }
@@ -207,8 +200,8 @@ static int string_sub(lua_State *L)
     if (!value || !lua_isinteger(L, 2) || (lua_gettop(L) >= 3 && !lua_isinteger(L, 3)))
         return error_pair(L, "string.sub: expected string and integer index");
     lua_Integer first = string_position(lua_tointeger(L, 2), length);
-    lua_Integer last = lua_gettop(L) >= 3 ? string_position(lua_tointeger(L, 3), length)
-                                          : (lua_Integer)length;
+    lua_Integer last =
+        lua_gettop(L) >= 3 ? string_position(lua_tointeger(L, 3), length) : (lua_Integer)length;
     if (first < 1)
         first = 1;
     if (last > (lua_Integer)length)
@@ -231,11 +224,8 @@ static int string_find(lua_State *L)
     first = string_position(first, length);
     if (first < 1)
         first = 1;
-    for (size_t i = (size_t)(first - 1); i <= length; i++)
-    {
-        if (pattern_length <= length - i &&
-            memcmp(value + i, pattern, pattern_length) == 0)
-        {
+    for (size_t i = (size_t)(first - 1); i <= length; i++) {
+        if (pattern_length <= length - i && memcmp(value + i, pattern, pattern_length) == 0) {
             lua_pushinteger(L, (lua_Integer)i + 1);
             lua_pushinteger(L, (lua_Integer)(i + pattern_length));
             return 2;
@@ -258,8 +248,7 @@ static int table_insert(lua_State *L)
     lua_Integer position = args == 3 ? lua_tointeger(L, 2) : length + 1;
     if (position < 1 || position > length + 1)
         return error_pair(L, "table.insert: index out of range");
-    for (lua_Integer i = length + 1; i > position; i--)
-    {
+    for (lua_Integer i = length + 1; i > position; i--) {
         lua_geti(L, 1, i - 1);
         lua_seti(L, 1, i);
     }
@@ -278,18 +267,14 @@ static int os_read(lua_State *L)
         return error_pair(L, "read: cannot open file");
     size_t capacity = 4096, used = 0;
     char *data = malloc(capacity);
-    if (!data)
-    {
+    if (!data) {
         close(fd);
         return error_pair(L, "read: out of memory");
     }
     int failed = 0;
-    for (;;)
-    {
-        if (used == capacity)
-        {
-            if (capacity == LUA_FILE_LIMIT)
-            {
+    for (;;) {
+        if (used == capacity) {
+            if (capacity == LUA_FILE_LIMIT) {
                 char extra;
                 ssize_t more = read(fd, &extra, 1);
                 if (more != 0)
@@ -300,8 +285,7 @@ static int os_read(lua_State *L)
             if (next_capacity > LUA_FILE_LIMIT)
                 next_capacity = LUA_FILE_LIMIT;
             char *next = realloc(data, next_capacity);
-            if (!next)
-            {
+            if (!next) {
                 failed = 3;
                 break;
             }
@@ -309,8 +293,7 @@ static int os_read(lua_State *L)
             capacity = next_capacity;
         }
         ssize_t count = read(fd, data + used, capacity - used);
-        if (count < 0)
-        {
+        if (count < 0) {
             failed = 1;
             break;
         }
@@ -319,8 +302,7 @@ static int os_read(lua_State *L)
         used += (size_t)count;
     }
     close(fd);
-    if (failed)
-    {
+    if (failed) {
         free(data);
         return error_pair(L, failed == 1   ? "read: I/O error"
                              : failed == 2 ? "read: file exceeds 8 MiB"
@@ -362,11 +344,9 @@ static int os_listdir(lua_State *L)
     dirent_iter_t iterator;
     dirent_iter_init(&iterator, fd);
     dirent_t *entry;
-    while ((entry = dirent_iter_next(&iterator)) != NULL)
-    {
+    while ((entry = dirent_iter_next(&iterator)) != NULL) {
         size_t header = offsetof(dirent_t, d_name);
-        if (entry->d_reclen <= header)
-        {
+        if (entry->d_reclen <= header) {
             failed = 1;
             break;
         }
@@ -374,60 +354,53 @@ static int os_listdir(lua_State *L)
         size_t length = 0;
         while (length < bound && entry->d_name[length])
             length++;
-        if (!length || length == bound)
-        {
+        if (!length || length == bound) {
             failed = 1;
             break;
         }
         lua_pushlstring(L, entry->d_name, length);
         lua_seti(L, -2, index++);
     }
-    if (iterator.error < 0) failed = 2;
+    if (iterator.error < 0)
+        failed = 2;
     close(fd);
-    if (failed)
-    {
+    if (failed) {
         lua_pop(L, 1);
-        return error_pair(L, failed == 2 ? "listdir: read failed" :
-                                   "listdir: invalid directory entry");
+        return error_pair(L, failed == 2 ? "listdir: read failed"
+                                         : "listdir: invalid directory entry");
     }
     return 1;
 }
 
 static int resolve_command(const char *command, char path[USER_PATH_MAX_BYTES])
 {
-    if (strchr(command, '/'))
-    {
+    if (strchr(command, '/')) {
         if (!u_copy_string(path, USER_PATH_MAX_BYTES, command))
             return -1;
         return 0;
     }
     const char *paths = getenv("PATH");
     char fallback[128];
-    if (!paths || !*paths)
-    {
+    if (!paths || !*paths) {
         const char *root = getenv("OS_ROOT");
         if (!root || root[0] != '/' ||
-            u_format(fallback, sizeof(fallback), "%s/bin", root) >=
-            sizeof(fallback))
+            u_format(fallback, sizeof(fallback), "%s/bin", root) >= sizeof(fallback))
             paths = "/bin";
         else
             paths = fallback;
     }
-    while (*paths)
-    {
+    while (*paths) {
         const char *end = strchr(paths, ':');
         if (!end)
             end = paths + strlen(paths);
         size_t prefix = (size_t)(end - paths);
         size_t name = strlen(command);
-        if (prefix + name + 2 < USER_PATH_MAX_BYTES && prefix)
-        {
+        if (prefix + name + 2 < USER_PATH_MAX_BYTES && prefix) {
             memcpy(path, paths, prefix);
             path[prefix] = '/';
             memcpy(path + prefix + 1, command, name + 1);
             int fd = open(path, O_RDONLY, 0);
-            if (fd >= 0)
-            {
+            if (fd >= 0) {
                 close(fd);
                 return 0;
             }
@@ -452,8 +425,7 @@ static int os_run(lua_State *L)
         return error_pair(L, "run: command not found");
     char *args[LUA_RUN_ARGS] = {0};
     args[0] = (char *)command;
-    for (int i = 1; i < count; i++)
-    {
+    for (int i = 1; i < count; i++) {
         args[i] = (char *)lua_tostring(L, i + 1);
         if (!args[i])
             return error_pair(L, "run: arguments must be strings");
@@ -461,8 +433,7 @@ static int os_run(lua_State *L)
     int pid = fork();
     if (pid < 0)
         return error_pair(L, "run: fork failed");
-    if (pid == 0)
-    {
+    if (pid == 0) {
         execv(path, args);
         exit(127);
     }
@@ -476,8 +447,7 @@ static int os_run(lua_State *L)
 static int os_exit(lua_State *L)
 {
     int status = 0;
-    if (lua_gettop(L) > 0)
-    {
+    if (lua_gettop(L) > 0) {
         if (!lua_isinteger(L, 1))
             return error_pair(L, "exit: expected integer status");
         status = (int)lua_tointeger(L, 1);
@@ -532,12 +502,10 @@ static int execute(lua_State *L, int loaded)
 {
     if (loaded == LUA_OK)
         loaded = lua_pcall(L, 0, 0, 0);
-    if (loaded != LUA_OK)
-    {
+    if (loaded != LUA_OK) {
         size_t length;
         const char *message = lua_tolstring(L, -1, &length);
-        if (message)
-        {
+        if (message) {
             u_write_all(2, "lua: ", 5);
             u_write_all(2, message, length);
             u_write_all(2, "\n", 1);
@@ -550,44 +518,34 @@ static int execute(lua_State *L, int loaded)
 
 int main(char *argv[])
 {
-    if (argv && argv[0] && argv[1])
-    {
+    if (argv && argv[0] && argv[1]) {
         u_write_all(2, "usage: lua [script.lua]\n", 24);
         return 2;
     }
     lua_State *L = lua_newstate(lua_allocate, NULL);
-    if (!L)
-    {
+    if (!L) {
         u_write_all(2, "lua: out of memory\n", 19);
         return 1;
     }
     register_functions(L);
     int result = 0;
-    if (argv && argv[0])
-    {
+    if (argv && argv[0]) {
         int fd = open(argv[0], O_RDONLY, 0);
-        if (fd < 0)
-        {
+        if (fd < 0) {
             u_write_all(2, "lua: cannot open script\n", 24);
             result = 1;
-        }
-        else
-        {
+        } else {
             file_reader_t reader = {.fd = fd};
             int loaded = lua_load(L, file_chunk, &reader, argv[0], "t");
-            if (reader.failed)
-            {
+            if (reader.failed) {
                 lua_pop(L, 1);
                 u_write_all(2, "lua: script read failed\n", 24);
                 result = 1;
-            }
-            else
+            } else
                 result = execute(L, loaded);
             close(fd);
         }
-    }
-    else
-    {
+    } else {
         stat_t input;
         int interactive = fstat(0, &input) == 0 && (input.mode & S_IFMT) == S_IFCHR;
         input_line_reader_t reader = {.fd = 0, .read_size = interactive ? 0 : 1};
@@ -595,15 +553,13 @@ int main(char *argv[])
         if (!line)
             result = 1;
         else
-            for (;;)
-            {
+            for (;;) {
                 if (interactive)
                     u_write_all(1, "lua> ", 5);
                 int next = input_line_next(&reader, line, LUA_LINE_LIMIT);
                 if (next == INPUT_LINE_EOF)
                     break;
-                if (next != INPUT_LINE_READY)
-                {
+                if (next != INPUT_LINE_READY) {
                     u_write_all(2, "lua: input error or line too long\n", 34);
                     result = 1;
                     if (next == INPUT_LINE_ERROR)

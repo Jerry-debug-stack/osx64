@@ -10,23 +10,29 @@
 static int append_components(char *out, size_t *used, const char *input)
 {
     while (*input) {
-        while (*input == '/') input++;
-        if (!*input) break;
+        while (*input == '/')
+            input++;
+        if (!*input)
+            break;
         const char *start = input;
-        while (*input && *input != '/') input++;
+        while (*input && *input != '/')
+            input++;
         size_t len = (size_t)(input - start);
-        if (len == 1 && start[0] == '.') continue;
+        if (len == 1 && start[0] == '.')
+            continue;
         if (len == 2 && start[0] == '.' && start[1] == '.') {
-            while (*used > 1 && out[*used - 1] != '/') (*used)--;
-            if (*used > 1) (*used)--;
+            while (*used > 1 && out[*used - 1] != '/')
+                (*used)--;
+            if (*used > 1)
+                (*used)--;
             out[*used] = 0;
             continue;
         }
         size_t slash = *used > 1;
-        if (*used + slash >= USER_PATH_MAX_BYTES ||
-            len >= USER_PATH_MAX_BYTES - *used - slash)
+        if (*used + slash >= USER_PATH_MAX_BYTES || len >= USER_PATH_MAX_BYTES - *used - slash)
             return -1;
-        if (slash) out[(*used)++] = '/';
+        if (slash)
+            out[(*used)++] = '/';
         memcpy(out + *used, start, len);
         *used += len;
         out[*used] = 0;
@@ -36,9 +42,11 @@ static int append_components(char *out, size_t *used, const char *input)
 
 static char *absolute_path(const char *input)
 {
-    if (!input || !*input) return NULL;
+    if (!input || !*input)
+        return NULL;
     char *out = malloc(USER_PATH_MAX_BYTES);
-    if (!out) return NULL;
+    if (!out)
+        return NULL;
     size_t used = 1;
     out[0] = '/';
     out[1] = 0;
@@ -48,8 +56,7 @@ static char *absolute_path(const char *input)
             free(out);
             return NULL;
         }
-        int ok = getcwd(cwd, USER_PATH_MAX_BYTES) >= 0 &&
-                 append_components(out, &used, cwd) == 0;
+        int ok = getcwd(cwd, USER_PATH_MAX_BYTES) >= 0 && append_components(out, &used, cwd) == 0;
         free(cwd);
         if (!ok) {
             free(out);
@@ -72,9 +79,11 @@ static char *join_path(const char *parent, const char *name)
         name_len >= USER_PATH_MAX_BYTES - parent_len - slash)
         return NULL;
     char *joined = malloc(parent_len + slash + name_len + 1);
-    if (!joined) return NULL;
+    if (!joined)
+        return NULL;
     memcpy(joined, parent, parent_len);
-    if (slash) joined[parent_len] = '/';
+    if (slash)
+        joined[parent_len] = '/';
     memcpy(joined + parent_len + slash, name, name_len);
     joined[parent_len + slash + name_len] = 0;
     return joined;
@@ -84,26 +93,32 @@ static const char *last_component(const char *path)
 {
     const char *last = path;
     for (const char *p = path; *p; p++)
-        if (*p == '/') last = p + 1;
+        if (*p == '/')
+            last = p + 1;
     return last;
 }
 
 static int is_within(const char *parent, const char *path)
 {
     size_t len = strlen(parent);
-    if (strcmp(parent, path) == 0) return 1;
-    if (len == 1 && parent[0] == '/') return path[0] == '/';
+    if (strcmp(parent, path) == 0)
+        return 1;
+    if (len == 1 && parent[0] == '/')
+        return path[0] == '/';
     return strncmp(parent, path, len) == 0 && path[len] == '/';
 }
 
 static int valid_entry_name(const dirent_t *dir, size_t capacity)
 {
     size_t header = offsetof(dirent_t, d_name);
-    if (dir->d_reclen <= header || dir->d_reclen > capacity) return 0;
+    if (dir->d_reclen <= header || dir->d_reclen > capacity)
+        return 0;
     size_t limit = dir->d_reclen - header;
     for (size_t i = 0; i < limit; i++) {
-        if (dir->d_name[i] == 0) return i > 0;
-        if (dir->d_name[i] == '/') return 0;
+        if (dir->d_name[i] == 0)
+            return i > 0;
+        if (dir->d_name[i] == '/')
+            return 0;
     }
     return 0;
 }
@@ -142,7 +157,8 @@ static int copy_file(const char *src, const char *dst)
             close(dst_fd);
             return -1;
         }
-        if (n == 0) break;
+        if (n == 0)
+            break;
         for (ssize_t done = 0; done < n;) {
             ssize_t written = write(dst_fd, buf + done, (size_t)(n - done));
             if (written <= 0) {
@@ -189,7 +205,8 @@ static int copy_entry(const char *src, const char *dst)
             is_dir = fstat(dst_fd, &dst_stat) == 0 && S_ISDIR(dst_stat.mode);
             close(dst_fd);
         }
-        if (!is_dir) return copy_file(src, dst);
+        if (!is_dir)
+            return copy_file(src, dst);
         char *file_dst = join_path(dst, last_component(src));
         if (!file_dst) {
             printf("cp: destination path too long\n");
@@ -231,8 +248,7 @@ static int copy_entry(const char *src, const char *dst)
             close(src_fd);
             return -1;
         }
-        if (strcmp(dir->d_name, ".") == 0 ||
-            strcmp(dir->d_name, "..") == 0)
+        if (strcmp(dir->d_name, ".") == 0 || strcmp(dir->d_name, "..") == 0)
             continue;
         char *child_src = join_path(src, dir->d_name);
         char *child_dst = join_path(dst, dir->d_name);
@@ -252,8 +268,7 @@ static int copy_entry(const char *src, const char *dst)
         }
     }
     if (dir_iter.error < 0) {
-        dprintf(2, "cp: cannot read directory '%s' (%d)\n",
-                src, dir_iter.error);
+        dprintf(2, "cp: cannot read directory '%s' (%d)\n", src, dir_iter.error);
         close(src_fd);
         return -1;
     }

@@ -6,10 +6,12 @@
 #define TEXT_MAX_LINE_BYTES (64U * 1024U)
 
 typedef struct text_line_reader {
+    /* Input file and dynamically owned current line. */
     int fd;
     char *line;
     size_t length;
     size_t capacity;
+    /* Buffered input and the current cursor within it. */
     char block[4096];
     size_t position;
     size_t used;

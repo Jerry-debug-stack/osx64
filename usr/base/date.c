@@ -28,14 +28,12 @@ int main(char *argv[])
     unsigned year = 1970;
     while (days >= (uint64_t)(leap(year) ? 366 : 365))
         days -= leap(year++) ? 366 : 365;
-    static const unsigned month_days[12] = {
-        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
-    };
+    static const unsigned month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     unsigned month = 1;
     while (month <= 12) {
-        unsigned length = month_days[month - 1] +
-                          (month == 2 && leap(year));
-        if (days < length) break;
+        unsigned length = month_days[month - 1] + (month == 2 && leap(year));
+        if (days < length)
+            break;
         days -= length;
         month++;
     }

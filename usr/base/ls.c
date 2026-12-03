@@ -8,35 +8,48 @@
 static int entry_name_valid(const dirent_t *entry, size_t capacity)
 {
     size_t header = offsetof(dirent_t, d_name);
-    if (entry->d_reclen <= header || entry->d_reclen > capacity) return 0;
+    if (entry->d_reclen <= header || entry->d_reclen > capacity)
+        return 0;
     size_t length = entry->d_reclen - header;
     for (size_t i = 0; i < length; i++)
-        if (entry->d_name[i] == 0) return i > 0;
+        if (entry->d_name[i] == 0)
+            return i > 0;
     return 0;
 }
 
 static void mode_string(uint32_t mode, char out[11])
 {
     switch (mode & S_IFMT) {
-    case S_IFDIR: out[0] = 'd'; break;
-    case S_IFREG: out[0] = '-'; break;
-    case S_IFBLK: out[0] = 'b'; break;
-    case S_IFCHR: out[0] = 'c'; break;
-    case S_IFIFO: out[0] = 'p'; break;
-    case S_IFLNK: out[0] = 'l'; break;
-    default: out[0] = '?'; break;
+        case S_IFDIR:
+            out[0] = 'd';
+            break;
+        case S_IFREG:
+            out[0] = '-';
+            break;
+        case S_IFBLK:
+            out[0] = 'b';
+            break;
+        case S_IFCHR:
+            out[0] = 'c';
+            break;
+        case S_IFIFO:
+            out[0] = 'p';
+            break;
+        case S_IFLNK:
+            out[0] = 'l';
+            break;
+        default:
+            out[0] = '?';
+            break;
     }
-    static const uint32_t bits[9] = {
-        0400, 0200, 0100, 0040, 0020, 0010, 0004, 0002, 0001
-    };
+    static const uint32_t bits[9] = {0400, 0200, 0100, 0040, 0020, 0010, 0004, 0002, 0001};
     static const char letters[3] = {'r', 'w', 'x'};
     for (int i = 0; i < 9; i++)
         out[i + 1] = mode & bits[i] ? letters[i % 3] : '-';
     out[10] = 0;
 }
 
-static int print_entry(const char *path, const char *name, int detailed,
-                       int known_directory)
+static int print_entry(const char *path, const char *name, int detailed, int known_directory)
 {
     if (!detailed) {
         printf("%s%s ", name, known_directory ? "/" : "");
@@ -45,7 +58,8 @@ static int print_entry(const char *path, const char *name, int detailed,
     int fd = open(path, O_RDONLY, 0);
     stat_t st;
     if (fd < 0 || fstat(fd, &st) != 0) {
-        if (fd >= 0) close(fd);
+        if (fd >= 0)
+            close(fd);
         printf("?????????? ? %s\n", name);
         return 1;
     }
@@ -64,8 +78,10 @@ int main(char *argv[])
     int detailed = 0;
     const char *path = NULL;
     for (int i = 0; argv && argv[i]; i++) {
-        if (strcmp(argv[i], "-l") == 0 && !detailed) detailed = 1;
-        else if (!path && argv[i][0] != '-') path = argv[i];
+        if (strcmp(argv[i], "-l") == 0 && !detailed)
+            detailed = 1;
+        else if (!path && argv[i][0] != '-')
+            path = argv[i];
         else {
             dprintf(2, "usage: ls [-l] [path]\n");
             exit(2);
@@ -84,7 +100,8 @@ int main(char *argv[])
     int fd = open(path, O_RDONLY, 0);
     stat_t st;
     if (fd < 0 || fstat(fd, &st) != 0) {
-        if (fd >= 0) close(fd);
+        if (fd >= 0)
+            close(fd);
         dprintf(2, "ls: cannot open %s\n", path);
         free(current);
         exit(1);
@@ -92,7 +109,8 @@ int main(char *argv[])
     if (!S_ISDIR(st.mode)) {
         close(fd);
         int status = print_entry(path, path, detailed, 0);
-        if (!detailed) printf("\n");
+        if (!detailed)
+            printf("\n");
         free(current);
         exit(status);
     }
@@ -122,7 +140,8 @@ int main(char *argv[])
             continue;
         }
         memcpy(full, path, prefix);
-        if (slash) full[prefix] = '/';
+        if (slash)
+            full[prefix] = '/';
         memcpy(full + prefix + slash, name, length + 1);
         if (print_entry(full, name, detailed, entry->d_type == DT_DIR))
             status = 1;
@@ -131,7 +150,8 @@ int main(char *argv[])
         dprintf(2, "ls: cannot read %s (%d)\n", path, dir_iter.error);
         status = 1;
     }
-    if (!detailed) printf("\n");
+    if (!detailed)
+        printf("\n");
     free(full);
     close(fd);
     free(current);

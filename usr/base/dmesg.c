@@ -7,7 +7,8 @@ static int write_all(int fd, const char *buffer, size_t length)
 {
     while (length) {
         ssize_t n = write(fd, buffer, length);
-        if (n <= 0) return -1;
+        if (n <= 0)
+            return -1;
         buffer += n;
         length -= (size_t)n;
     }
@@ -30,19 +31,22 @@ int main(char *argv[])
     for (;;) {
         ssize_t n = read(fd, buffer, sizeof(buffer));
         if (n > 0) {
-            if (write_all(1, buffer, (size_t)n)) break;
+            if (write_all(1, buffer, (size_t)n))
+                break;
             continue;
         }
         if (n != OS_ERR_AGAIN) {
-            if (n < 0) dprintf(2, "dmesg: read failed (%d)\n", (int)n);
+            if (n < 0)
+                dprintf(2, "dmesg: read failed (%d)\n", (int)n);
             break;
         }
         if (!follow) {
             close(fd);
             exit(0);
         }
-        os_pollfd_t event = { .fd = fd, .events = OS_POLLIN };
-        if (os_poll(&event, 1, -1) < 0) break;
+        os_pollfd_t event = {.fd = fd, .events = OS_POLLIN};
+        if (os_poll(&event, 1, -1) < 0)
+            break;
     }
     close(fd);
     exit(1);

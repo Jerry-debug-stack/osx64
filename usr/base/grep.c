@@ -2,12 +2,13 @@
 #include "uprintf.h"
 #include "ustring.h"
 
-static int contains(const char *line, size_t length,
-                    const char *pattern, size_t pattern_length)
+static int contains(const char *line, size_t length, const char *pattern, size_t pattern_length)
 {
-    if (pattern_length > length) return 0;
+    if (pattern_length > length)
+        return 0;
     for (size_t i = 0; i <= length - pattern_length; i++)
-        if (memcmp(line + i, pattern, pattern_length) == 0) return 1;
+        if (memcmp(line + i, pattern, pattern_length) == 0)
+            return 1;
     return 0;
 }
 
@@ -32,8 +33,12 @@ int main(char *argv[])
     int found = 0, failed = 0;
     for (;;) {
         int next = text_line_next(&reader);
-        if (!next) break;
-        if (next < 0) { failed = 1; break; }
+        if (!next)
+            break;
+        if (next < 0) {
+            failed = 1;
+            break;
+        }
         line_number++;
         if (!contains(reader.line, reader.length, pattern, pattern_length))
             continue;
@@ -45,7 +50,9 @@ int main(char *argv[])
         }
     }
     text_line_free(&reader);
-    if (fd != 0) close(fd);
-    if (failed) dprintf(2, "grep: input, output, or line limit failed\n");
+    if (fd != 0)
+        close(fd);
+    if (failed)
+        dprintf(2, "grep: input, output, or line limit failed\n");
     exit(failed ? 2 : found ? 0 : 1);
 }

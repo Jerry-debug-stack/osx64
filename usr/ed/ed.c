@@ -20,7 +20,8 @@ line_t *current_line = NULL;
 uint32_t total_lines = 0;
 char current_filename[256] = ""; // 当前关联的文件名
 
-void update_line_numbers(void) {
+void update_line_numbers(void)
+{
     line_t *p = first_line;
     uint32_t num = 1;
     while (p) {
@@ -30,9 +31,11 @@ void update_line_numbers(void) {
     total_lines = num - 1;
 }
 
-line_t *append_line(const char *text) {
+line_t *append_line(const char *text)
+{
     line_t *new_line = (line_t *)malloc(sizeof(line_t));
-    if (!new_line) return NULL;
+    if (!new_line)
+        return NULL;
 
     new_line->text = (char *)malloc(strlen(text) + 1);
     if (!new_line->text) {
@@ -46,7 +49,8 @@ line_t *append_line(const char *text) {
         first_line = new_line;
     } else {
         line_t *p = first_line;
-        while (p->next) p = p->next;
+        while (p->next)
+            p = p->next;
         p->next = new_line;
     }
 
@@ -54,9 +58,11 @@ line_t *append_line(const char *text) {
     return new_line;
 }
 
-line_t *insert_line_after(line_t *pos_line, const char *text) {
+line_t *insert_line_after(line_t *pos_line, const char *text)
+{
     line_t *new_line = (line_t *)malloc(sizeof(line_t));
-    if (!new_line) return NULL;
+    if (!new_line)
+        return NULL;
 
     new_line->text = (char *)malloc(strlen(text) + 1);
     if (!new_line->text) {
@@ -77,8 +83,10 @@ line_t *insert_line_after(line_t *pos_line, const char *text) {
     return new_line;
 }
 
-line_t *delete_line(line_t *target) {
-    if (!target) return NULL;
+line_t *delete_line(line_t *target)
+{
+    if (!target)
+        return NULL;
 
     line_t *prev = NULL;
     line_t *p = first_line;
@@ -86,7 +94,8 @@ line_t *delete_line(line_t *target) {
         prev = p;
         p = p->next;
     }
-    if (!p) return NULL;
+    if (!p)
+        return NULL;
 
     if (prev == NULL) {
         first_line = target->next;
@@ -100,21 +109,26 @@ line_t *delete_line(line_t *target) {
 
     update_line_numbers();
 
-    if (next) return next;
-    if (prev) return prev;
+    if (next)
+        return next;
+    if (prev)
+        return prev;
     return NULL;
 }
 
-line_t *find_line_by_num(uint32_t num) {
+line_t *find_line_by_num(uint32_t num)
+{
     line_t *p = first_line;
     while (p) {
-        if (p->num == num) return p;
+        if (p->num == num)
+            return p;
         p = p->next;
     }
     return NULL;
 }
 
-char *read_line(void) {
+char *read_line(void)
+{
     static input_line_reader_t reader = {.fd = 0};
     char buf[256];
     while (1) {
@@ -125,16 +139,19 @@ char *read_line(void) {
         }
         if (ret == INPUT_LINE_READY) {
             char *line = malloc(strlen(buf) + 1);
-            if (line) strcpy(line, buf);
+            if (line)
+                strcpy(line, buf);
             return line;
         }
         return NULL;
     }
 }
 
-int load_file(const char *path) {
+int load_file(const char *path)
+{
     int fd = open(path, O_RDONLY, 0);
-    if (fd < 0) return -1;
+    if (fd < 0)
+        return -1;
 
     char buf[512];
     char line_buf[256];
@@ -143,7 +160,8 @@ int load_file(const char *path) {
 
     while (1) {
         bytes_read = read(fd, buf, sizeof(buf));
-        if (bytes_read <= 0) break;
+        if (bytes_read <= 0)
+            break;
 
         for (ssize_t i = 0; i < bytes_read; i++) {
             char c = buf[i];
@@ -168,10 +186,12 @@ int load_file(const char *path) {
     return 0;
 }
 
-int save_file(const char *path) {
+int save_file(const char *path)
+{
     // 以只写方式打开，若文件不存在则创建（不再使用 O_TRUNC）
     int fd = open(path, O_WRONLY | O_CREAT, 0644);
-    if (fd < 0) return -1;
+    if (fd < 0)
+        return -1;
 
     // 使用 ftruncate 清空文件到长度 0
     if (ftruncate(fd, 0) < 0) {
@@ -194,7 +214,8 @@ int save_file(const char *path) {
     return 0;
 }
 
-uint32_t parse_line_number(const char *cmd) {
+uint32_t parse_line_number(const char *cmd)
+{
     uint32_t num = 0;
     while (*cmd >= '0' && *cmd <= '9') {
         num = num * 10 + (*cmd - '0');
@@ -203,7 +224,8 @@ uint32_t parse_line_number(const char *cmd) {
     return num;
 }
 
-void print_current(void) {
+void print_current(void)
+{
     if (current_line) {
         printf("%d\t%s\n", current_line->num, current_line->text);
     } else {
@@ -211,8 +233,10 @@ void print_current(void) {
     }
 }
 
-void handle_command(const char *cmd) {
-    if (!cmd || *cmd == '\0') return;
+void handle_command(const char *cmd)
+{
+    if (!cmd || *cmd == '\0')
+        return;
 
     switch (cmd[0]) {
         case 'p':
@@ -227,7 +251,8 @@ void handle_command(const char *cmd) {
             if (current_line) {
                 current_line = delete_line(current_line);
                 printf("Line deleted.\n");
-                if (current_line) print_current();
+                if (current_line)
+                    print_current();
             } else {
                 printf("No current line\n");
             }
@@ -239,7 +264,8 @@ void handle_command(const char *cmd) {
             printf("Enter text ('.' alone to end):\n");
             while (1) {
                 char *line = read_line();
-                if (!line) break;
+                if (!line)
+                    break;
                 if (strcmp(line, ".") == 0) {
                     free(line);
                     break;
@@ -259,7 +285,8 @@ void handle_command(const char *cmd) {
                 }
                 free(line);
             }
-            if (current_line) print_current();
+            if (current_line)
+                print_current();
             break;
         }
 
@@ -287,7 +314,8 @@ void handle_command(const char *cmd) {
 
             if (space) {
                 // 跳过空格
-                while (*space == ' ') space++;
+                while (*space == ' ')
+                    space++;
                 if (*space != '\0') {
                     if (!u_copy_string(filename_buf, sizeof(filename_buf), space)) {
                         printf("Filename too long.\n");
@@ -310,8 +338,7 @@ void handle_command(const char *cmd) {
                 printf("Saved as %s\n", target_file);
                 // 如果使用了新文件名，更新当前文件名
                 if (target_file == filename_buf) {
-                    u_copy_string(current_filename, sizeof(current_filename),
-                                  filename_buf);
+                    u_copy_string(current_filename, sizeof(current_filename), filename_buf);
                 }
             } else {
                 printf("Save failed.\n");
@@ -327,7 +354,8 @@ void handle_command(const char *cmd) {
             uint32_t num = parse_line_number(cmd);
             if (num >= 1 && num <= total_lines) {
                 current_line = find_line_by_num(num);
-                if (current_line) print_current();
+                if (current_line)
+                    print_current();
             } else {
                 printf("Unknown command or line number\n");
             }
@@ -336,11 +364,12 @@ void handle_command(const char *cmd) {
     }
 }
 
-int main(char *argv[]) {
+int main(char *argv[])
+{
     const char *filename;
-    if (argv != NULL && argv[0] != NULL){
+    if (argv != NULL && argv[0] != NULL) {
         filename = (void *)argv[0];
-    }else{
+    } else {
         filename = "test.txt";
     }
     if (!u_copy_string(current_filename, sizeof(current_filename), filename)) {
@@ -351,7 +380,8 @@ int main(char *argv[]) {
     if (load_file(filename) == 0) {
         printf("Loaded %s, %d lines\n", filename, total_lines);
         current_line = first_line;
-        if (current_line) print_current();
+        if (current_line)
+            print_current();
     } else {
         printf("New file: %s\n", filename);
         first_line = NULL;
@@ -359,11 +389,13 @@ int main(char *argv[]) {
         total_lines = 0;
     }
 
-    printf("Commands: p(print), n(line number), d(delete), a(append after), i(insert before), c(change), w [file] (save), q(quit), [line number]\n");
+    printf("Commands: p(print), n(line number), d(delete), a(append after), i(insert before), "
+           "c(change), w [file] (save), q(quit), [line number]\n");
     while (1) {
         printf(": ");
         char *cmd = read_line();
-        if (!cmd) break;
+        if (!cmd)
+            break;
         handle_command(cmd);
         free(cmd);
     }

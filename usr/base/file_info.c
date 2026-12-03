@@ -31,18 +31,34 @@ int main(char *argv[])
         }
         bytes *= st.block_size;
     }
-    printf("file: %s\nsize: %lu bytes\nread/write unit: %lu bytes\n",
-           argv[0], bytes, st.block_size);
+    printf("file: %s\nsize: %lu bytes\nread/write unit: %lu bytes\n", argv[0], bytes,
+           st.block_size);
     /* fstat returns S_IF* mode bits, while getdents uses DT_* values. */
     switch (st.mode & S_IFMT) {
-    case S_IFBLK:  printf("type:block device\n"); break;
-    case S_IFCHR:  printf("type:character device\n"); break;
-    case S_IFIFO:  printf("type:pipe or fifo\n"); break;
-    case S_IFLNK:  printf("type:link\n"); break;
-    case S_IFREG:  printf("regular file\n"); break;
-    case S_IFSOCK: printf("socket file\n"); break;
-    case S_IFDIR:  printf("directory\n"); break;
-    default:       printf("type:unknown\n"); break;
+        case S_IFBLK:
+            printf("type:block device\n");
+            break;
+        case S_IFCHR:
+            printf("type:character device\n");
+            break;
+        case S_IFIFO:
+            printf("type:pipe or fifo\n");
+            break;
+        case S_IFLNK:
+            printf("type:link\n");
+            break;
+        case S_IFREG:
+            printf("regular file\n");
+            break;
+        case S_IFSOCK:
+            printf("socket file\n");
+            break;
+        case S_IFDIR:
+            printf("directory\n");
+            break;
+        default:
+            printf("type:unknown\n");
+            break;
     }
     exit(0);
 }

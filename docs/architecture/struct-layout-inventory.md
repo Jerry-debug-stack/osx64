@@ -237,13 +237,13 @@
 | `src/task/signal.c:18` | `user_signal_frame` | 信号帧布局 | 已审：保留布局 |
 | `src/view/view.c:35` | `screen_damage_t` | 内部结构 | 已整理 |
 | `src/view/view.c:52` | `font_file_t` | 字体文件布局 | 已审：保留布局 |
-| `usr/base/locktest.c:9` | `flock_native` | 内部结构 | 待审 |
-| `usr/base/textutil.h:8` | `text_line_reader` | 内部结构 | 待审 |
-| `usr/ed/ed.c:12` | `line` | 内部结构 | 待审 |
-| `usr/gptedit/gptedit.c:18` | `header_t` | 固定布局 | 待审 |
-| `usr/gptedit/gptedit.c:27` | `entry_t` | 固定布局 | 待审 |
-| `usr/gzip/gzip.c:12` | `gzip_input` | 内部结构 | 待审 |
-| `usr/gzip/gzip.c:18` | `gzip_output` | 内部结构 | 待审 |
+| `usr/base/locktest.c:9` | `flock_native` | 内部结构 | 已审：保留布局 |
+| `usr/base/textutil.h:8` | `text_line_reader` | 内部结构 | 已整理 |
+| `usr/ed/ed.c:12` | `line` | 内部结构 | 已整理 |
+| `usr/gptedit/gptedit.c:18` | `header_t` | 固定布局 | 已审：保留布局 |
+| `usr/gptedit/gptedit.c:27` | `entry_t` | 固定布局 | 已审：保留布局 |
+| `usr/gzip/gzip.c:12` | `gzip_input` | 内部结构 | 已整理 |
+| `usr/gzip/gzip.c:18` | `gzip_output` | 内部结构 | 已整理 |
 | `usr/include/dirent_iter.h:9` | `dirent_iter` | 用户接口 | 已整理 |
 | `usr/include/sysapi.h:15` | `dirent` | 用户 ABI | 已审：保留布局 |
 | `usr/include/sysapi.h:22` | `utimespec` | 用户 ABI | 已审：保留布局 |
@@ -273,11 +273,11 @@
 | `usr/include/uterminal.h:40` | `termios` | 用户接口 | 已审：保留布局 |
 | `usr/include/uterminal.h:47` | `tty_size` | 用户接口 | 已审：保留布局 |
 | `usr/include/uwidth.h:8` | `os_width_range_t` | 生成数据表 | 已审：保留布局 |
-| `usr/lua/lua_os.c:16` | `file_reader_t` | 内部结构 | 待审 |
-| `usr/lua/lua_os.c:23` | `string_reader_t` | 内部结构 | 待审 |
-| `usr/mbedit/mbedit.c:18` | `partition_t` | 固定布局 | 待审 |
-| `usr/mkfs.ext2/mkfs.ext2.c:14` | `ext2_params` | 内部结构 | 待审 |
-| `usr/mkfs.fat32/mkfs.fat32.c:20` | `layout_t` | 内部结构 | 待审 |
+| `usr/lua/lua_os.c:16` | `file_reader_t` | 内部结构 | 已整理 |
+| `usr/lua/lua_os.c:23` | `string_reader_t` | 内部结构 | 已整理 |
+| `usr/mbedit/mbedit.c:18` | `partition_t` | 固定布局 | 已审：保留布局 |
+| `usr/mkfs.ext2/mkfs.ext2.c:14` | `ext2_params` | 内部结构 | 已整理 |
+| `usr/mkfs.fat32/mkfs.fat32.c:20` | `layout_t` | 内部结构 | 已整理 |
 | `usr/net/dhcp.c:30` | `dhcp_reply` | 内部结构 | 待审 |
 | `usr/net/dhcp.c:49` | `dhcp_lease` | 内部结构 | 待审 |
 | `usr/net/http_response.c:13` | `http_body` | 内部结构 | 待审 |

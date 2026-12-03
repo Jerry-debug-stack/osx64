@@ -1,8 +1,8 @@
 #include "textutil.h"
 #include "uprintf.h"
 
-static size_t format_line(char out[96], uint64_t offset,
-                          const unsigned char bytes[16], size_t count)
+static size_t format_line(char out[96], uint64_t offset, const unsigned char bytes[16],
+                          size_t count)
 {
     static const char hex[] = "0123456789abcdef";
     size_t used = 0;
@@ -43,11 +43,16 @@ int main(char *argv[])
         size_t count = 0;
         while (count < sizeof(bytes)) {
             ssize_t got = read(fd, (char *)bytes + count, sizeof(bytes) - count);
-            if (got < 0) { status = 1; break; }
-            if (!got) break;
+            if (got < 0) {
+                status = 1;
+                break;
+            }
+            if (!got)
+                break;
             count += (size_t)got;
         }
-        if (status || !count) break;
+        if (status || !count)
+            break;
         char line[96];
         size_t length = format_line(line, offset, bytes, count);
         if (text_write(line, length) != 0 || offset > UINT64_MAX - count) {
@@ -55,9 +60,12 @@ int main(char *argv[])
             break;
         }
         offset += count;
-        if (count < sizeof(bytes)) break;
+        if (count < sizeof(bytes))
+            break;
     }
-    if (fd != 0) close(fd);
-    if (status) dprintf(2, "hexdump: read or write failed\n");
+    if (fd != 0)
+        close(fd);
+    if (status)
+        dprintf(2, "hexdump: read or write failed\n");
     exit(status);
 }
