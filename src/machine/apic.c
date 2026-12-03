@@ -8,11 +8,11 @@
 #include "machine/cpu.h"
 extern GLOBAL_CPU *cpus;
 
-IO_APIC IoAPIC;
+IO_APIC io_apic;
 
 uint8_t bsp_apic_id(void)
 {
-    return (uint8_t)IoAPIC.BspApicId;
+    return (uint8_t)io_apic.bsp_apic_id;
 }
 
 uint32_t irq_cpu_for_device(enum irq_device_role role)
@@ -29,7 +29,8 @@ static volatile uint32_t *current_local_apic(void)
     return cpus->items[get_logic_cpu_id()].local_apic;
 }
 
-void make_idt_descriptor(uint64_t* idt_table, uint32_t n, uint64_t addr, uint64_t ist, uint64_t dpl, uint64_t type);
+void make_idt_descriptor(uint64_t *idt_table, uint32_t n, uint64_t addr, uint64_t ist, uint64_t dpl,
+                         uint64_t type);
 static void default_intr_soft(void);
 
 static void write_io_apic(uint64_t Register, uint64_t Data);
@@ -37,12 +38,13 @@ static uint64_t read_io_apic(uint64_t Register);
 
 uint64_t intr_handler[IRQ_HANDLER_COUNT];
 
-uint64_t local_apic_physical_address(void) {
+uint64_t local_apic_physical_address(void)
+{
     uint64_t msr_value;
     uint64_t phys_addr;
     uint32_t low, high;
     /* rdmsr writes EDX:EAX; =A does not describe both outputs on x86-64. */
-    asm volatile("rdmsr" : "=a" (low), "=d" (high) : "c" (MSR_IA32_APIC_BASE));
+    asm volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(MSR_IA32_APIC_BASE));
     msr_value = ((uint64_t)high << 32) | low;
     if (!(msr_value & (1 << 11))) {
         phys_addr = PHYSIC_ADDR_LOCAL_APIC;
@@ -52,11 +54,11 @@ uint64_t local_apic_physical_address(void) {
     return phys_addr;
 }
 
-void init_apic_ap(void){
+void init_apic_ap(void)
+{
     uint32_t id = get_logic_cpu_id_bootstrap();
     uint64_t apic_phys = local_apic_physical_address();
-    volatile uint32_t *local_apic =
-        (volatile uint32_t*)easy_phy2linear(apic_phys);
+    volatile uint32_t *local_apic = (volatile uint32_t *)easy_phy2linear(apic_phys);
     cpus->items[id].local_apic = local_apic;
     init_cpu_local(id);
     cpus->items[id].apic_id = get_apic_id();
@@ -72,13 +74,11 @@ void init_apic_ap(void){
     uint32_t low, high;
     uint64_t content;
     __asm__ __volatile__("rdmsr;" : "=a"(low), "=d"(high) : "c"(IA32_APIC_BASE));
-    content = (uint64_t)low | ((uint64_t)high << 32) |
-              IA32_APIC_BASE_ENABLE_xAPIC;
-    __asm__ __volatile__("wrmsr;" :: "a"((uint32_t)content),
-                         "d"((uint32_t)(content >> 32)),
-                         "c"(IA32_APIC_BASE) : "memory");
-    local_apic[SVR] = (local_apic[SVR] & ~0xffU) |
-                      SPURIOUS_APIC_VECTOR | SVR_ENABLE_APIC;
+    content = (uint64_t)low | ((uint64_t)high << 32) | IA32_APIC_BASE_ENABLE_xAPIC;
+    __asm__ __volatile__("wrmsr;" ::"a"((uint32_t)content), "d"((uint32_t)(content >> 32)),
+                         "c"(IA32_APIC_BASE)
+                         : "memory");
+    local_apic[SVR] = (local_apic[SVR] & ~0xffU) | SPURIOUS_APIC_VECTOR | SVR_ENABLE_APIC;
     local_apic[LVTTimer] = LVT_MASKED | TIMER_MODE_PERIODIC | INTERRUPT_VECTOR_TIMER;
     local_apic[LVTCMCI] = LVT_MASKED | DILIVERY_MODE_FIXED | 0;
     local_apic[LVTLINT0] = LVT_MASKED | DILIVERY_MODE_FIXED | 0 | INTERRUPT_INPUT_PIN_POSITIVE;
@@ -88,36 +88,35 @@ void init_apic_ap(void){
     local_apic[LVTTemperature] = LVT_MASKED | DILIVERY_MODE_FIXED | 0;
 }
 
-
 void init_apic_bsp(void)
 {
     init_apic_ap();
-    volatile uint32_t *local_apic =
-        cpus->items[get_logic_cpu_id_bootstrap()].local_apic;
+    volatile uint32_t *local_apic = cpus->items[get_logic_cpu_id_bootstrap()].local_apic;
     /* I/O APIC */
-    IoAPIC.RegisterSelect = (uint32_t*)easy_phy2linear(IO_REGISTER_SELECT);
-    IoAPIC.Data = (uint32_t*)easy_phy2linear(IO_WINDOW);
-    IoAPIC.BspApicId = (uint64_t)local_apic[LocalAPICId] >> 24;
-    IoAPIC.IoEOI = (uint32_t*)easy_phy2linear(IO_EOI_REGISTER);
-    uint64_t chip_configuation = (uint64_t)easy_phy2linear(read_pcie(MAKE_PCIE_ADDR(0, 31, 0, 0xf0)) & 0xfffffc000);
+    io_apic.register_select = (uint32_t *)easy_phy2linear(IO_REGISTER_SELECT);
+    io_apic.data = (uint32_t *)easy_phy2linear(IO_WINDOW);
+    io_apic.bsp_apic_id = (uint64_t)local_apic[LocalAPICId] >> 24;
+    io_apic.io_eoi = (uint32_t *)easy_phy2linear(IO_EOI_REGISTER);
+    uint64_t chip_configuation =
+        (uint64_t)easy_phy2linear(read_pcie(MAKE_PCIE_ADDR(0, 31, 0, 0xf0)) & 0xfffffc000);
     /* OIC寄存器开启IO APIC */
-    *((uint32_t*)(chip_configuation + 0x31fe)) = 1 << 8;
-    IoAPIC.RTENumber = ((read_io_apic(IO_APIC_VERSION) >> 16) & 0xff) + 1;
-    if (IoAPIC.RTENumber < 3 || IoAPIC.RTENumber > IO_APIC_MAX_RTE_COUNT) {
-        wb_printf("[ PANIC ] invalid IO APIC RTE count: %lu\n", IoAPIC.RTENumber);
+    *((uint32_t *)(chip_configuation + 0x31fe)) = 1 << 8;
+    io_apic.rte_count = ((read_io_apic(IO_APIC_VERSION) >> 16) & 0xff) + 1;
+    if (io_apic.rte_count < 3 || io_apic.rte_count > IO_APIC_MAX_RTE_COUNT) {
+        wb_printf("[ PANIC ] invalid IO APIC RTE count: %lu\n", io_apic.rte_count);
         halt();
     }
     for (unsigned i = 0; i < IRQ_HANDLER_COUNT; i++)
         intr_handler[i] = (uint64_t)default_intr_soft;
-    for (uint64_t i = 0; i < IoAPIC.RTENumber; i++) {
-        write_io_apic(IO_APIC_REDIRECTION_TABLE_HIGH(i), IoAPIC.BspApicId << 24);
+    for (uint64_t i = 0; i < io_apic.rte_count; i++) {
+        write_io_apic(IO_APIC_REDIRECTION_TABLE_HIGH(i), io_apic.bsp_apic_id << 24);
         // Only the first 24 IRQs have IDT stubs; mask every other RTE as well.
-        write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(i), LVT_MASKED |
-            (i < IO_APIC_IRQ_COUNT ? 0x20 + i : 0x20));
+        write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(i),
+                      LVT_MASKED | (i < IO_APIC_IRQ_COUNT ? 0x20 + i : 0x20));
     }
     /* 对时钟的初始化，直接通过ioapic进行广播 */
-    write_io_apic(IO_APIC_REDIRECTION_TABLE_HIGH(2),0xff000000);
-    write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(2),LVT_MASKED | 0x22);
+    write_io_apic(IO_APIC_REDIRECTION_TABLE_HIGH(2), 0xff000000);
+    write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(2), LVT_MASKED | 0x22);
 }
 
 /// @brief 设置中断处理程序
@@ -125,15 +124,14 @@ void init_apic_bsp(void)
 /// @param addr 处理程序地址
 void set_handler(uint64_t irq, uint64_t addr)
 {
-    if (irq < IO_APIC_IRQ_COUNT && irq < IoAPIC.RTENumber){
-        intr_handler[irq] = addr;   
+    if (irq < IO_APIC_IRQ_COUNT && irq < io_apic.rte_count) {
+        intr_handler[irq] = addr;
     }
 }
 
 int set_msi_handler(uint8_t vector, uint64_t addr)
 {
-    if (vector < MSI_VECTOR_FIRST ||
-        vector >= MSI_VECTOR_FIRST + MSI_VECTOR_COUNT || !addr)
+    if (vector < MSI_VECTOR_FIRST || vector >= MSI_VECTOR_FIRST + MSI_VECTOR_COUNT || !addr)
         return -1;
     intr_handler[vector - IRQ_VECTOR_BASE] = addr;
     return 0;
@@ -143,18 +141,20 @@ int set_msi_handler(uint8_t vector, uint64_t addr)
 /// @param irq 中断号
 void disable_irq(uint16_t irq)
 {
-    if (irq >= IO_APIC_IRQ_COUNT || irq >= IoAPIC.RTENumber)
+    if (irq >= IO_APIC_IRQ_COUNT || irq >= io_apic.rte_count)
         return;
-    write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq), (read_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq)) | (LVT_MASKED)));
+    write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq),
+                  (read_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq)) | (LVT_MASKED)));
 }
 
 /// @brief 允许某中断
 /// @param irq
 void enable_irq(uint16_t irq)
 {
-    if (irq >= IO_APIC_IRQ_COUNT || irq >= IoAPIC.RTENumber)
+    if (irq >= IO_APIC_IRQ_COUNT || irq >= io_apic.rte_count)
         return;
-    write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq), (read_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq)) & (~((uint64_t)LVT_MASKED))));
+    write_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq),
+                  (read_io_apic(IO_APIC_REDIRECTION_TABLE_LOW(irq)) & (~((uint64_t)LVT_MASKED))));
 }
 
 void set_EOI(void)
@@ -172,21 +172,19 @@ int apic_send_resched_ipi(uint32_t target_cpu)
     while ((apic[ICRbit31to0] & (1U << 12)) && tries--)
         __asm__ volatile("pause");
     if (apic[ICRbit31to0] & (1U << 12)) {
-        __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_failed,
-                           1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_failed, 1,
+                           __ATOMIC_RELAXED);
         return -1;
     }
     apic[ICRbit63to32] = cpus->physic_apic_id[target_cpu] << 24;
     apic[ICRbit31to0] = RESCHED_IPI_VECTOR;
-    __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_sent,
-                       1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_sent, 1, __ATOMIC_RELAXED);
     return 0;
 }
 
 void apic_resched_ipi(void)
 {
-    __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_received,
-                       1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&cpus->items[get_logic_cpu_id()].resched_ipi_received, 1, __ATOMIC_RELAXED);
     set_EOI();
 }
 
@@ -199,17 +197,17 @@ static void default_intr_soft(void)
 static inline void write_io_apic(uint64_t Register, uint64_t Data)
 {
     __asm__ __volatile__("mfence;" ::: "memory");
-    *IoAPIC.RegisterSelect = (uint32_t)Register;
+    *io_apic.register_select = (uint32_t)Register;
     __asm__ __volatile__("mfence" ::: "memory");
-    *IoAPIC.Data = (uint32_t)Data;
+    *io_apic.data = (uint32_t)Data;
 }
 
 static inline uint64_t read_io_apic(uint64_t Register)
 {
     __asm__ __volatile__("mfence" ::: "memory");
-    *IoAPIC.RegisterSelect = (uint32_t)Register;
+    *io_apic.register_select = (uint32_t)Register;
     __asm__ __volatile__("mfence" ::: "memory");
-    return *IoAPIC.Data;
+    return *io_apic.data;
 }
 
 uint32_t get_apic_id()
@@ -234,16 +232,16 @@ static void broadcast_ipi_init(void)
 {
     volatile uint32_t *local_apic = current_local_apic();
     local_apic[ICRbit63to32] = 0;
-    local_apic[ICRbit31to0] = APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_INIT |
-                             APIC_ICR_LEVEL_ASSERT | APIC_ICR_TRIGGER_LEVEL;
+    local_apic[ICRbit31to0] =
+        APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_INIT | APIC_ICR_LEVEL_ASSERT | APIC_ICR_TRIGGER_LEVEL;
     lapic_wait_icr();
 }
 
-static void broadcast_ipi_init_deassert(void){
+static void broadcast_ipi_init_deassert(void)
+{
     volatile uint32_t *local_apic = current_local_apic();
     local_apic[ICRbit63to32] = 0;
-    local_apic[ICRbit31to0] = APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_INIT |
-                             APIC_ICR_TRIGGER_LEVEL;
+    local_apic[ICRbit31to0] = APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_INIT | APIC_ICR_TRIGGER_LEVEL;
     lapic_wait_icr();
 }
 
@@ -251,9 +249,8 @@ static void broadcast_ipi_startup(void)
 {
     volatile uint32_t *local_apic = current_local_apic();
     local_apic[ICRbit63to32] = 0;
-    local_apic[ICRbit31to0] = APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_STARTUP |
-                             APIC_ICR_LEVEL_ASSERT |
-                             (PHYSIC_ADDR_AP_CODE_DATA >> 12);
+    local_apic[ICRbit31to0] = APIC_ICR_ALL_EXCEPT_SELF | APIC_ICR_STARTUP | APIC_ICR_LEVEL_ASSERT |
+                              (PHYSIC_ADDR_AP_CODE_DATA >> 12);
 }
 
 extern uint8_t ap_code_data_start[];
@@ -265,7 +262,8 @@ extern uint64_t *vir_ptable4;
 
 #include "lib/timer.h"
 
-void init_ap(void){
+void init_ap(void)
+{
     __atomic_store_n(&ap_ready_num, 0, __ATOMIC_RELAXED);
 
     /* Each AP needs its own bootstrap stack: APs enter in parallel and use
@@ -284,7 +282,7 @@ void init_ap(void){
     }
     __asm__ __volatile__("mfence" ::: "memory");
 
-    memcpy(easy_phy2linear(PHYSIC_ADDR_AP_CODE_DATA),ap_code_data_start,512);
+    memcpy(easy_phy2linear(PHYSIC_ADDR_AP_CODE_DATA), ap_code_data_start, 512);
     /* INIT assert/deassert must retain delivery mode INIT; the former
      * deassert value selected NMI, which left EFI-started APs parked. */
     broadcast_ipi_init();
@@ -294,8 +292,7 @@ void init_ap(void){
     broadcast_ipi_startup();
     hpet_udelay(200);
     broadcast_ipi_startup();
-    while (cpus->total_num >
-           __atomic_load_n(&ap_ready_num, __ATOMIC_ACQUIRE) + 1)
+    while (cpus->total_num > __atomic_load_n(&ap_ready_num, __ATOMIC_ACQUIRE) + 1)
         __asm__ __volatile__("pause");
     for (uint32_t i = 1; i < cpus->total_num; i++) {
         CPU_ITEM *cpu = &cpus->items[i];
@@ -307,5 +304,7 @@ void init_ap(void){
     wb_printf("[BspCore] All AP start up finished!\n");
     vir_ptable4[0] = 0;
     uint64_t tmp;
-    __asm__ __volatile__("movq %%cr3, %0\n\t""movq %0, %%cr3": "=r" (tmp):: "memory");
+    __asm__ __volatile__("movq %%cr3, %0\n\t"
+                         "movq %0, %%cr3"
+                         : "=r"(tmp)::"memory");
 }

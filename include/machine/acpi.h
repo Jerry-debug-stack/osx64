@@ -17,12 +17,12 @@ struct acpi_sdt_header {
     uint32_t creator_revision;
 } __attribute__((packed));
 
+_Static_assert(sizeof(struct acpi_sdt_header) == 36, "ACPI SDT header layout");
+
 /* Tables returned here have a checked checksum and fit in the direct map. */
-const struct acpi_sdt_header *acpi_table_at(uint64_t physical,
-                                             size_t minimum_length);
-const struct acpi_sdt_header *acpi_find_table(const char signature[4],
-                                               size_t minimum_length,
-                                               uint32_t index);
+const struct acpi_sdt_header *acpi_table_at(uint64_t physical, size_t minimum_length);
+const struct acpi_sdt_header *acpi_find_table(const char signature[4], size_t minimum_length,
+                                              uint32_t index);
 /* Multiboot2 may supply RSDP directly when EFI has no BIOS scan area. */
 bool acpi_set_boot_rsdp(const void *data, size_t length);
 void acpi_power_init(void);

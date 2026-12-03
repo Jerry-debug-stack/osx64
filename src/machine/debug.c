@@ -20,10 +20,10 @@
 #include "lib/string.h"
 #include "view/view.h"
 
-#define COM2_BASE       0x2f8
-#define COM2_LSR        (COM2_BASE + 5)
-#define COM2_LSR_RX     0x01
-#define COM2_LSR_TX     0x20
+#define COM2_BASE 0x2f8
+#define COM2_LSR (COM2_BASE + 5)
+#define COM2_LSR_RX 0x01
+#define COM2_LSR_TX 0x20
 
 typedef struct debug_snapshot_task {
     int pid;
@@ -145,13 +145,20 @@ static void put_hex(uint64_t value)
 static const char *state_name(uint32_t state)
 {
     switch (state) {
-    case TASK_STATE_RUNNING: return "RUN";
-    case TASK_STATE_READY: return "READY";
-    case TASK_STATE_SLEEP_INTERRUPTABLE: return "SLEEP_INT";
-    case TASK_STATE_SLEEP_NOT_INTR_ABLE: return "SLEEP";
-    case TASK_ZOMBIE: return "ZOMBIE";
-    case TASK_EXITING: return "EXITING";
-    default: return "?";
+        case TASK_STATE_RUNNING:
+            return "RUN";
+        case TASK_STATE_READY:
+            return "READY";
+        case TASK_STATE_SLEEP_INTERRUPTABLE:
+            return "SLEEP_INT";
+        case TASK_STATE_SLEEP_NOT_INTR_ABLE:
+            return "SLEEP";
+        case TASK_ZOMBIE:
+            return "ZOMBIE";
+        case TASK_EXITING:
+            return "EXITING";
+        default:
+            return "?";
     }
 }
 
@@ -180,7 +187,8 @@ static void dump_tasks(void)
         return;
     }
     list_head_t *pos;
-    list_for_each(pos, &task_manager.all_list.list) {
+    list_for_each(pos, &task_manager.all_list.list)
+    {
         if (st->task_count >= DEBUG_MAX_TASKS)
             break;
         pcb_t *task = container_of(pos, pcb_t, all_list);
@@ -332,7 +340,8 @@ static void dump_timers(void)
             continue;
         }
         list_head_t *pos;
-        list_for_each(pos, &cpu->timer_list.list) {
+        list_for_each(pos, &cpu->timer_list.list)
+        {
             if (st->timer_count >= DEBUG_MAX_TIMERS)
                 break;
             timer_t *timer = container_of(pos, timer_t, list_item);
@@ -386,7 +395,8 @@ static void dump_ready(void)
         uintptr_t last = (uintptr_t)head->prev;
         uint32_t ready = cpu->total_ready_num;
         list_head_t *pos;
-        list_for_each(pos, head) {
+        list_for_each(pos, head)
+        {
             if (count >= 12) {
                 truncated = true;
                 break;
@@ -413,7 +423,8 @@ static void dump_ready(void)
             com2_putc('/');
             com2_puts(state_name(tasks[n].state));
         }
-        if (truncated) com2_puts("...");
+        if (truncated)
+            com2_puts("...");
         com2_puts("\r\n");
     }
 }
@@ -437,7 +448,8 @@ static void dump_where(int pid)
     }
     pcb_t *found = NULL;
     list_head_t *pos;
-    list_for_each(pos, &task_manager.all_list.list) {
+    list_for_each(pos, &task_manager.all_list.list)
+    {
         pcb_t *task = container_of(pos, pcb_t, all_list);
         if (task->pid == pid) {
             found = task;
@@ -534,8 +546,7 @@ static void debug_loop(void)
                     st->line_len--;
                     com2_puts("\b \b");
                 }
-            } else if (ch >= 32 && ch < 127 &&
-                       st->line_len + 1 < sizeof(st->line)) {
+            } else if (ch >= 32 && ch < 127 && st->line_len + 1 < sizeof(st->line)) {
                 st->line[st->line_len++] = (char)ch;
                 com2_putc((char)ch);
             }
@@ -552,8 +563,7 @@ void debug_core_init(void)
         return;
     }
     if (debug_cpu_id == 0 || debug_cpu_id >= cpus->total_num) {
-        wb_printf("[DEBUG ] debug.core=%u unavailable; debug core disabled\n",
-                  debug_cpu_id);
+        wb_printf("[DEBUG ] debug.core=%u unavailable; debug core disabled\n", debug_cpu_id);
         debug_core_enabled = false;
         return;
     }

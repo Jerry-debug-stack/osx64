@@ -89,7 +89,7 @@ void uart_init(void)
 
 bool uart_start_rx_irq(void (*notify)(void))
 {
-    if (!uart_ready || IoAPIC.RTENumber <= 4)
+    if (!uart_ready || io_apic.rte_count <= 4)
         return false;
     uart_rx_notify = notify;
     set_handler(4, (uint64_t)uart_rx_irq);

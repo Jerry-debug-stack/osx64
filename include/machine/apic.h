@@ -224,12 +224,12 @@ uint32_t irq_cpu_for_device(enum irq_device_role role);
 
 typedef struct IoAPIC {
     /* MMIO registers require full-width accesses even when only one field is used. */
-    volatile uint32_t* RegisterSelect;
-    volatile uint32_t* Data;
-    volatile uint32_t* IoEOI;
-    uint64_t RTENumber;
-    uint64_t BspApicId;
+    volatile uint32_t *register_select;
+    volatile uint32_t *data;
+    volatile uint32_t *io_eoi;
+    uint64_t rte_count;
+    uint64_t bsp_apic_id;
 } IO_APIC;
-extern IO_APIC IoAPIC;
+extern IO_APIC io_apic;
 
 #endif

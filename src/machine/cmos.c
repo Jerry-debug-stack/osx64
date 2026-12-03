@@ -8,7 +8,8 @@
 #include "const.h"
 #include "view/view.h"
 
-static uint8_t cmos_read_register(uint8_t reg) {
+static uint8_t cmos_read_register(uint8_t reg)
+{
     io_outbyte(0x70, 0x80 | reg);
     io_delay();
     return io_inbyte(0x71);
@@ -25,16 +26,19 @@ static uint8_t cmos_century_register(void)
 {
     /* ACPI century lives in CMOS bank 0, outside the RTC register block. */
     const struct acpi_sdt_header *fadt = acpi_find_table("FACP", 109, 0);
-    if (!fadt) return 0;
+    if (!fadt)
+        return 0;
     uint8_t index = ((const uint8_t *)fadt)[108];
     return index >= 0x0e && index < 0x80 ? index : 0;
 }
 
-static inline int get_update_in_progress_flag(void) {
-    return cmos_read_register(0x0A) & 0x80;   // 返回位7（UIP）
+static inline int get_update_in_progress_flag(void)
+{
+    return cmos_read_register(0x0A) & 0x80; // 返回位7（UIP）
 }
 
-static uint8_t bcd_to_binary(uint8_t bcd) {
+static uint8_t bcd_to_binary(uint8_t bcd)
+{
     return (bcd & 0x0F) + ((bcd >> 4) * 10);
 }
 
@@ -58,15 +62,16 @@ static spinlock_t cmos_lock;
 /* Realtime = HPET monotonic time + this signed nanosecond offset. */
 atomic_64_t wall_clock_offset_ns;
 
-static void cmos_decode_rtc(rtc_time_t *time, uint8_t second, uint8_t minute,
-                            uint8_t hour, uint8_t day, uint8_t month,
-                            uint8_t year, uint8_t weekday, uint8_t registerB) {
+static void cmos_decode_rtc(rtc_time_t *time, uint8_t second, uint8_t minute, uint8_t hour,
+                            uint8_t day, uint8_t month, uint8_t year, uint8_t weekday,
+                            uint8_t registerB)
+{
     if (!(registerB & 0x04)) {
-        second  = bcd_to_binary(second);
-        minute  = bcd_to_binary(minute);
-        day     = bcd_to_binary(day);
-        month   = bcd_to_binary(month);
-        year    = bcd_to_binary(year);
+        second = bcd_to_binary(second);
+        minute = bcd_to_binary(minute);
+        day = bcd_to_binary(day);
+        month = bcd_to_binary(month);
+        year = bcd_to_binary(year);
         weekday = bcd_to_binary(weekday);
         uint8_t pm = hour & 0x80;
         hour = bcd_to_binary(hour & 0x7f) | pm;
@@ -83,12 +88,12 @@ static void cmos_decode_rtc(rtc_time_t *time, uint8_t second, uint8_t minute,
         hour &= 0x7f;
     }
 
-    time->second  = second;
-    time->minute  = minute;
-    time->hour    = hour;
-    time->day     = day;
-    time->month   = month;
-    time->year    = 2000U + year;
+    time->second = second;
+    time->minute = minute;
+    time->hour = hour;
+    time->day = day;
+    time->month = month;
+    time->year = 2000U + year;
     time->weekday = weekday;
 }
 
@@ -99,69 +104,70 @@ static int cmos_wait_ready(void)
 {
     /* A stuck UIP must not hold interrupts disabled indefinitely. */
     for (unsigned int i = 0; i < 10000; i++)
-        if (!get_update_in_progress_flag()) return 0;
+        if (!get_update_in_progress_flag())
+            return 0;
     return -1;
 }
 
-static int cmos_read_rtc(rtc_time_t *time) {
+static int cmos_read_rtc(rtc_time_t *time)
+{
     uint8_t second, minute, hour, day, month, year, weekday;
     uint8_t last_second, last_minute, last_hour, last_day, last_month, last_year;
     uint8_t registerB;
 
-    if (cmos_wait_ready()) return -1;
-    second   = cmos_read_register(0x00);
-    minute   = cmos_read_register(0x02);
-    hour     = cmos_read_register(0x04);
-    day      = cmos_read_register(0x07);
-    month    = cmos_read_register(0x08);
-    year     = cmos_read_register(0x09);
-    weekday  = cmos_read_register(0x06);
+    if (cmos_wait_ready())
+        return -1;
+    second = cmos_read_register(0x00);
+    minute = cmos_read_register(0x02);
+    hour = cmos_read_register(0x04);
+    day = cmos_read_register(0x07);
+    month = cmos_read_register(0x08);
+    year = cmos_read_register(0x09);
+    weekday = cmos_read_register(0x06);
 
     for (unsigned int attempt = 0; attempt < 8; attempt++) {
-        last_second   = second;
-        last_minute   = minute;
-        last_hour     = hour;
-        last_day      = day;
-        last_month    = month;
-        last_year     = year;
+        last_second = second;
+        last_minute = minute;
+        last_hour = hour;
+        last_day = day;
+        last_month = month;
+        last_year = year;
 
-        if (cmos_wait_ready()) return -1;
-        second   = cmos_read_register(0x00);
-        minute   = cmos_read_register(0x02);
-        hour     = cmos_read_register(0x04);
-        day      = cmos_read_register(0x07);
-        month    = cmos_read_register(0x08);
-        year     = cmos_read_register(0x09);
-        weekday  = cmos_read_register(0x06);
-        if (last_second == second && last_minute == minute &&
-            last_hour == hour && last_day == day &&
-            last_month == month && last_year == year)
+        if (cmos_wait_ready())
+            return -1;
+        second = cmos_read_register(0x00);
+        minute = cmos_read_register(0x02);
+        hour = cmos_read_register(0x04);
+        day = cmos_read_register(0x07);
+        month = cmos_read_register(0x08);
+        year = cmos_read_register(0x09);
+        weekday = cmos_read_register(0x06);
+        if (last_second == second && last_minute == minute && last_hour == hour &&
+            last_day == day && last_month == month && last_year == year)
             break;
-        if (attempt == 7) return -1;
+        if (attempt == 7)
+            return -1;
     }
     registerB = cmos_read_register(0x0B);
 
-    cmos_decode_rtc(time, second, minute, hour, day, month, year, weekday,
-                    registerB);
-    if (time->year < 2000 || time->year > 2099 ||
-        time->month < 1 || time->month > 12 ||
-        time->day < 1 || time->day > month_days[time->month - 1] +
-                      (time->month == 2 && is_leap_year(time->year)) ||
+    cmos_decode_rtc(time, second, minute, hour, day, month, year, weekday, registerB);
+    if (time->year < 2000 || time->year > 2099 || time->month < 1 || time->month > 12 ||
+        time->day < 1 ||
+        time->day > month_days[time->month - 1] + (time->month == 2 && is_leap_year(time->year)) ||
         time->hour > 23 || time->minute > 59 || time->second > 59)
         return -1;
     return 0;
 }
 
-static int is_leap_year(uint16_t year) {
+static int is_leap_year(uint16_t year)
+{
     return (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
 }
 
-static const uint8_t month_days[12] = {
-    31, 28, 31, 30, 31, 30,
-    31, 31, 30, 31, 30, 31
-};
+static const uint8_t month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 
-static uint64_t rtc_time_to_timestamp(const rtc_time_t *tm) {
+static uint64_t rtc_time_to_timestamp(const rtc_time_t *tm)
+{
     uint64_t days = 0;
     uint16_t year;
     uint8_t month;
@@ -193,9 +199,9 @@ static int rtc_timestamp_to_time(uint64_t seconds, rtc_time_t *tm)
         days -= is_leap_year(year++) ? 366 : 365;
     uint8_t month = 1;
     while (month <= 12) {
-        uint8_t length = month_days[month - 1] +
-                         (month == 2 && is_leap_year(year));
-        if (days < length) break;
+        uint8_t length = month_days[month - 1] + (month == 2 && is_leap_year(year));
+        if (days < length)
+            break;
         days -= length;
         month++;
     }
@@ -212,22 +218,28 @@ static int rtc_timestamp_to_time(uint64_t seconds, rtc_time_t *tm)
 int cmos_write_epoch_seconds(uint64_t seconds)
 {
     rtc_time_t tm;
-    if (rtc_timestamp_to_time(seconds, &tm)) return -2;
+    if (rtc_timestamp_to_time(seconds, &tm))
+        return -2;
     uint8_t century_index = cmos_century_register();
     uint8_t intr = io_cli();
     spin_lock_preempt(&cmos_lock);
-    if (cmos_wait_ready()) goto fail;
+    if (cmos_wait_ready())
+        goto fail;
     uint8_t control = cmos_read_register(0x0b);
-    if (control & 0x80) goto fail;
+    if (control & 0x80)
+        goto fail;
     uint8_t sec = tm.second, min = tm.minute, hour = tm.hour;
     uint8_t day = tm.day, month = tm.month, year = tm.year % 100;
     uint8_t century = tm.year / 100;
     if (!(control & 0x02)) {
         bool afternoon = hour >= 12;
         hour %= 12;
-        if (!hour) hour = 12;
-        if (!(control & 0x04)) hour = binary_to_bcd(hour);
-        if (afternoon) hour |= 0x80;
+        if (!hour)
+            hour = 12;
+        if (!(control & 0x04))
+            hour = binary_to_bcd(hour);
+        if (afternoon)
+            hour |= 0x80;
     } else if (!(control & 0x04)) {
         hour = binary_to_bcd(hour);
     }
@@ -248,13 +260,15 @@ int cmos_write_epoch_seconds(uint64_t seconds)
     cmos_write_register(0x04, hour);
     cmos_write_register(0x02, min);
     cmos_write_register(0x00, sec);
-    if (century_index) cmos_write_register(century_index, century);
+    if (century_index)
+        cmos_write_register(century_index, century);
     cmos_write_register(0x0b, control);
     rtc_time_t observed;
     int result = cmos_read_rtc(&observed);
     spin_unlock_preempt(&cmos_lock);
     io_set_intr(intr);
-    if (result) return -1;
+    if (result)
+        return -1;
     uint64_t actual = rtc_time_to_timestamp(&observed);
     return actual >= seconds && actual - seconds <= 2 ? 0 : -1;
 fail:
@@ -265,18 +279,21 @@ fail:
 
 int cmos_read_epoch_seconds(uint64_t *seconds)
 {
-    if (!seconds) return -1;
+    if (!seconds)
+        return -1;
     rtc_time_t snapshot;
     uint8_t intr = io_cli();
     spin_lock_preempt(&cmos_lock);
     int result = cmos_read_rtc(&snapshot);
     spin_unlock_preempt(&cmos_lock);
     io_set_intr(intr);
-    if (!result) *seconds = rtc_time_to_timestamp(&snapshot);
+    if (!result)
+        *seconds = rtc_time_to_timestamp(&snapshot);
     return result;
 }
 
-void real_time_init(void){
+void real_time_init(void)
+{
     /* Keep BSP timer ticks out until the RTC baseline is published. */
     uint8_t intr = io_cli();
     spin_lock_init(&cmos_lock);
@@ -287,7 +304,6 @@ void real_time_init(void){
     }
     uint64_t epoch_ns = seconds * 1000000000ULL;
     uint64_t mono_ns = hpet_time_ns();
-    atomic_64_set(&wall_clock_offset_ns,
-                  (uint64_t)((int64_t)(epoch_ns - mono_ns)));
+    atomic_64_set(&wall_clock_offset_ns, (uint64_t)((int64_t)(epoch_ns - mono_ns)));
     io_set_intr(intr);
 }

@@ -4,7 +4,7 @@
 本表按源码声明自动清点并逐批人工复核。`固定布局` 表示声明带 `packed`；`设备相关`、`用户接口` 仍须逐项确认真实布局约束。
 行号是清点时的定位辅助，字段整理后可变化；以路径和结构体名为准。每批同时整理对应模块代码风格。
 
-当前共 310 处声明；任务、每 CPU 状态、内存、文件系统、AHCI、USB 和网络栈已逐批复核。其余按模块逐步处理；
+当前共 309 处声明；任务、每 CPU 状态、内存、文件系统、AHCI、USB 和网络栈已逐批复核。其余按模块逐步处理；
 “已审：保留布局”表示确认字段顺序不应随风格整改而变化，不代表这些结构体没有其他语义问题。
 
 | 位置 | 结构体 | 初步分类 | 进度 |
@@ -47,10 +47,10 @@
 | `include/lib/atomic.h:6` | `atomic_t` | 内部结构 | 待审 |
 | `include/lib/atomic.h:104` | `atomic_64_t` | 内部结构 | 待审 |
 | `include/lib/bitmap.h:7` | `bitmap_t` | 内部结构 | 待审 |
-| `include/lib/elf.h:9` | `elf64_header` | 固定布局 | 待审 |
-| `include/lib/elf.h:49` | `elf64_section_header` | 固定布局 | 待审 |
-| `include/lib/elf.h:125` | `elf64_part_header` | 固定布局 | 待审 |
-| `include/lib/elf.h:136` | `elf_image` | 内部结构 | 待审 |
+| `include/lib/elf.h:9` | `elf64_header` | 固定布局 | 已审：保留布局 |
+| `include/lib/elf.h:49` | `elf64_section_header` | 固定布局 | 已审：保留布局 |
+| `include/lib/elf.h:125` | `elf64_part_header` | 固定布局 | 已审：保留布局 |
+| `include/lib/elf.h:136` | `elf_image` | 内部结构 | 已整理 |
 | `include/lib/irq_event.h:9` | `irq_event` | 内部结构 | 待审 |
 | `include/lib/my_list.h:7` | `list_head` | 内部结构 | 待审 |
 | `include/lib/safelist.h:11` | `spinlock_t` | 内部结构 | 待审 |
@@ -61,8 +61,8 @@
 | `include/lib/safelist.h:65` | `rw_list_head` | 内部结构 | 待审 |
 | `include/lib/timer_types.h:16` | `timer` | 内部结构 | 已审：保留布局 |
 | `include/lib/wait_queue.h:6` | `wait_queue` | 内部结构 | 已审：保留布局 |
-| `include/machine/acpi.h:8` | `acpi_sdt_header` | 固定布局 | 待审 |
-| `include/machine/apic.h:225` | `IoAPIC` | 设备相关 | 待审 |
+| `include/machine/acpi.h:8` | `acpi_sdt_header` | 固定布局 | 已审：保留布局 |
+| `include/machine/apic.h:225` | `IoAPIC` | 设备相关 | 已整理 |
 | `include/machine/cpu.h:14` | `CPU_ITEM` | GS 偏移约束 | 已整理 |
 | `include/machine/cpu.h:72` | `GLOBAL_CPU` | 每 CPU 内部结构 | 已审：保留布局 |
 | `include/machine/disk/ahci.h:17` | `fis_reg_h2d_t` | 固定布局 | 已审：保留布局 |
@@ -132,20 +132,19 @@
 | `include/mm/slab.h:27` | `SlabInfo` | 内部结构 | 已整理 |
 | `include/mm/slab.h:33` | `SlabMiddle` | 内部结构 | 已整理 |
 | `include/mm/tlb_transaction.h:9` | `tlb_invalidation` | 内部结构 | 已审：保留布局 |
-| `include/multiboot.h:6` | `MultibootInfo` | 固定布局 | 待审 |
-| `include/multiboot.h:17` | `elf_sec` | 内部结构 | 待审 |
-| `include/multiboot.h:53` | `framebuffer_palette` | 内部结构 | 待审 |
-| `include/multiboot.h:57` | `framebuffer_color_info` | 内部结构 | 待审 |
-| `include/multiboot.h:88` | `MultibootMmapEntry` | 固定布局 | 待审 |
-| `include/multiboot.h:102` | `MultibootModList` | 固定布局 | 待审 |
+| `include/multiboot.h:6` | `MultibootInfo` | 固定布局 | 已审：保留布局 |
+| `include/multiboot.h:17` | `elf_sec` | 内部结构 | 已整理 |
+| `include/multiboot.h:53` | `framebuffer_palette` | 内部结构 | 已整理 |
+| `include/multiboot.h:57` | `framebuffer_color_info` | 内部结构 | 已整理 |
+| `include/multiboot.h:88` | `MultibootMmapEntry` | 固定布局 | 已审：保留布局 |
+| `include/multiboot.h:102` | `MultibootModList` | 固定布局 | 已审：保留布局 |
 | `include/net/ipv4_frag.h:7` | `ipv4_reassembled` | 内部结构 | 已整理 |
 | `include/net/net.h:13` | `net_device` | 内部结构 | 已整理 |
 | `include/os_timer.h:20` | `posix_timer` | 内部结构 | 已审：保留布局 |
 | `include/os_timer.h:35` | `os_timespec` | 用户 ABI | 已审：保留布局 |
 | `include/os_timer.h:40` | `os_itimerspec` | 用户 ABI | 已审：保留布局 |
 | `include/os_timer.h:45` | `os_itimerval` | 用户 ABI | 已审：保留布局 |
-| `include/protect.h:6` | `CPUCore` | 内部结构 | 待审 |
-| `include/protect.h:38` | `tss` | 固定布局 | 待审 |
+| `include/protect.h:38` | `tss` | 固定布局 | 已审：保留布局 |
 | `include/task.h:23` | `task_manager` | 内部结构 | 已整理 |
 | `include/task.h:31` | `registers` | 汇编布局 | 已审：保留布局 |
 | `include/task.h:59` | `exception_frame` | 汇编布局 | 已审：保留布局 |
@@ -170,11 +169,11 @@
 | `include/uterminal.h:47` | `tty_size` | 内部结构 | 已审：保留布局 |
 | `include/uwidth.h:8` | `os_width_range_t` | 内部结构 | 待审 |
 | `include/view/view.h:17` | `screen_t` | 内部结构 | 已整理 |
-| `src/boot_multiboot2.c:15` | `mb2_header` | 内部结构 | 待审 |
-| `src/boot_multiboot2.c:20` | `mb2_tag` | 内部结构 | 待审 |
-| `src/boot_multiboot2.c:25` | `mb2_mmap_entry` | 固定布局 | 待审 |
-| `src/boot_multiboot2.c:32` | `mb2_framebuffer` | 固定布局 | 待审 |
-| `src/boot_user_bundle.c:16` | `bundle_entry_t` | 内部结构 | 待审 |
+| `src/boot_multiboot2.c:15` | `mb2_header` | 内部结构 | 已整理 |
+| `src/boot_multiboot2.c:20` | `mb2_tag` | 内部结构 | 已整理 |
+| `src/boot_multiboot2.c:25` | `mb2_mmap_entry` | 固定布局 | 已审：保留布局 |
+| `src/boot_multiboot2.c:32` | `mb2_framebuffer` | 固定布局 | 已审：保留布局 |
+| `src/boot_user_bundle.c:16` | `bundle_entry_t` | 内部结构 | 已整理 |
 | `src/fs/block_cache.c:17` | `cache_entry` | 内部结构 | 已整理 |
 | `src/fs/block_cache.c:37` | `cache` | 内部结构 | 已审：保留布局 |
 | `src/fs/fat32.c:24` | `fat32_info_t` | 内部结构 | 已整理 |
@@ -196,17 +195,17 @@
 | `src/lib/klog.c:32` | `klog_reader_t` | 内部结构 | 待审 |
 | `src/lib/lock.c:97` | `wait_queue_entry` | 内部结构 | 待审 |
 | `src/lib/lock.c:178` | `rw_waiter` | 内部结构 | 待审 |
-| `src/machine/acpi_madt.c:16` | `rsdp_descriptor` | 固定布局 | 待审 |
-| `src/machine/acpi_madt.c:24` | `rsdp_descriptor_2` | 固定布局 | 待审 |
-| `src/machine/acpi_madt.c:32` | `acpi_hpet` | 固定布局 | 待审 |
-| `src/machine/acpi_madt.c:44` | `madt` | 固定布局 | 待审 |
-| `src/machine/acpi_madt.c:52` | `madt_local_apic` | 固定布局 | 待审 |
-| `src/machine/acpi_power.c:25` | `s5` | 设备相关 | 待审 |
-| `src/machine/cmos.c:47` | `rtc_time` | 设备相关 | 待审 |
-| `src/machine/debug.c:28` | `debug_snapshot_task` | 设备相关 | 待审 |
-| `src/machine/debug.c:43` | `debug_snapshot_timer` | 设备相关 | 待审 |
-| `src/machine/debug.c:51` | `debug_state` | 设备相关 | 待审 |
-| `src/machine/debug.c:372` | `anonymous@372` | 设备相关 | 待审 |
+| `src/machine/acpi_madt.c:16` | `rsdp_descriptor` | 固定布局 | 已审：保留布局 |
+| `src/machine/acpi_madt.c:24` | `rsdp_descriptor_2` | 固定布局 | 已审：保留布局 |
+| `src/machine/acpi_madt.c:32` | `acpi_hpet` | 固定布局 | 已审：保留布局 |
+| `src/machine/acpi_madt.c:44` | `madt` | 固定布局 | 已审：保留布局 |
+| `src/machine/acpi_madt.c:52` | `madt_local_apic` | 固定布局 | 已审：保留布局 |
+| `src/machine/acpi_power.c:25` | `s5` | 设备相关 | 已整理 |
+| `src/machine/cmos.c:47` | `rtc_time` | 设备相关 | 已整理 |
+| `src/machine/debug.c:28` | `debug_snapshot_task` | 设备相关 | 已整理 |
+| `src/machine/debug.c:43` | `debug_snapshot_timer` | 设备相关 | 已整理 |
+| `src/machine/debug.c:51` | `debug_state` | 设备相关 | 已整理 |
+| `src/machine/debug.c:372` | `anonymous@372` | 设备相关 | 已整理 |
 | `src/machine/e1000e.c:83` | `e1000_rx_desc` | 固定布局 | 已审：保留布局 |
 | `src/machine/e1000e.c:92` | `e1000_tx_desc` | 固定布局 | 已审：保留布局 |
 | `src/machine/e1000e.c:102` | `e1000e_device` | 设备相关 | 已整理 |

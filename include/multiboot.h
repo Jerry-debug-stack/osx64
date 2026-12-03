@@ -4,31 +4,31 @@
 #include <stdint.h>
 
 typedef struct MultibootInfo {
-    uint32_t flags; // 必需的标志位，指示哪些字段有效
-    uint32_t mem_lower; // 可用内存低端部分（KB），从0开始
-    uint32_t mem_upper; // 可用内存高端部分（KB），从1MB开始
+    uint32_t flags;       // 必需的标志位，指示哪些字段有效
+    uint32_t mem_lower;   // 可用内存低端部分（KB），从0开始
+    uint32_t mem_upper;   // 可用内存高端部分（KB），从1MB开始
     uint32_t boot_device; // 引导设备ID
-    uint32_t cmdline; // 内核命令行字符串地址
-    uint32_t mods_count; // 模块数量
-    uint32_t mods_addr; // 模块信息结构体数组地址
+    uint32_t cmdline;     // 内核命令行字符串地址
+    uint32_t mods_count;  // 模块数量
+    uint32_t mods_addr;   // 模块信息结构体数组地址
 
     // ELF段头信息
     union {
         struct {
-            uint32_t num; // 段头数量
-            uint32_t size; // 每个段头大小
-            uint32_t addr; // 段头表物理地址
+            uint32_t num;   // 段头数量
+            uint32_t size;  // 每个段头大小
+            uint32_t addr;  // 段头表物理地址
             uint32_t shndx; // 段名字符串表索引
         } elf_sec;
     } elf;
 
     uint32_t mmap_length; // 内存映射缓冲区长度
-    uint32_t mmap_addr; // 内存映射缓冲区物理地址
+    uint32_t mmap_addr;   // 内存映射缓冲区物理地址
 
     uint32_t drives_length; // 驱动器信息长度
-    uint32_t drives_addr; // 驱动器信息地址
+    uint32_t drives_addr;   // 驱动器信息地址
 
-    uint32_t config_table; // ROM配置表地址
+    uint32_t config_table;     // ROM配置表地址
     uint32_t boot_loader_name; // 引导加载程序名字符串地址
 
     uint32_t apm_table; // APM表地址
@@ -88,7 +88,7 @@ MULTIBOOT_INFO *multiboot2_legacy_info(uint32_t physical_address);
 typedef struct MultibootMmapEntry {
     uint32_t size; // 结构体大小（不包括这个字段）
     uint64_t addr; // 起始地址
-    uint64_t len; // 区域长度
+    uint64_t len;  // 区域长度
     uint32_t type; // 区域类型
 } __attribute__((packed)) MULTIBOOT_MMAP_ENTRY;
 
@@ -101,9 +101,13 @@ typedef struct MultibootMmapEntry {
 
 typedef struct MultibootModList {
     uint32_t mod_start; // 模块起始地址
-    uint32_t mod_end; // 模块结束地址
-    uint32_t cmdline; // 模块命令行字符串地址
-    uint32_t pad; // 填充（保留）
+    uint32_t mod_end;   // 模块结束地址
+    uint32_t cmdline;   // 模块命令行字符串地址
+    uint32_t pad;       // 填充（保留）
 } __attribute__((packed)) MULTIBOOT_MOD_LIST;
+
+_Static_assert(sizeof(MULTIBOOT_INFO) == 118, "Multiboot 1 info layout");
+_Static_assert(sizeof(MULTIBOOT_MMAP_ENTRY) == 24, "Multiboot memory map layout");
+_Static_assert(sizeof(MULTIBOOT_MOD_LIST) == 16, "Multiboot module layout");
 
 #endif
