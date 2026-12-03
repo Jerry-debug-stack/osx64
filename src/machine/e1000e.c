@@ -16,39 +16,39 @@ extern GLOBAL_CPU *cpus;
 /* 82579LM (PCH2) and QEMU's 82574L share these descriptor registers. */
 #define E1000_MMIO_BYTES 0x20000
 #define E1000_RING_COUNT 16
-#define REG_CTRL   0x0000
+#define REG_CTRL 0x0000
 #define REG_STATUS 0x0008
 #define REG_CTRL_EXT 0x0018
 #define REG_FEXTNVM3 0x003c
-#define REG_ICR    0x00c0
-#define REG_IMS    0x00d0
-#define REG_IMC    0x00d8
-#define REG_RCTL   0x0100
-#define REG_PBA    0x1000
+#define REG_ICR 0x00c0
+#define REG_IMS 0x00d0
+#define REG_IMC 0x00d8
+#define REG_RCTL 0x0100
+#define REG_PBA 0x1000
 #define REG_EXTCNF_CTRL 0x0f00
-#define REG_FWSM   0x5b54
+#define REG_FWSM 0x5b54
 #define REG_KABGTXD 0x3004
-#define REG_TCTL   0x0400
-#define REG_TIPG   0x0410
-#define REG_RDBAL  0x2800
-#define REG_RDBAH  0x2804
-#define REG_RDLEN  0x2808
-#define REG_RDH    0x2810
-#define REG_RDT    0x2818
-#define REG_TDBAL  0x3800
-#define REG_TDBAH  0x3804
-#define REG_TDLEN  0x3808
-#define REG_TDH    0x3810
-#define REG_TDT    0x3818
+#define REG_TCTL 0x0400
+#define REG_TIPG 0x0410
+#define REG_RDBAL 0x2800
+#define REG_RDBAH 0x2804
+#define REG_RDLEN 0x2808
+#define REG_RDH 0x2810
+#define REG_RDT 0x2818
+#define REG_TDBAL 0x3800
+#define REG_TDBAH 0x3804
+#define REG_TDLEN 0x3808
+#define REG_TDH 0x3810
+#define REG_TDT 0x3818
 #define REG_TXDCTL 0x3828
 #define REG_TXDCTL1 0x3928
-#define REG_TARC   0x3840
-#define REG_TARC1  0x3940
-#define REG_RAL0   0x5400
-#define REG_RAH0   0x5404
-#define CTRL_SLU   (1U << 6)
+#define REG_TARC 0x3840
+#define REG_TARC1 0x3940
+#define REG_RAL0 0x5400
+#define REG_RAH0 0x5404
+#define CTRL_SLU (1U << 6)
 #define CTRL_GIO_MASTER_DISABLE (1U << 2)
-#define CTRL_RST   (1U << 26)
+#define CTRL_RST (1U << 26)
 #define CTRL_PHY_RST (1U << 31)
 #define CTRL_EXT_RO_DIS (1U << 17)
 #define CTRL_EXT_PHYPDEN (1U << 20)
@@ -62,22 +62,22 @@ extern GLOBAL_CPU *cpus;
 #define FEXTNVM3_PHY_CFG_COUNTER_MASK 0x0c000000U
 #define FEXTNVM3_PHY_CFG_COUNTER_50MS 0x08000000U
 #define KABGTXD_BGSQLBIAS 0x00050000U
-#define RCTL_EN    (1U << 1)
-#define RCTL_BAM   (1U << 15)
+#define RCTL_EN (1U << 1)
+#define RCTL_BAM (1U << 15)
 #define RCTL_SECRC (1U << 26)
-#define TCTL_EN    (1U << 1)
-#define TCTL_PSP   (1U << 3)
-#define TCTL_RTLC  (1U << 24)
+#define TCTL_EN (1U << 1)
+#define TCTL_PSP (1U << 3)
+#define TCTL_RTLC (1U << 24)
 #define TCTL_CT_MASK (0xffU << 4)
 #define TCTL_COLD_MASK (0x3ffU << 12)
-#define TX_CMD_EOP  (1U << 0)
+#define TX_CMD_EOP (1U << 0)
 #define TX_CMD_IFCS (1U << 1)
-#define TX_CMD_RS   (1U << 3)
-#define DESC_DD    1U
-#define RX_EOP     2U
-#define ICR_LSC    (1U << 2)
-#define ICR_RXO    (1U << 6)
-#define ICR_RXT0   (1U << 7)
+#define TX_CMD_RS (1U << 3)
+#define DESC_DD 1U
+#define RX_EOP 2U
+#define ICR_LSC (1U << 2)
+#define ICR_RXO (1U << 6)
+#define ICR_RXT0 (1U << 7)
 #define E1000E_RX_IRQS (ICR_LSC | ICR_RXO | ICR_RXT0)
 
 typedef struct e1000_rx_desc {
@@ -99,9 +99,15 @@ typedef struct e1000_tx_desc {
     uint16_t special;
 } __attribute__((packed)) e1000_tx_desc_t;
 
+_Static_assert(sizeof(e1000_rx_desc_t) == 16, "e1000 receive descriptor layout");
+_Static_assert(sizeof(e1000_tx_desc_t) == 16, "e1000 transmit descriptor layout");
+
 typedef struct e1000e_device {
+    /* Device registry and PCI BAR mapping. */
     struct e1000e_device *next;
     volatile uint8_t *mmio;
+
+    /* DMA rings, packet pages and producer cursors. */
     uint64_t rx_ring_phy;
     uint64_t tx_ring_phy;
     volatile e1000_rx_desc_t *rx_ring;
@@ -110,6 +116,8 @@ typedef struct e1000e_device {
     uint64_t tx_pages[E1000_RING_COUNT];
     uint16_t rx_next;
     uint16_t tx_next;
+
+    /* Transmit serialization and network-layer identity. */
     spinlock_t tx_lock;
     net_device_t netdev;
 } e1000e_device_t;
@@ -121,8 +129,7 @@ static uint32_t reg_read(e1000e_device_t *dev, uint32_t offset);
 static void e1000e_irq(void)
 {
     CPU_ITEM *cpu = &cpus->items[get_logic_cpu_id()];
-    uint64_t count = __atomic_add_fetch(&cpu->irq_net_count, 1,
-                                         __ATOMIC_RELAXED);
+    uint64_t count = __atomic_add_fetch(&cpu->irq_net_count, 1, __ATOMIC_RELAXED);
     bool sample = (count & 63U) == 1;
     uint64_t started = sample ? hpet_counter_now() : 0;
     for (e1000e_device_t *dev = nics; dev; dev = dev->next) {
@@ -131,8 +138,7 @@ static void e1000e_irq(void)
     }
     if (sample) {
         uint64_t delta = hpet_elapsed_ticks(started, hpet_counter_now());
-        __atomic_fetch_add(&cpu->irq_net_sample_ticks, delta,
-                           __ATOMIC_RELAXED);
+        __atomic_fetch_add(&cpu->irq_net_sample_ticks, delta, __ATOMIC_RELAXED);
         __atomic_fetch_add(&cpu->irq_net_samples, 1, __ATOMIC_RELAXED);
     }
     set_EOI();
@@ -153,8 +159,7 @@ static void reg_write(e1000e_device_t *dev, uint32_t offset, uint32_t value)
  */
 static int reset_pch2(e1000e_device_t *dev)
 {
-    reg_write(dev, REG_CTRL,
-              reg_read(dev, REG_CTRL) | CTRL_GIO_MASTER_DISABLE);
+    reg_write(dev, REG_CTRL, reg_read(dev, REG_CTRL) | CTRL_GIO_MASTER_DISABLE);
     unsigned i;
     for (i = 0; i < 800; i++) {
         if (!(reg_read(dev, REG_STATUS) & STATUS_GIO_MASTER_ENABLE))
@@ -185,8 +190,7 @@ static int reset_pch2(e1000e_device_t *dev)
     int phy_reset = (fwsm & FWSM_RSPCIPHY) != 0;
     int non_managed = !(fwsm & FWSM_FW_VALID);
     if (phy_reset && non_managed)
-        reg_write(dev, REG_EXTCNF_CTRL,
-                  reg_read(dev, REG_EXTCNF_CTRL) | EXTCNF_GATE_PHY_CFG);
+        reg_write(dev, REG_EXTCNF_CTRL, reg_read(dev, REG_EXTCNF_CTRL) | EXTCNF_GATE_PHY_CFG);
 
     uint32_t ctrl = reg_read(dev, REG_CTRL);
     if (phy_reset)
@@ -197,8 +201,7 @@ static int reset_pch2(e1000e_device_t *dev)
 
     uint32_t fextnvm3 = reg_read(dev, REG_FEXTNVM3);
     fextnvm3 &= ~FEXTNVM3_PHY_CFG_COUNTER_MASK;
-    reg_write(dev, REG_FEXTNVM3,
-              fextnvm3 | FEXTNVM3_PHY_CFG_COUNTER_50MS);
+    reg_write(dev, REG_FEXTNVM3, fextnvm3 | FEXTNVM3_PHY_CFG_COUNTER_50MS);
 
     for (i = 0; i < 200; i++) {
         if (!(reg_read(dev, REG_CTRL) & CTRL_RST))
@@ -218,23 +221,20 @@ static int reset_pch2(e1000e_device_t *dev)
         if (i == 1500)
             wb_printf("[ E1000E] PHY configuration completion timed out\n");
         reg_write(dev, REG_STATUS,
-                  reg_read(dev, REG_STATUS) &
-                  ~(STATUS_LAN_INIT_DONE | STATUS_PHYRA));
+                  reg_read(dev, REG_STATUS) & ~(STATUS_LAN_INIT_DONE | STATUS_PHYRA));
         if (non_managed) {
             hpet_udelay(10000);
-            reg_write(dev, REG_EXTCNF_CTRL,
-                      reg_read(dev, REG_EXTCNF_CTRL) & ~EXTCNF_GATE_PHY_CFG);
+            reg_write(dev, REG_EXTCNF_CTRL, reg_read(dev, REG_EXTCNF_CTRL) & ~EXTCNF_GATE_PHY_CFG);
         }
     }
 
     reg_write(dev, REG_IMC, UINT32_MAX);
     (void)reg_read(dev, REG_ICR);
-    reg_write(dev, REG_KABGTXD,
-              reg_read(dev, REG_KABGTXD) | KABGTXD_BGSQLBIAS);
+    reg_write(dev, REG_KABGTXD, reg_read(dev, REG_KABGTXD) | KABGTXD_BGSQLBIAS);
     if (reg_read(dev, REG_CTRL) & CTRL_GIO_MASTER_DISABLE)
         return -1;
-    wb_printf("[ E1000E] PCH2 reset: FWSM=%#x PHY=%s config=%s\n",
-              fwsm, phy_reset ? "reset" : "firmware-owned",
+    wb_printf("[ E1000E] PCH2 reset: FWSM=%#x PHY=%s config=%s\n", fwsm,
+              phy_reset ? "reset" : "firmware-owned",
               phy_reset ? (i < 1500 ? "done" : "timeout") : "preserved");
     return 0;
 }
@@ -310,8 +310,7 @@ static int e1000e_send(void *context, const uint8_t *frame, size_t length)
 static int e1000e_link_up(void *context)
 {
     e1000e_device_t *dev = context;
-    return (reg_read(dev, REG_STATUS) & 2) != 0 &&
-           (reg_read(dev, REG_TCTL) & TCTL_EN) != 0;
+    return (reg_read(dev, REG_STATUS) & 2) != 0 && (reg_read(dev, REG_TCTL) & TCTL_EN) != 0;
 }
 
 static unsigned e1000e_poll(void *context)
@@ -338,8 +337,7 @@ static unsigned e1000e_poll(void *context)
         uint8_t status = desc->status;
         uint8_t errors = desc->errors;
         uint8_t *frame = easy_phy2linear(dev->rx_pages[dev->rx_next]);
-        if (!errors && (status & RX_EOP) && length >= 14 &&
-            length <= NET_ETH_FRAME_MAX) {
+        if (!errors && (status & RX_EOP) && length >= 14 && length <= NET_ETH_FRAME_MAX) {
             net_receive(&dev->netdev, frame, length);
         }
         desc->status = 0;
@@ -354,8 +352,7 @@ static unsigned e1000e_poll(void *context)
     return received;
 }
 
-int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
-                 uint16_t device_id)
+int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function, uint16_t device_id)
 {
     uint32_t pci = MAKE_PCIE_ADDR(bus, slot, function, 0);
     uint32_t bar = read_pcie(MAKE_PCIE_ADDR_2(pci, 0x10));
@@ -365,7 +362,8 @@ int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
     if ((bar & 6) == 4)
         physical |= (uint64_t)read_pcie(MAKE_PCIE_ADDR_2(pci, 0x14)) << 32;
     e1000e_device_t *dev = kmalloc(sizeof(*dev));
-    if (!dev) return -1;
+    if (!dev)
+        return -1;
     memset(dev, 0, sizeof(*dev));
     dev->mmio = (volatile uint8_t *)(uintptr_t)io_remap(physical, E1000_MMIO_BYTES);
     if (!dev->mmio) {
@@ -386,8 +384,7 @@ int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
         (void)reg_read(dev, REG_STATUS);
         reg_write(dev, REG_CTRL, reg_read(dev, REG_CTRL) | CTRL_RST);
         hpet_udelay(1000);
-        for (unsigned i = 0; i < 200 &&
-             (reg_read(dev, REG_CTRL) & CTRL_RST); i++)
+        for (unsigned i = 0; i < 200 && (reg_read(dev, REG_CTRL) & CTRL_RST); i++)
             hpet_udelay(1000);
         if (reg_read(dev, REG_CTRL) & CTRL_RST)
             goto fail;
@@ -406,8 +403,7 @@ int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
         dev->netdev.mac[i] = (ral >> (i * 8)) & 255;
     dev->netdev.mac[4] = rah & 255;
     dev->netdev.mac[5] = (rah >> 8) & 255;
-    if ((dev->netdev.mac[0] & 1) ||
-        (ral == 0 && !(rah & 0xffff)))
+    if ((dev->netdev.mac[0] & 1) || (ral == 0 && !(rah & 0xffff)))
         goto fail;
     if (allocate_dma(dev))
         goto fail;
@@ -428,14 +424,12 @@ int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
         reg_write(dev, REG_TXDCTL, txdctl);
         reg_write(dev, REG_TXDCTL1, txdctl);
         reg_write(dev, REG_TARC,
-                  reg_read(dev, REG_TARC) | (1U << 10) | (1U << 23) | (1U << 24) |
-                  (1U << 26) | (1U << 27));
+                  reg_read(dev, REG_TARC) | (1U << 10) | (1U << 23) | (1U << 24) | (1U << 26) |
+                      (1U << 27));
         reg_write(dev, REG_TARC1,
-                  reg_read(dev, REG_TARC1) | (1U << 24) | (1U << 26) |
-                  (1U << 28) | (1U << 30));
+                  reg_read(dev, REG_TARC1) | (1U << 24) | (1U << 26) | (1U << 28) | (1U << 30));
     }
-    reg_write(dev, REG_TIPG,
-              device_id == 0x1502 ? 0x00702008 : 0x0060200a);
+    reg_write(dev, REG_TIPG, device_id == 0x1502 ? 0x00702008 : 0x0060200a);
     /* Preserve chipset-specific reset bits (including RRTHRESH). Linux's
      * e1000e_configure_tx also updates CT/COLD without replacing TCTL. */
     uint32_t tctl = reg_read(dev, REG_TCTL);
@@ -460,13 +454,12 @@ int e1000e_probe(uint8_t bus, uint8_t slot, uint8_t function,
         dev->netdev.irq_driven = 1;
         reg_write(dev, REG_IMS, E1000E_RX_IRQS);
         (void)reg_read(dev, REG_IMS);
-        wb_printf("[ E1000E] MSI vector %#x CPU %u, event-driven RX\n",
-                  irq, target_cpu);
+        wb_printf("[ E1000E] MSI vector %#x CPU %u, event-driven RX\n", irq, target_cpu);
     } else {
         wb_printf("[ E1000E] MSI unavailable; polling fallback\n");
     }
-    wb_printf("[ E1000E] PCI %d:%d.%d device %x link %s\n", bus, slot,
-              function, device_id, e1000e_link_up(dev) ? "up" : "down");
+    wb_printf("[ E1000E] PCI %d:%d.%d device %x link %s\n", bus, slot, function, device_id,
+              e1000e_link_up(dev) ? "up" : "down");
     return 0;
 
 fail_dma:
@@ -475,8 +468,7 @@ fail_dma:
     reg_write(dev, REG_CTRL, reg_read(dev, REG_CTRL) | CTRL_RST);
     hpet_udelay(1000);
 fail:
-    wb_printf("[ E1000E] PCI %d:%d.%d initialization failed\n",
-              bus, slot, function);
+    wb_printf("[ E1000E] PCI %d:%d.%d initialization failed\n", bus, slot, function);
     free_dma(dev);
     io_unmap((uintptr_t)dev->mmio, E1000_MMIO_BYTES);
     kfree(dev);

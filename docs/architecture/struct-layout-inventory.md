@@ -207,9 +207,9 @@
 | `src/machine/debug.c:43` | `debug_snapshot_timer` | 设备相关 | 待审 |
 | `src/machine/debug.c:51` | `debug_state` | 设备相关 | 待审 |
 | `src/machine/debug.c:372` | `anonymous@372` | 设备相关 | 待审 |
-| `src/machine/e1000e.c:83` | `e1000_rx_desc` | 固定布局 | 待审 |
-| `src/machine/e1000e.c:92` | `e1000_tx_desc` | 固定布局 | 待审 |
-| `src/machine/e1000e.c:102` | `e1000e_device` | 设备相关 | 待审 |
+| `src/machine/e1000e.c:83` | `e1000_rx_desc` | 固定布局 | 已审：保留布局 |
+| `src/machine/e1000e.c:92` | `e1000_tx_desc` | 固定布局 | 已审：保留布局 |
+| `src/machine/e1000e.c:102` | `e1000e_device` | 设备相关 | 已整理 |
 | `src/machine/time.c:25` | `timed_sleep` | 设备相关 | 已审：保留布局 |
 | `src/machine/time.c:694` | `utimespec` | 用户 ABI | 已审：保留布局 |
 | `src/machine/uhci.c:57` | `uhci_bounce` | 设备相关 | 已整理 |
